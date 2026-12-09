@@ -1,0 +1,36 @@
+# Rebuilds the mod list the app downloads (index.json on the `index` branch)
+# from the community Balatro Mod Index, so the app never needs its own server.
+name: build mod index
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: fetch the mod index (text only, no images)
+        run: |
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/skyline69/balatro-mod-index bmi
+          cd bmi
+          git sparse-checkout set --no-cone '/mods/*/meta.json' '/mods/*/description.md'
+          git checkout
+          git ls-tree -r --name-only HEAD mods | grep 'thumbnail.jpg$' > ../thumbs.txt
+      - run: cargo run --release -p mm-core --bin build-index -- bmi skyline69/balatro-mod-index index.json thumbs.txt
+      - name: publish to the index branch
+        run: |
+          mkdir out && mv index.json out/ && cd out
+          git init -q -b index
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.json
+          git commit -qm "mod index $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" index

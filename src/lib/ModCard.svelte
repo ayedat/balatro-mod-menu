@@ -1,0 +1,88 @@
+<script lang="ts">
+  import ModButton from "./ModButton.svelte";
+  import Thumb from "./Thumb.svelte";
+  import { compact, timeAgo } from "./state.svelte";
+  import type { ModEntry } from "./types";
+
+  let { mod, onopen }: { mod: ModEntry; onopen: (m: ModEntry) => void } = $props();
+</script>
+
+<div class="card" onclick={() => onopen(mod)} onkeydown={(e) => e.key === "Enter" && onopen(mod)} role="button" tabindex="0">
+  <Thumb src={mod.thumbnail_url} title={mod.title} />
+  <div class="body">
+    <h3 title={mod.title}>{mod.title}</h3>
+    <p class="by">by {mod.author}</p>
+    <p class="sum">{mod.summary}</p>
+  </div>
+  <div class="foot">
+    <span class="meta">
+      {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{/if}
+      {#if mod.downloads}<span>⬇ {compact(mod.downloads)}</span>{/if}
+      {#if mod.updated_at}<span>{timeAgo(mod.updated_at)}</span>{/if}
+    </span>
+    <ModButton {mod} />
+  </div>
+</div>
+
+<style>
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    cursor: pointer;
+    transition: transform 0.12s, border-color 0.12s;
+    min-width: 0;
+  }
+  .card:hover,
+  .card:focus-visible {
+    transform: translateY(-2px);
+    border-color: var(--line-hi);
+    outline: none;
+  }
+  .body {
+    flex: 1;
+    min-width: 0;
+  }
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .by {
+    margin: 2px 0 6px;
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+  .sum {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--text-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .meta {
+    display: flex;
+    gap: 8px;
+    font-size: 0.75rem;
+    color: var(--muted);
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+</style>

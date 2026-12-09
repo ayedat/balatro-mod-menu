@@ -1,0 +1,21 @@
+//! Core logic for the mod manager. Nothing in here depends on Tauri, so it can
+//! be tested on its own and reused by the index builder.
+
+pub mod config;
+pub mod error;
+pub mod game;
+pub mod index;
+pub mod install;
+pub mod lovely;
+pub mod model;
+
+pub use error::{Error, Result};
+
+/// Shared HTTP client with a sane user agent.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("balatro-mm/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .expect("http client")
+}

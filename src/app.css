@@ -1,0 +1,79 @@
+:root {
+  --bg: #121418;
+  --bg-2: #1a1d23;
+  --panel: #1f232a;
+  --line: #2b3039;
+  --line-hi: #3b4250;
+  --text: #f1f2f4;
+  --text-2: #c7cbd3;
+  --muted: #8b93a1;
+  --red: #e5484d;
+  --blue: #4b9cf5;
+  --gold: #f2b93b;
+  --green: #3fbf74;
+  color-scheme: dark;
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 15px;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+input, select {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 0.55rem 0.8rem;
+  font: inherit;
+}
+input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
+.btn {
+  border: none;
+  border-radius: 10px;
+  padding: 0.45rem 0.9rem;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  color: white;
+  white-space: nowrap;
+  transition: filter 0.12s, transform 0.08s;
+  box-shadow: 0 3px 0 rgb(0 0 0 / 0.35);
+}
+.btn:hover:not(:disabled) { filter: brightness(1.12); }
+.btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 rgb(0 0 0 / 0.35); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.btn.red { background: var(--red); }
+.btn.blue { background: var(--blue); }
+.btn.gold { background: var(--gold); color: #2a1d00; }
+.btn.ghost { background: var(--line); color: var(--text-2); box-shadow: none; }
+.btn.sm { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
+.chip {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 0.3rem 0.8rem;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.chip.on { background: var(--blue); border-color: var(--blue); color: white; }
+.pill {
+  display: inline-block;
+  font-size: 0.72rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: var(--line);
+  color: var(--text-2);
+  border: none;
+  font-family: inherit;
+}
+.pill.ts { background: #2b3a5c; color: #a9c6ff; }
+.pill.warn { background: #5c3b1a; color: #ffd39a; }
+.pill.link { cursor: pointer; }
+.pill.link:hover { background: var(--line-hi); }
+.muted { color: var(--muted); }
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; }
