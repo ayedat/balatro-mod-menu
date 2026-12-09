@@ -1,5 +1,10 @@
 # Rebuilds the mod list the app downloads (index.json on the `index` branch)
 # from the community Balatro Mod Index, so the app never needs its own server.
+# Each run also re-checks the stalest mods on github for new versions and
+# dependencies, and looks for new balatro mods on github.
+#
+# The built-in token allows ~1000 github calls an hour. For faster refreshes,
+# add a personal access token (no scopes needed) as the INDEX_TOKEN secret.
 name: build mod index
 
 on:
@@ -24,7 +29,16 @@ jobs:
           git sparse-checkout set --no-cone '/mods/*/meta.json' '/mods/*/description.md'
           git checkout
           git ls-tree -r --name-only HEAD mods | grep 'thumbnail.jpg$' > ../thumbs.txt
-      - run: cargo run --release -p mm-core --bin build-index -- bmi skyline69/balatro-mod-index index.json thumbs.txt
+      - name: get the last index (so work carries over between runs)
+        run: curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "https://raw.githubusercontent.com/${{ github.repository }}/index/index.json" -o previous.json || echo '{"generated_at":0,"mods":[]}' > previous.json
+      - name: build
+        env:
+          GITHUB_TOKEN: ${{ secrets.INDEX_TOKEN || github.token }}
+        run: |
+          cargo run --release -p mm-core --bin build-index -- \
+            --bmi bmi --bmi-repo skyline69/balatro-mod-index \
+            --thumbs thumbs.txt --previous previous.json --out index.json \
+            --refresh 300 --discover 80 --since "$(date -u -d '18 months ago' +%F)"
       - name: publish to the index branch
         run: |
           mkdir out && mv index.json out/ && cd out

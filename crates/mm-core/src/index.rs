@@ -80,7 +80,8 @@ pub fn summarize(md: &str) -> String {
     let mut para = String::new();
     for line in md.lines() {
         let l = line.trim().trim_start_matches('>').trim();
-        let skip = l.starts_with('#') || l.starts_with('!') || l.starts_with('<') || l.starts_with("---");
+        let skip =
+            l.starts_with('#') || l.starts_with('!') || l.starts_with('<') || l.starts_with("---");
         if l.is_empty() || skip {
             if !para.is_empty() {
                 break;
@@ -106,7 +107,13 @@ pub fn bmi_raw_base(repo: &str, dir: &str) -> String {
 }
 
 /// Turn one `mods/<dir>/meta.json` into an entry.
-pub fn parse_bmi(repo: &str, dir: &str, meta: &str, description: Option<String>, has_thumb: bool) -> Option<ModEntry> {
+pub fn parse_bmi(
+    repo: &str,
+    dir: &str,
+    meta: &str,
+    description: Option<String>,
+    has_thumb: bool,
+) -> Option<ModEntry> {
     let m: BmiMeta = serde_json::from_str(&lenient_json(meta)).ok()?;
     let mut requires = Vec::new();
     if m.requires_steamodded {
@@ -131,20 +138,32 @@ pub fn parse_bmi(repo: &str, dir: &str, meta: &str, description: Option<String>,
         folder_name: m.folder_name.filter(|f| !f.trim().is_empty()),
         updated_at: m.last_updated,
         downloads: None,
+        mod_ids: if dir == "Steamodded@smods" {
+            vec!["Steamodded".into()]
+        } else {
+            vec![]
+        },
         requires,
+        ..Default::default()
     })
 }
 
 /// Build from a local checkout of the index repo. Used by the index builder.
 /// `thumbs` lists mod folders that have a thumbnail, for checkouts that skipped the images.
-pub fn build_from_bmi_dir(root: &Path, repo: &str, thumbs: &std::collections::HashSet<String>) -> Result<Vec<ModEntry>> {
+pub fn build_from_bmi_dir(
+    root: &Path,
+    repo: &str,
+    thumbs: &std::collections::HashSet<String>,
+) -> Result<Vec<ModEntry>> {
     let mut out = Vec::new();
     let mods = root.join("mods");
     let mut dirs: Vec<_> = std::fs::read_dir(&mods)?.filter_map(|e| e.ok()).collect();
     dirs.sort_by_key(|e| e.file_name());
     for e in dirs {
         let dir = e.file_name().to_string_lossy().to_string();
-        let Ok(meta) = std::fs::read_to_string(e.path().join("meta.json")) else { continue };
+        let Ok(meta) = std::fs::read_to_string(e.path().join("meta.json")) else {
+            continue;
+        };
         let desc = std::fs::read_to_string(e.path().join("description.md")).ok();
         let thumb = thumbs.contains(&dir) || e.path().join("thumbnail.jpg").exists();
         match parse_bmi(repo, &dir, &meta, desc, thumb) {
@@ -165,13 +184,32 @@ pub async fn build_from_bmi_live(client: &reqwest::Client, repo: &str) -> Result
         kind: String,
     }
     let url = format!("https://api.github.com/repos/{repo}/contents/mods");
-    let items: Vec<Item> = client.get(url).send().await?.error_for_status()?.json().await?;
-    let dirs: Vec<String> = items.into_iter().filter(|i| i.kind == "dir").map(|i| i.name).collect();
+    let items: Vec<Item> = client
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let dirs: Vec<String> = items
+        .into_iter()
+        .filter(|i| i.kind == "dir")
+        .map(|i| i.name)
+        .collect();
 
     let results = stream::iter(dirs)
         .map(|dir| async move {
             let url = format!("{}/meta.json", bmi_raw_base(repo, &dir));
-            let meta = client.get(url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+            let meta = client
+                .get(url)
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?
+                .text()
+                .await
+                .ok()?;
             // we don't know if a thumbnail exists; the UI falls back if it 404s
             parse_bmi(repo, &dir, &meta, None, true)
         })
@@ -231,7 +269,7 @@ fn is_lovely(name: &str) -> bool {
 }
 
 /// Rough RFC3339 -> unix seconds, good enough for sorting.
-fn parse_date(s: &str) -> Option<i64> {
+pub fn parse_date(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
@@ -255,7 +293,9 @@ pub fn parse_thunderstore(json: &str) -> Result<Vec<ModEntry>> {
         if p.is_deprecated || p.has_nsfw_content || is_lovely(&p.name) {
             continue;
         }
-        let Some(v) = p.versions.first() else { continue };
+        let Some(v) = p.versions.first() else {
+            continue;
+        };
         let requires = v
             .dependencies
             .iter()
@@ -273,19 +313,30 @@ pub fn parse_thunderstore(json: &str) -> Result<Vec<ModEntry>> {
             categories: p.categories,
             version: v.version_number.clone(),
             download_url: v.download_url.clone(),
-            repo: v.website_url.clone().filter(|s| !s.is_empty()).or(p.package_url),
+            repo: v
+                .website_url
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or(p.package_url),
             thumbnail_url: v.icon.clone(),
             folder_name: Some(p.full_name.clone()),
             updated_at: parse_date(&p.date_updated),
             downloads: Some(p.versions.iter().map(|v| v.downloads).sum()),
             requires,
+            ..Default::default()
         });
     }
     Ok(out)
 }
 
 pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry>> {
-    let text = client.get(THUNDERSTORE_URL).send().await?.error_for_status()?.text().await?;
+    let text = client
+        .get(THUNDERSTORE_URL)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     parse_thunderstore(&text)
 }
 
@@ -295,23 +346,45 @@ pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry
 
 /// Things mods depend on that the index doesn't carry.
 pub fn builtin_entries() -> Vec<ModEntry> {
-    vec![ModEntry {
-        id: TALISMAN_ID.into(),
-        source: Source::Builtin,
-        title: "Talisman".into(),
-        author: "SpectralPack".into(),
-        summary: "Lets Balatro handle huge numbers. Lots of mods need it.".into(),
-        description: None,
-        categories: vec!["API".into(), "Technical".into()],
-        version: "main".into(),
-        download_url: "https://github.com/SpectralPack/Talisman/archive/refs/heads/main.zip".into(),
-        repo: Some("https://github.com/SpectralPack/Talisman".into()),
-        thumbnail_url: None,
-        folder_name: Some("Talisman".into()),
-        updated_at: None,
-        downloads: None,
-        requires: vec![],
-    }]
+    vec![
+        ModEntry {
+            id: TALISMAN_ID.into(),
+            source: Source::Builtin,
+            title: "Talisman".into(),
+            author: "SpectralPack".into(),
+            summary: "Lets Balatro handle huge numbers. Lots of mods need it.".into(),
+            description: None,
+            categories: vec!["API".into(), "Technical".into()],
+            version: "main".into(),
+            download_url: "https://github.com/SpectralPack/Talisman/archive/refs/heads/main.zip"
+                .into(),
+            repo: Some("https://github.com/SpectralPack/Talisman".into()),
+            thumbnail_url: None,
+            folder_name: Some("Talisman".into()),
+            updated_at: None,
+            downloads: None,
+            requires: vec![],
+            mod_ids: vec!["Talisman".into()],
+            ..Default::default()
+        },
+        ModEntry {
+            // a lot of mods build on it, and the community index never had it
+            id: "builtin:cryptid".into(),
+            source: Source::Builtin,
+            title: "Cryptid".into(),
+            author: "SpectralPack".into(),
+            summary: "A huge content mod that many other mods depend on.".into(),
+            categories: vec!["Content".into()],
+            version: "main".into(),
+            download_url: "https://github.com/SpectralPack/Cryptid/archive/refs/heads/main.zip"
+                .into(),
+            repo: Some("https://github.com/SpectralPack/Cryptid".into()),
+            folder_name: Some("Cryptid".into()),
+            requires: vec![STEAMODDED_ID.into(), TALISMAN_ID.into()],
+            mod_ids: vec!["Cryptid".into()],
+            ..Default::default()
+        },
+    ]
 }
 
 /// Merge sources; later duplicates of an id are dropped.
@@ -323,55 +396,107 @@ pub fn combine(parts: Vec<Vec<ModEntry>>) -> ModIndex {
             mods.push(m);
         }
     }
-    ModIndex { generated_at: now_unix(), mods }
+    ModIndex {
+        generated_at: now_unix(),
+        mods,
+    }
 }
 
 /// Load the full index for the app: prebuilt index.json if reachable, live
 /// BMI otherwise, plus Thunderstore. Fails only if every source fails.
-pub async fn fetch_all(client: &reqwest::Client, settings: &crate::config::Settings) -> Result<ModIndex> {
+pub async fn fetch_all(
+    client: &reqwest::Client,
+    settings: &crate::config::Settings,
+) -> Result<ModIndex> {
     let prebuilt = async {
-        let r = client.get(&settings.index_url).send().await?.error_for_status()?;
+        let r = client
+            .get(&settings.index_url)
+            .send()
+            .await?
+            .error_for_status()?;
         Ok::<_, Error>(r.json::<ModIndex>().await?.mods)
     };
     let ts = async {
-        if settings.use_thunderstore { fetch_thunderstore(client).await.ok() } else { Some(vec![]) }
+        if settings.use_thunderstore {
+            fetch_thunderstore(client).await.ok()
+        } else {
+            Some(vec![])
+        }
     };
     let (prebuilt, ts) = tokio::join!(prebuilt, ts);
 
     let bmi = match prebuilt {
         Ok(m) => Some(m),
         Err(e) => {
-            eprintln!("prebuilt index unavailable ({e}), building from {}", settings.bmi_repo);
+            eprintln!(
+                "prebuilt index unavailable ({e}), building from {}",
+                settings.bmi_repo
+            );
             build_from_bmi_live(client, &settings.bmi_repo).await.ok()
         }
     };
     if bmi.is_none() && ts.as_ref().is_none_or(|t| t.is_empty()) {
-        return Err(Error::msg("couldn't reach any mod source. check your internet connection."));
+        return Err(Error::msg(
+            "couldn't reach any mod source. check your internet connection.",
+        ));
     }
-    Ok(combine(vec![bmi.unwrap_or_default(), builtin_entries(), ts.unwrap_or_default()]))
+    Ok(combine(vec![
+        bmi.unwrap_or_default(),
+        builtin_entries(),
+        ts.unwrap_or_default(),
+    ]))
 }
 
 /// Full description for a mod page (fetched on demand when the index has none).
-pub async fn fetch_description(client: &reqwest::Client, settings: &crate::config::Settings, m: &ModEntry) -> Result<String> {
+pub async fn fetch_description(
+    client: &reqwest::Client,
+    settings: &crate::config::Settings,
+    m: &ModEntry,
+) -> Result<String> {
     if let Some(d) = &m.description {
         return Ok(d.clone());
     }
     let url = match m.source {
-        Source::Bmi => format!("{}/description.md", bmi_raw_base(&settings.bmi_repo, m.id.trim_start_matches("bmi:"))),
+        Source::Bmi => format!(
+            "{}/description.md",
+            bmi_raw_base(&settings.bmi_repo, m.id.trim_start_matches("bmi:"))
+        ),
         Source::Thunderstore => {
             let full = m.id.trim_start_matches("ts:");
-            let (owner, name) = full.split_once('-').ok_or_else(|| Error::msg("bad thunderstore id"))?;
-            let url = format!("https://thunderstore.io/api/experimental/package/{owner}/{name}/{}/readme/", m.version);
+            let (owner, name) = full
+                .split_once('-')
+                .ok_or_else(|| Error::msg("bad thunderstore id"))?;
+            let url = format!(
+                "https://thunderstore.io/api/experimental/package/{owner}/{name}/{}/readme/",
+                m.version
+            );
             #[derive(Deserialize)]
             struct Readme {
                 markdown: String,
             }
-            let r: Readme = client.get(url).send().await?.error_for_status()?.json().await?;
+            let r: Readme = client
+                .get(url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
             return Ok(r.markdown);
         }
+        Source::Github | Source::Url => match m.repo.as_deref().and_then(crate::github::parse_repo)
+        {
+            Some((o, r)) => format!("https://raw.githubusercontent.com/{o}/{r}/HEAD/README.md"),
+            None => return Ok(m.summary.clone()),
+        },
         Source::Builtin => return Ok(m.summary.clone()),
     };
-    Ok(client.get(url).send().await?.error_for_status()?.text().await?)
+    Ok(client
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?)
 }
 
 // ---------------------------------------------------------------------------
@@ -392,11 +517,18 @@ pub fn save_cache(index: &ModIndex) -> Result<()> {
 
 /// Mods that need to be installed (in order) to install `id`, deps first.
 pub fn install_plan<'a>(index: &'a ModIndex, id: &str) -> Result<Vec<&'a ModEntry>> {
-    fn visit<'a>(index: &'a ModIndex, id: &str, out: &mut Vec<&'a ModEntry>, stack: &mut Vec<String>) -> Result<()> {
+    fn visit<'a>(
+        index: &'a ModIndex,
+        id: &str,
+        out: &mut Vec<&'a ModEntry>,
+        stack: &mut Vec<String>,
+    ) -> Result<()> {
         if out.iter().any(|m| m.id == id) || stack.iter().any(|s| s == id) {
             return Ok(());
         }
-        let m = index.get(id).ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
+        let m = index
+            .get(id)
+            .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
         stack.push(id.to_string());
         for dep in &m.requires {
             // a missing dependency shouldn't block the install; the UI warns about it
@@ -437,11 +569,21 @@ mod tests {
         let meta = r#"{"title":"Silly Jokers","requires-steamodded":true,"requires-talisman":true,
             "categories":["Joker"],"author":"x","repo":"https://github.com/x/y",
             "downloadURL":"https://example.com/a.zip","version":"1","last-updated":5}"#;
-        let m = parse_bmi("o/r", "x@Silly", meta, Some("# Title\n\n> A **fun** mod.\nMore.\n\nNext".into()), true).unwrap();
+        let m = parse_bmi(
+            "o/r",
+            "x@Silly",
+            meta,
+            Some("# Title\n\n> A **fun** mod.\nMore.\n\nNext".into()),
+            true,
+        )
+        .unwrap();
         assert_eq!(m.id, "bmi:x@Silly");
         assert_eq!(m.requires, vec![STEAMODDED_ID, TALISMAN_ID]);
         assert_eq!(m.summary, "A fun mod. More.");
-        assert_eq!(m.thumbnail_url.as_deref(), Some("https://raw.githubusercontent.com/o/r/main/mods/x@Silly/thumbnail.jpg"));
+        assert_eq!(
+            m.thumbnail_url.as_deref(),
+            Some("https://raw.githubusercontent.com/o/r/main/mods/x@Silly/thumbnail.jpg")
+        );
     }
 
     #[test]
@@ -477,9 +619,17 @@ mod tests {
             updated_at: None,
             downloads: None,
             requires: req.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         };
-        let idx = ModIndex { generated_at: 0, mods: vec![mk("a", &["b", "missing"]), mk("b", &["c"]), mk("c", &["a"])] };
-        let plan: Vec<_> = install_plan(&idx, "a").unwrap().iter().map(|m| m.id.clone()).collect();
+        let idx = ModIndex {
+            generated_at: 0,
+            mods: vec![mk("a", &["b", "missing"]), mk("b", &["c"]), mk("c", &["a"])],
+        };
+        let plan: Vec<_> = install_plan(&idx, "a")
+            .unwrap()
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
         assert_eq!(plan, vec!["c", "b", "a"]);
     }
 }

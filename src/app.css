@@ -71,6 +71,7 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
   font-family: inherit;
 }
 .pill.ts { background: #2b3a5c; color: #a9c6ff; }
+.pill.gh { background: #2f2f3a; color: #d6d6e6; }
 .pill.warn { background: #5c3b1a; color: #ffd39a; }
 .pill.link { cursor: pointer; }
 .pill.link:hover { background: var(--line-hi); }

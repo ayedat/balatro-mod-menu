@@ -5,6 +5,15 @@
 
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
   let confirming = $state<string | null>(null);
+  const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
+  let link = $state("");
+  const linkBusy = $derived(!!app.busy[link.trim()]);
+
+  async function addLink(e: SubmitEvent) {
+    e.preventDefault();
+    const url = link.trim();
+    if (url && (await app.installFromUrl(url))) link = "";
+  }
 
   const rows = $derived(
     app.installed.map((i: InstalledMod) => {
@@ -31,6 +40,11 @@
   </div>
 </div>
 
+<form class="addlink" onsubmit={addLink}>
+  <input placeholder="install from a link: paste a github repo or .zip url" bind:value={link} disabled={linkBusy || !app.status?.paths.mods_dir} />
+  <button class="btn blue" disabled={!link.trim() || linkBusy || !app.status?.paths.mods_dir}>{linkBusy ? "installing..." : "add"}</button>
+</form>
+
 {#if !app.status?.paths.mods_dir}
   <div class="empty">can't find your Mods folder yet. set it in settings.</div>
 {:else if rows.length === 0}
@@ -50,7 +64,7 @@
             <span>{r.title}</span>
           {/if}
           <small>
-            {#if r.i.marker}v{r.i.marker.version}{:else}added by hand{/if}
+            {#if r.i.marker}{ver(r.i.marker.version)}{:else}added by hand{/if}
             {#if r.i.folder !== r.title} · {r.i.folder}{/if}
           </small>
         </div>
@@ -81,6 +95,14 @@
   .actions {
     display: flex;
     gap: 8px;
+  }
+  .addlink {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .addlink input {
+    flex: 1;
   }
   ul {
     list-style: none;

@@ -5,12 +5,14 @@
 //! just without that info. Disabling uses Steamodded's own `.lovelyignore`
 //! file, so it matches what the in-game mod menu does.
 
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ModEntry, Source, now_unix};
+use crate::manifest;
+use crate::model::{ModEntry, ModIndex, Source, now_unix};
 use crate::{Error, Result};
 
 pub const MARKER: &str = ".mm.json";
@@ -47,10 +49,20 @@ pub fn folder_name_for(m: &ModEntry) -> String {
     let raw = m.folder_name.clone().unwrap_or_else(|| m.title.clone());
     let clean: String = raw
         .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let clean = clean.trim().trim_matches('.').to_string();
-    if clean.is_empty() { "mod".into() } else { clean }
+    if clean.is_empty() {
+        "mod".into()
+    } else {
+        clean
+    }
 }
 
 pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
@@ -63,7 +75,9 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
-        let Some(rel) = f.enclosed_name() else { continue };
+        let Some(rel) = f.enclosed_name() else {
+            continue;
+        };
         if rel.components().any(|c| c.as_os_str() == "__MACOSX") {
             continue;
         }
@@ -101,9 +115,16 @@ fn mod_root(dir: &Path) -> Result<PathBuf> {
 
 /// Install a downloaded zip as `mods_dir/<folder>`, replacing what's there.
 /// Keeps the enabled/disabled state of an existing install.
-pub fn install_zip(mods_dir: &Path, folder: &str, bytes: &[u8], marker: &Marker) -> Result<PathBuf> {
+pub fn install_zip(
+    mods_dir: &Path,
+    folder: &str,
+    bytes: &[u8],
+    marker: &Marker,
+) -> Result<PathBuf> {
     std::fs::create_dir_all(mods_dir)?;
-    let tmp = mods_dir.join(".mm-tmp").join(format!("{}-{}", now_unix(), std::process::id()));
+    let tmp = mods_dir
+        .join(".mm-tmp")
+        .join(format!("{}-{}", now_unix(), std::process::id()));
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
@@ -131,7 +152,11 @@ pub fn install_zip(mods_dir: &Path, folder: &str, bytes: &[u8], marker: &Marker)
 }
 
 /// Download and install one mod.
-pub async fn install_mod(client: &reqwest::Client, mods_dir: &Path, m: &ModEntry) -> Result<PathBuf> {
+pub async fn install_mod(
+    client: &reqwest::Client,
+    mods_dir: &Path,
+    m: &ModEntry,
+) -> Result<PathBuf> {
     let bytes = download(client, &m.download_url).await?;
     let marker = Marker {
         id: m.id.clone(),
@@ -149,7 +174,11 @@ pub async fn install_mod(client: &reqwest::Client, mods_dir: &Path, m: &ModEntry
 
 /// If this mod id is already installed, its folder (so updates land in place).
 fn existing_folder(mods_dir: &Path, id: &str) -> Option<String> {
-    list_installed(mods_dir).ok()?.into_iter().find(|m| m.id() == Some(id)).map(|m| m.folder)
+    list_installed(mods_dir)
+        .ok()?
+        .into_iter()
+        .find(|m| m.id() == Some(id))
+        .map(|m| m.folder)
 }
 
 pub fn list_installed(mods_dir: &Path) -> Result<Vec<InstalledMod>> {
@@ -160,11 +189,21 @@ pub fn list_installed(mods_dir: &Path) -> Result<Vec<InstalledMod>> {
     for e in std::fs::read_dir(mods_dir)? {
         let e = e?;
         let folder = e.file_name().to_string_lossy().to_string();
-        if !e.path().is_dir() || folder.starts_with('.') || NOT_MODS.contains(&folder.to_ascii_lowercase().as_str()) {
+        if !e.path().is_dir()
+            || folder.starts_with('.')
+            || NOT_MODS.contains(&folder.to_ascii_lowercase().as_str())
+        {
             continue;
         }
-        let marker = std::fs::read(e.path().join(MARKER)).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        out.push(InstalledMod { enabled: !e.path().join(IGNORE).exists(), path: e.path(), folder, marker });
+        let marker = std::fs::read(e.path().join(MARKER))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        out.push(InstalledMod {
+            enabled: !e.path().join(IGNORE).exists(),
+            path: e.path(),
+            folder,
+            marker,
+        });
     }
     out.sort_by_key(|m| m.folder.to_lowercase());
     Ok(out)
@@ -179,7 +218,11 @@ fn checked(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
         && folder != "."
         && p.parent() == Some(mods_dir)
         && p.is_dir();
-    if ok { Ok(p) } else { Err(Error::msg(format!("{folder} isn't a mod folder"))) }
+    if ok {
+        Ok(p)
+    } else {
+        Err(Error::msg(format!("{folder} isn't a mod folder")))
+    }
 }
 
 pub fn set_enabled(mods_dir: &Path, folder: &str, enabled: bool) -> Result<()> {
@@ -200,20 +243,158 @@ pub fn uninstall(mods_dir: &Path, folder: &str) -> Result<()> {
 }
 
 /// Is something that satisfies this dependency already there? Handles hand-installed
-/// copies of the big ones too (a `smods` folder counts as Steamodded, etc).
-pub fn is_satisfied(installed: &[InstalledMod], dep: &ModEntry) -> bool {
-    let folder = folder_name_for(dep).to_lowercase();
-    let aliases: &[&str] = match dep.id.as_str() {
-        crate::index::STEAMODDED_ID => &["smods", "steamodded"],
-        crate::index::TALISMAN_ID => &["talisman"],
-        _ => &[],
+/// copies too: `have` is [`crate::manifest::installed_names`] of the Mods folder.
+pub fn is_satisfied(installed: &[InstalledMod], have: &HashSet<String>, dep: &ModEntry) -> bool {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
     };
-    installed.iter().any(|m| {
-        let f = m.folder.to_lowercase();
-        m.id() == Some(dep.id.as_str())
-            || f == folder
-            || aliases.iter().any(|a| f == *a || f.starts_with(&format!("{a}-")))
-    })
+    installed.iter().any(|m| m.id() == Some(dep.id.as_str()))
+        || have.contains(&norm(&folder_name_for(dep)))
+        || have.contains(&norm(&dep.title))
+        || dep.mod_ids.iter().any(|i| have.contains(&norm(i)))
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct InstallReport {
+    /// Titles of everything that got installed, in order.
+    pub installed: Vec<String>,
+    /// Dependencies nobody could find (the user has to get these themselves).
+    pub missing: Vec<String>,
+}
+
+/// Install a mod and everything it needs. Dependencies come from three places:
+/// what the index says (`requires`), the manifest info the index builder saved
+/// (`deps`), and the manifest inside the downloaded mod itself, which catches
+/// anything the index didn't know about.
+pub async fn install_with_deps(
+    client: &reqwest::Client,
+    mods_dir: &Path,
+    index: &ModIndex,
+    target: &ModEntry,
+) -> Result<InstallReport> {
+    let mut report = InstallReport::default();
+    let mut done: HashSet<String> = HashSet::new();
+    let mut expanded: HashSet<String> = HashSet::new();
+    let mut stack: Vec<(ModEntry, bool)> = vec![(target.clone(), false)];
+    let add_missing = |report: &mut InstallReport, list: Vec<String>| {
+        for m in list {
+            if !report.missing.contains(&m) {
+                report.missing.push(m);
+            }
+        }
+    };
+
+    while let Some((m, ready)) = stack.pop() {
+        if done.contains(&m.id) {
+            continue;
+        }
+        let installed = list_installed(mods_dir)?;
+        let have = manifest::installed_names(&installed);
+        let is_target = m.id == target.id;
+        if !is_target && is_satisfied(&installed, &have, &m) {
+            done.insert(m.id.clone());
+            continue;
+        }
+        if !ready {
+            if !expanded.insert(m.id.clone()) {
+                continue; // dependency cycle; it's already queued further down
+            }
+            let mut need: Vec<String> = m
+                .requires
+                .iter()
+                .filter(|r| index.get(r).is_some())
+                .cloned()
+                .collect();
+            let chk = manifest::check_deps(&m.deps, &have, index);
+            need.extend(chk.install);
+            add_missing(&mut report, chk.missing);
+            stack.push((m.clone(), true));
+            for id in need {
+                if id != m.id
+                    && !done.contains(&id)
+                    && let Some(e) = index.get(&id)
+                {
+                    stack.push((e.clone(), false));
+                }
+            }
+            continue;
+        }
+
+        let path = install_mod(client, mods_dir, &m)
+            .await
+            .map_err(|e| Error::msg(format!("{}: {e}", m.title)))?;
+        done.insert(m.id.clone());
+        report.installed.push(m.title.clone());
+
+        if let Some(man) = manifest::find_manifest(&path) {
+            let have = manifest::installed_names(&list_installed(mods_dir)?);
+            let chk = manifest::check_deps(&man.dependencies, &have, index);
+            add_missing(&mut report, chk.missing);
+            for id in chk.install {
+                if !done.contains(&id)
+                    && let Some(e) = index.get(&id)
+                {
+                    stack.push((e.clone(), false));
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// A mod from a link the user pasted: a github repo or a direct .zip.
+pub fn entry_from_url(url: &str) -> Result<ModEntry> {
+    let url = url.trim().trim_end_matches('/');
+    if !url.starts_with("https://") {
+        return Err(Error::msg(
+            "paste a full https:// link to a github repo or a .zip file",
+        ));
+    }
+    if let Some((owner, repo)) = crate::github::parse_repo(url)
+        && !url.to_lowercase().ends_with(".zip")
+    {
+        return Ok(ModEntry {
+            id: format!("url:github.com/{owner}/{repo}"),
+            source: Source::Url,
+            title: repo.replace(['-', '_'], " "),
+            author: owner.clone(),
+            version: "latest".into(),
+            download_url: format!("https://github.com/{owner}/{repo}/archive/HEAD.zip"),
+            repo: Some(format!("https://github.com/{owner}/{repo}")),
+            folder_name: Some(repo),
+            ..Default::default()
+        });
+    }
+    if url
+        .to_lowercase()
+        .split(['?', '#'])
+        .next()
+        .is_some_and(|u| u.ends_with(".zip"))
+    {
+        let file = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .rsplit('/')
+            .next()
+            .unwrap_or("mod.zip");
+        let name = file.trim_end_matches(".zip").trim_end_matches(".ZIP");
+        return Ok(ModEntry {
+            id: format!("url:{url}"),
+            source: Source::Url,
+            title: name.replace(['-', '_'], " "),
+            version: "link".into(),
+            download_url: url.into(),
+            folder_name: Some(name.into()),
+            ..Default::default()
+        });
+    }
+    Err(Error::msg(
+        "that doesn't look like a github repo or a .zip link",
+    ))
 }
 
 #[cfg(test)]
@@ -236,13 +417,22 @@ mod tests {
     }
 
     fn marker() -> Marker {
-        Marker { id: "bmi:a@b".into(), title: "B".into(), version: "1".into(), source: Source::Bmi, installed_at: 0 }
+        Marker {
+            id: "bmi:a@b".into(),
+            title: "B".into(),
+            version: "1".into(),
+            source: Source::Bmi,
+            installed_at: 0,
+        }
     }
 
     #[test]
     fn strips_github_wrapper_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let z = zip_with(&[("Repo-main/main.lua", "x"), ("Repo-main/assets/1x/a.png", "y")]);
+        let z = zip_with(&[
+            ("Repo-main/main.lua", "x"),
+            ("Repo-main/assets/1x/a.png", "y"),
+        ]);
         let p = install_zip(tmp.path(), "Cool", &z, &marker()).unwrap();
         assert!(p.join("main.lua").exists());
         assert!(p.join("assets/1x/a.png").exists());
@@ -281,6 +471,24 @@ mod tests {
         assert!(uninstall(tmp.path(), "..").is_err());
         assert!(uninstall(tmp.path(), "a/../..").is_err());
         assert!(set_enabled(tmp.path(), "nope", false).is_err());
+    }
+
+    #[test]
+    fn links_become_entries() {
+        let g = entry_from_url("https://github.com/Foo/Cool-Mod/tree/main").unwrap();
+        assert_eq!(g.id, "url:github.com/Foo/Cool-Mod");
+        assert_eq!(
+            g.download_url,
+            "https://github.com/Foo/Cool-Mod/archive/HEAD.zip"
+        );
+        assert_eq!(g.folder_name.as_deref(), Some("Cool-Mod"));
+        let z = entry_from_url("https://example.com/files/My_Mod.zip?x=1").unwrap();
+        assert_eq!(z.folder_name.as_deref(), Some("My_Mod"));
+        let r = entry_from_url("https://github.com/Foo/Cool-Mod/releases/download/v1/cool.zip")
+            .unwrap();
+        assert_eq!(r.folder_name.as_deref(), Some("cool"));
+        assert!(entry_from_url("http://example.com/a.zip").is_err());
+        assert!(entry_from_url("https://example.com/page").is_err());
     }
 
     #[test]

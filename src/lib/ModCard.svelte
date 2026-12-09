@@ -16,7 +16,7 @@
   </div>
   <div class="foot">
     <span class="meta">
-      {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{/if}
+      {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{:else if mod.source === "github"}<span class="pill gh">github</span>{/if}
       {#if mod.downloads}<span>⬇ {compact(mod.downloads)}</span>{/if}
       {#if mod.updated_at}<span>{timeAgo(mod.updated_at)}</span>{/if}
     </span>

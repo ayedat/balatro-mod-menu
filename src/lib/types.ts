@@ -1,4 +1,4 @@
-export type Source = "bmi" | "thunderstore" | "builtin";
+export type Source = "bmi" | "thunderstore" | "builtin" | "github" | "url";
 
 export interface ModEntry {
   id: string;
@@ -16,6 +16,14 @@ export interface ModEntry {
   updated_at?: number;
   downloads?: number;
   requires: string[];
+  mod_ids?: string[];
+  deps?: string[];
+  checked_at?: number;
+}
+
+export interface InstallReport {
+  installed: string[];
+  missing: string[];
 }
 
 export interface ModIndex {

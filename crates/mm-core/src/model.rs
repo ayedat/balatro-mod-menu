@@ -1,18 +1,23 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
+    #[default]
     /// The community Balatro Mod Index (github, `Author@Mod` folders).
     Bmi,
     /// thunderstore.io's Balatro community.
     Thunderstore,
     /// Hardcoded entries for things the index is missing (e.g. Talisman).
     Builtin,
+    /// Found on github by the index builder (repos tagged as balatro mods).
+    Github,
+    /// Added by the user from a link.
+    Url,
 }
 
 /// One mod as the app sees it, whatever source it came from.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct ModEntry {
     /// Stable id: `bmi:Author@Mod`, `ts:Owner-Name` or `builtin:name`.
     pub id: String,
@@ -39,9 +44,20 @@ pub struct ModEntry {
     pub updated_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloads: Option<u64>,
-    /// Other mod ids that must be installed first.
+    /// Other entry ids that must be installed first.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// Steamodded mod ids this provides (from its manifest), used to match
+    /// other mods' dependencies to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mod_ids: Vec<String>,
+    /// Raw dependency strings from its Steamodded manifest, like
+    /// `"Talisman (>=2.0)"` or `"Cryptid | Talisman"`. Resolved at install time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deps: Vec<String>,
+    /// Unix seconds when the index builder last checked this against github.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

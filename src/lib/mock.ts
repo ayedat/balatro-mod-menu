@@ -53,9 +53,16 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       }
       installed = installed.filter((i) => i.marker?.id !== m.id);
       installed.push({ folder: m.folder_name ?? m.title, path: "", enabled: true, marker: { id: m.id, title: m.title, version: m.version, source: m.source, installed_at: 0 } });
-      titles.push(m.title);
+      titles.unshift(m.title);
       await wait(600);
-      return r(titles);
+      return r({ installed: titles, missing: m.deps?.some((d) => d.startsWith("Nope")) ? ["Nope"] : [] });
+    }
+    case "install_from_url": {
+      const url = String(args.url);
+      const name = url.replace(/\/+$/, "").split("/").pop()!.replace(/\.zip$/i, "");
+      installed.push({ folder: name, path: "", enabled: true, marker: { id: `url:${url}`, title: name, version: "latest", source: "url", installed_at: 0 } });
+      await wait(600);
+      return r({ installed: [name], missing: [] });
     }
     case "set_enabled":
       installed = installed.map((i) => (i.folder === args.folder ? { ...i, enabled: args.enabled as boolean } : i));

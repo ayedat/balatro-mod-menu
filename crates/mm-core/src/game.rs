@@ -99,7 +99,9 @@ fn game_exe(platform: Platform, dir: &Path) -> bool {
 /// next to the steam library the game is in.
 pub fn mods_dir_for(platform: Platform, game_dir: Option<&Path>) -> Option<PathBuf> {
     match platform {
-        Platform::Windows | Platform::Macos => dirs::config_dir().map(|d| d.join("Balatro").join("Mods")),
+        Platform::Windows | Platform::Macos => {
+            dirs::config_dir().map(|d| d.join("Balatro").join("Mods"))
+        }
         Platform::Linux => {
             // <library>/steamapps/common/Balatro -> <library>/steamapps
             let steamapps = game_dir?.parent()?.parent()?;
@@ -125,7 +127,12 @@ pub fn detect(game_override: Option<&Path>, mods_override: Option<&Path>) -> Gam
     let mods_dir = mods_override
         .map(Path::to_path_buf)
         .or_else(|| mods_dir_for(platform, game_dir.as_deref()));
-    GamePaths { platform, proton: platform == Platform::Linux, game_dir, mods_dir }
+    GamePaths {
+        platform,
+        proton: platform == Platform::Linux,
+        game_dir,
+        mods_dir,
+    }
 }
 
 pub fn looks_like_game_dir(dir: &Path) -> bool {
@@ -151,7 +158,13 @@ mod tests {
 	}
 }"#;
         let libs = parse_library_folders(vdf);
-        assert_eq!(libs, vec![PathBuf::from(r"C:\Program Files (x86)\Steam"), PathBuf::from("/mnt/games/SteamLibrary")]);
+        assert_eq!(
+            libs,
+            vec![
+                PathBuf::from(r"C:\Program Files (x86)\Steam"),
+                PathBuf::from("/mnt/games/SteamLibrary")
+            ]
+        );
     }
 
     #[test]

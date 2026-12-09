@@ -4,9 +4,11 @@
 pub mod config;
 pub mod error;
 pub mod game;
+pub mod github;
 pub mod index;
 pub mod install;
 pub mod lovely;
+pub mod manifest;
 pub mod model;
 
 pub use error::{Error, Result};

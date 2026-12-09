@@ -29,15 +29,22 @@ fn note(platform: Platform) -> Option<String> {
     match platform {
         Platform::Windows => None,
         Platform::Linux => Some(
-            "in steam, set Balatro's launch options to: WINEDLLOVERRIDES=\"version=n,b\" %command%".into(),
+            "in steam, set Balatro's launch options to: WINEDLLOVERRIDES=\"version=n,b\" %command%"
+                .into(),
         ),
-        Platform::Macos => Some("start the game with run_lovely_macos.sh in the game folder (not through steam).".into()),
+        Platform::Macos => Some(
+            "start the game with run_lovely_macos.sh in the game folder (not through steam)."
+                .into(),
+        ),
     }
 }
 
 pub fn status(platform: Platform, game_dir: &Path) -> LovelyStatus {
     let installed = game_dir.join(files(platform)[0]).exists();
-    LovelyStatus { installed, note: installed.then(|| note(platform)).flatten() }
+    LovelyStatus {
+        installed,
+        note: installed.then(|| note(platform)).flatten(),
+    }
 }
 
 fn asset(platform: Platform) -> &'static str {
@@ -54,7 +61,10 @@ pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()>
     let wanted = files(platform);
     let mut got = 0;
     let mut save = |name: &str, data: Vec<u8>| -> Result<()> {
-        let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
         if wanted.contains(&base) {
             let out = game_dir.join(base);
             std::fs::write(&out, data)?;
@@ -87,19 +97,30 @@ pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()>
         }
     }
     if got < wanted.len() {
-        return Err(Error::msg("the lovely download didn't have the files we expected"));
+        return Err(Error::msg(
+            "the lovely download didn't have the files we expected",
+        ));
     }
     Ok(())
 }
 
-pub async fn install(client: &reqwest::Client, platform: Platform, game_dir: &Path) -> Result<LovelyStatus> {
+pub async fn install(
+    client: &reqwest::Client,
+    platform: Platform,
+    game_dir: &Path,
+) -> Result<LovelyStatus> {
     if !game_dir.exists() {
-        return Err(Error::msg("can't find the game folder. set it in settings first."));
+        return Err(Error::msg(
+            "can't find the game folder. set it in settings first.",
+        ));
     }
     let url = format!("{RELEASES}/{}", asset(platform));
     let bytes = crate::install::download(client, &url).await?;
     unpack(platform, &bytes, game_dir)?;
-    Ok(LovelyStatus { installed: true, note: note(platform) })
+    Ok(LovelyStatus {
+        installed: true,
+        note: note(platform),
+    })
 }
 
 #[cfg(test)]
@@ -112,7 +133,8 @@ mod tests {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut z = zip::ZipWriter::new(&mut buf);
-            z.start_file("version.dll", zip::write::SimpleFileOptions::default()).unwrap();
+            z.start_file("version.dll", zip::write::SimpleFileOptions::default())
+                .unwrap();
             z.write_all(b"dll").unwrap();
             z.finish().unwrap();
         }

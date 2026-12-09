@@ -1,5 +1,5 @@
 import { api, errText } from "./api";
-import type { InstalledMod, ModEntry, ModIndex, Status } from "./types";
+import type { InstallReport, InstalledMod, ModEntry, ModIndex, Status } from "./types";
 
 type Toast = { id: number; text: string; kind: "ok" | "err" };
 
@@ -72,16 +72,42 @@ class App {
     if (this.busy[id]) return;
     this.busy[id] = true;
     try {
-      const done = await api.installMod(id);
-      const main = done[done.length - 1];
-      const extra = done.slice(0, -1);
-      this.toast(extra.length ? `installed ${main} (+ ${extra.join(", ")})` : `installed ${main}`);
+      this.report(await api.installMod(id));
     } catch (e) {
       this.toast(errText(e), "err");
     } finally {
       delete this.busy[id];
       await this.refreshInstalled();
     }
+  }
+
+  report(r: InstallReport) {
+    const [main, ...extra] = r.installed;
+    if (main) this.toast(extra.length ? `installed ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"} (${extra.join(", ")})` : `installed ${main}`);
+    if (r.missing.length) this.toast(`couldn't find ${r.missing.join(", ")} anywhere. you may need to install ${r.missing.length === 1 ? "it" : "them"} yourself.`, "err");
+  }
+
+  async installFromUrl(url: string): Promise<boolean> {
+    this.busy[url] = true;
+    try {
+      this.report(await api.installFromUrl(url));
+      return true;
+    } catch (e) {
+      this.toast(errText(e), "err");
+      return false;
+    } finally {
+      delete this.busy[url];
+      await this.refreshInstalled();
+    }
+  }
+
+  /** Index entry for a Steamodded dependency name, like the backend does it. */
+  findByModId(id: string): ModEntry | undefined {
+    const n = norm(id);
+    if (n === "steamodded" || n === "smods") return this.byId.get("bmi:Steamodded@smods");
+    if (n === "talisman") return this.byId.get("builtin:talisman");
+    const mods = this.index?.mods ?? [];
+    return mods.find((m) => m.mod_ids?.some((i) => norm(i) === n)) ?? mods.find((m) => norm(m.title) === n);
   }
 
   async setEnabled(folder: string, enabled: boolean) {
@@ -112,6 +138,12 @@ class App {
 }
 
 export const app = new App();
+
+export const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** "Cryptid | Talisman (>=2)" -> ["Cryptid", "Talisman"] */
+export const depAlternatives = (dep: string) =>
+  dep.split("|").map((d) => d.split(/[(<>=]/)[0].trim()).filter(Boolean);
 
 export function timeAgo(unix?: number): string {
   if (!unix) return "";

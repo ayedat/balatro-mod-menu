@@ -2,7 +2,7 @@
   import { api, errText } from "./api";
   import { renderMarkdown } from "./markdown";
   import ModButton from "./ModButton.svelte";
-  import { app, compact, timeAgo } from "./state.svelte";
+  import { app, compact, depAlternatives, norm, timeAgo } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { ModEntry } from "./types";
 
@@ -21,7 +21,18 @@
       .catch((e) => id === mod.id && (descError = errText(e)));
   });
 
-  const deps = $derived(mod.requires.map((id) => ({ id, mod: app.byId.get(id) })));
+  // deps from the index plus the mod's own manifest, minus the ones the app handles itself
+  const deps = $derived.by(() => {
+    const out: { id: string; mod?: ModEntry }[] = mod.requires.map((id) => ({ id, mod: app.byId.get(id) }));
+    for (const d of mod.deps ?? []) {
+      const alts = depAlternatives(d).filter((a) => !["lovely", "balatro"].includes(norm(a)));
+      if (!alts.length) continue;
+      const found = alts.map((a) => app.findByModId(a)).find(Boolean);
+      const key = found?.id ?? alts.join(" or ");
+      if (!out.some((o) => o.id === key)) out.push({ id: key, mod: found });
+    }
+    return out;
+  });
 
   // links inside descriptions open in the real browser, not inside the app
   function onLinkClick(e: MouseEvent) {
@@ -45,7 +56,7 @@
         <p class="by">by {mod.author}</p>
         <div class="pills">
           {#each mod.categories as c}<span class="pill">{c}</span>{/each}
-          {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{/if}
+          {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{:else if mod.source === "github"}<span class="pill gh">found on github</span>{/if}
         </div>
         <dl>
           <dt>version</dt><dd>{mod.version}</dd>

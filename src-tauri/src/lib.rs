@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use mm_core::config::Settings;
 use mm_core::game::{self, GamePaths};
-use mm_core::install::{self, InstalledMod};
+use mm_core::install::{self, InstallReport, InstalledMod};
 use mm_core::lovely::{self, LovelyStatus};
 use mm_core::model::{ModIndex, now_unix};
 use mm_core::{Error, Result, index};
@@ -25,7 +25,10 @@ struct AppState {
 
 impl AppState {
     fn settings(&self) -> Settings {
-        self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn paths(&self) -> GamePaths {
         let s = self.settings();
@@ -57,9 +60,21 @@ struct Status {
 #[tauri::command]
 fn status(state: State<'_, AppState>) -> Status {
     let paths = state.paths();
-    let game_found = paths.game_dir.as_deref().is_some_and(game::looks_like_game_dir);
-    let lovely = paths.game_dir.as_deref().filter(|_| game_found).map(|d| lovely::status(paths.platform, d));
-    Status { paths, game_found, lovely, version: env!("CARGO_PKG_VERSION") }
+    let game_found = paths
+        .game_dir
+        .as_deref()
+        .is_some_and(game::looks_like_game_dir);
+    let lovely = paths
+        .game_dir
+        .as_deref()
+        .filter(|_| game_found)
+        .map(|d| lovely::status(paths.platform, d));
+    Status {
+        paths,
+        game_found,
+        lovely,
+        version: env!("CARGO_PKG_VERSION"),
+    }
 }
 
 #[tauri::command]
@@ -92,7 +107,10 @@ async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIn
             let _ = index::save_cache(&i);
             Ok(state.set_index(i))
         }
-        Err(e) => match state.cached_index().or_else(|| index::load_cache().map(Arc::new)) {
+        Err(e) => match state
+            .cached_index()
+            .or_else(|| index::load_cache().map(Arc::new))
+        {
             Some(stale) => Ok(stale),
             None => Err(e),
         },
@@ -101,7 +119,9 @@ async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIn
 
 #[tauri::command]
 async fn get_description(state: State<'_, AppState>, id: String) -> Result<String> {
-    let idx = state.cached_index().ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
+    let idx = state
+        .cached_index()
+        .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
     let m = idx.get(&id).ok_or_else(|| Error::msg("unknown mod"))?;
     index::fetch_description(&state.client, &state.settings(), m).await
 }
@@ -114,26 +134,26 @@ fn list_installed(state: State<'_, AppState>) -> Result<Vec<InstalledMod>> {
     }
 }
 
-/// Install (or update) a mod plus anything it needs that isn't there yet.
-/// Returns the titles of everything that got installed.
+/// Install (or update) a mod plus everything it depends on that isn't there yet.
 #[tauri::command]
-async fn install_mod(state: State<'_, AppState>, id: String) -> Result<Vec<String>> {
+async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallReport> {
     let mods_dir = state.mods_dir()?;
-    let idx = state.cached_index().ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let plan: Vec<_> = index::install_plan(&idx, &id)?.into_iter().cloned().collect();
-    let installed = install::list_installed(&mods_dir)?;
-    let mut done = Vec::new();
-    for m in plan {
-        let is_target = m.id == id;
-        if !is_target && install::is_satisfied(&installed, &m) {
-            continue;
-        }
-        install::install_mod(&state.client, &mods_dir, &m)
-            .await
-            .map_err(|e| Error::msg(format!("{}: {e}", m.title)))?;
-        done.push(m.title);
-    }
-    Ok(done)
+    let idx = state
+        .cached_index()
+        .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
+    let m = idx
+        .get(&id)
+        .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
+    install::install_with_deps(&state.client, &mods_dir, &idx, m).await
+}
+
+/// Install from a github repo link or a direct .zip link.
+#[tauri::command]
+async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
+    let mods_dir = state.mods_dir()?;
+    let idx = state.cached_index().unwrap_or_default();
+    let m = install::entry_from_url(&url)?;
+    install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
 }
 
 #[tauri::command]
@@ -149,7 +169,9 @@ fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
 #[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let paths = state.paths();
-    let dir = paths.game_dir.ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
+    let dir = paths
+        .game_dir
+        .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
     lovely::install(&state.client, paths.platform, &dir).await
 }
 
@@ -167,7 +189,9 @@ fn open_url(app: AppHandle, url: String) -> Result<()> {
     if !(url.starts_with("https://") || url.starts_with("steam://")) {
         return Err(Error::msg("refusing to open that link"));
     }
-    app.opener().open_url(url, None::<&str>).map_err(|e| Error::msg(e.to_string()))
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| Error::msg(e.to_string()))
 }
 
 #[tauri::command]
@@ -193,6 +217,7 @@ pub fn run() {
             get_description,
             list_installed,
             install_mod,
+            install_from_url,
             set_enabled,
             uninstall,
             install_lovely,

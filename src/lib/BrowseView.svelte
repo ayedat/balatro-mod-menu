@@ -7,11 +7,11 @@
 
   let query = $state("");
   let category = $state("all");
-  let source = $state<"all" | "bmi" | "thunderstore">("all");
+  let source = $state<"all" | "bmi" | "thunderstore" | "github">("all");
   let sort = $state<"updated" | "name" | "downloads">("updated");
   let shown = $state(60);
 
-  const mods = $derived((app.index?.mods ?? []).filter((m) => m.source !== "builtin"));
+  const mods = $derived((app.index?.mods ?? []).filter((m) => m.source !== "builtin" && m.source !== "url"));
 
   // top categories, most used first
   const categories = $derived.by(() => {
@@ -55,6 +55,7 @@
     <option value="all">all sources</option>
     <option value="bmi">mod index</option>
     <option value="thunderstore">thunderstore</option>
+    <option value="github">found on github</option>
   </select>
   <select bind:value={sort} aria-label="sort">
     <option value="updated">recently updated</option>
