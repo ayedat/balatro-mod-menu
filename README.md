@@ -2,7 +2,20 @@
 
 <h1 align="center">Balatro Mod Menu</h1>
 
-A modern, standalone mod manager for [Balatro](https://www.playbalatro.com/). Browse the community's mods, install them in one click with every dependency, build and share modpacks, and keep everything up to date.
+<p align="center">
+  A modern, standalone mod manager for <a href="https://www.playbalatro.com/">Balatro</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ayedat/balatro-mod-menu/releases/latest"><img src="https://img.shields.io/github/v/release/ayedat/balatro-mod-menu?label=download&color=fe5f55" alt="Latest release"></a>
+  <a href="https://github.com/ayedat/balatro-mod-menu/releases"><img src="https://img.shields.io/github/downloads/ayedat/balatro-mod-menu/total?color=009dff" alt="Downloads"></a>
+  <a href="https://github.com/ayedat/balatro-mod-menu/actions/workflows/ci.yml"><img src="https://github.com/ayedat/balatro-mod-menu/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/ayedat/balatro-mod-menu?color=f5b143" alt="MIT License"></a>
+</p>
+
+<p align="center"><img src="docs/screenshot.png" width="800" alt="Browsing mods in Balatro Mod Menu"></p>
+
+Browse hundreds of community mods, install them in one click with every dependency, build and share modpacks, and keep everything up to date, all from one app.
 
 Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was discontinued in September 2026. It is a clean rewrite and shares no code with the original project.
 
@@ -42,11 +55,33 @@ Download the installer for your platform from the [latest release](https://githu
 
 | Platform | File |
 | --- | --- |
-| Windows | `.exe` (setup) or `.msi` |
-| macOS (Intel and Apple Silicon) | `.dmg` |
+| Windows 10 and 11 | `…_x64-setup.exe` (recommended) or `…_x64_en-US.msi` |
 | Linux | `.AppImage`, `.deb` or `.rpm` |
+| macOS (Intel and Apple Silicon) | `.dmg` (coming soon) |
 
-After installing, the app finds Balatro automatically. If it cannot, set the game folder under **Settings**. On Linux with Proton, the app shows the Steam launch option that Lovely needs.
+Once installed, the app checks for its own updates every time it starts.
+
+### Getting started
+
+1. Open Balatro Mod Menu. It finds your Balatro installation through Steam. If it cannot, set the game folder under **Settings**.
+2. Click **Install Lovely**. Lovely is the injector that lets Balatro load mods.
+3. On Linux (Proton), copy the launch option the app shows into Balatro's **Properties → Launch Options** in Steam.
+4. Browse for a mod, click **Install**, then click **Play Balatro**.
+
+### Security warnings
+
+The installers are not yet code-signed with a paid certificate, so your system may warn you the first time you run them:
+
+- **Windows:** if SmartScreen shows "Windows protected your PC", click **More info**, then **Run anyway**.
+- **macOS:** if the app "cannot be opened", right-click it in Applications and choose **Open**.
+
+App updates are always verified against the project's own signing key before they are installed.
+
+## Troubleshooting
+
+- **Mods don't load in the game.** Make sure Lovely is installed (the header shows a green check). On Linux, confirm the Steam launch option is set.
+- **The game crashes on startup.** The app shows a crash banner on its next launch that points to the mod most likely responsible. You can also start the game with **Play vanilla** from the arrow beside the Play button to check whether the issue is caused by a mod.
+- **Something else.** Please [open an issue](https://github.com/ayedat/balatro-mod-menu/issues) and include your operating system and, if possible, the latest log from `Mods/lovely/log`.
 
 ## Project structure
 
@@ -108,6 +143,15 @@ pnpm check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+## Acknowledgements
+
+Balatro Mod Menu builds on the work of the Balatro modding community, including:
+
+- [Steamodded](https://github.com/Steamodded/smods), the modding framework most mods use
+- [Lovely](https://github.com/ethangreen-dev/lovely-injector), the injector that loads mods into the game
+- The [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) and [Thunderstore](https://thunderstore.io/c/balatro/), where the mod list comes from
+- Every mod author whose work appears in the app
 
 ## License
 
