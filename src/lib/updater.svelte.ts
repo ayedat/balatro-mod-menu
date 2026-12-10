@@ -23,8 +23,13 @@ class Updater {
       this.update = await check();
       if (manual && !this.update) app.toast("you're on the newest version");
     } catch (e) {
-      this.lastError = String(e);
-      if (manual) app.toast(`couldn't check for updates: ${e}`, "err");
+      // no published release yet (or github is unreachable): nothing to update to
+      const none = /valid release JSON|404/i.test(String(e));
+      this.lastError = none ? null : String(e);
+      if (manual) {
+        if (none) app.toast("no newer version is out yet");
+        else app.toast(`couldn't check for updates: ${e}`, "err");
+      }
     } finally {
       this.checking = false;
     }
