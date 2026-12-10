@@ -34,7 +34,8 @@ impl Default for Settings {
 }
 
 fn app_dir(base: Option<PathBuf>) -> PathBuf {
-    base.unwrap_or_else(std::env::temp_dir).join("balatro-mod-menu")
+    base.unwrap_or_else(std::env::temp_dir)
+        .join("balatro-mod-menu")
 }
 
 pub fn settings_path() -> PathBuf {

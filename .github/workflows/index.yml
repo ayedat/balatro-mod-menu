@@ -39,7 +39,7 @@ jobs:
           cargo run --release -p mm-core --bin build-index -- \
             --bmi bmi --bmi-repo skyline69/balatro-mod-index \
             --thumbs thumbs.txt --previous previous.json --out index.json \
-            --refresh 300 --discover 80 --since "$(date -u -d '18 months ago' +%F)"
+            --refresh 220 --discover 80 --since "$(date -u -d '18 months ago' +%F)"
       - name: publish to the index branch
         run: |
           mkdir out && mv index.json out/ && cd out

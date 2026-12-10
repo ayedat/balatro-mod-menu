@@ -155,7 +155,24 @@ async fn main() {
     if let Some(token) = token {
         let gh = Github::new(Some(token));
 
-        // refresh the ones checked longest ago (never-checked first)
+        if args.discover > 0 && gh.budget_left() {
+            let mut known: HashSet<String> = HashSet::new();
+            for m in mods.iter().chain(found.iter()) {
+                for url in [Some(m.download_url.as_str()), m.repo.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(k) = github::repo_key(url) {
+                        known.insert(k);
+                    }
+                }
+            }
+            let new = github::discover(&gh, &known, args.discover, &args.since).await;
+            println!("found {} new mods on github", new.len());
+            found.extend(new);
+        }
+
+        // refresh the ones checked longest ago (never-checked first, Steamodded always)
         let mut order: Vec<usize> = (0..mods.len() + found.len()).collect();
         let checked = |i: usize| {
             if i < mods.len() {
@@ -164,7 +181,8 @@ async fn main() {
                 found[i - mods.len()].checked_at
             }
         };
-        order.sort_by_key(|&i| checked(i).unwrap_or(0));
+        let is_core = |i: usize| i < mods.len() && mods[i].id == index::STEAMODDED_ID;
+        order.sort_by_key(|&i| (!is_core(i), checked(i).unwrap_or(0)));
         let pick: HashSet<usize> = order.into_iter().take(args.refresh).collect();
         let targets = mods
             .iter_mut()
@@ -182,23 +200,6 @@ async fn main() {
             .count()
             .await;
         println!("refreshed {refreshed} mods from github");
-
-        if args.discover > 0 && gh.budget_left() {
-            let mut known: HashSet<String> = HashSet::new();
-            for m in mods.iter().chain(found.iter()) {
-                for url in [Some(m.download_url.as_str()), m.repo.as_deref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(k) = github::repo_key(url) {
-                        known.insert(k);
-                    }
-                }
-            }
-            let new = github::discover(&gh, &known, args.discover, &args.since).await;
-            println!("found {} new mods on github", new.len());
-            found.extend(new);
-        }
     }
 
     let idx = index::combine(vec![mods, found, index::builtin_entries()]);
