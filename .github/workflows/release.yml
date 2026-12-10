@@ -1,4 +1,5 @@
-# Push a tag like v0.1.0 to build installers for windows, mac and linux.
+# Run this workflow (or push a tag like v0.1.0) to build installers for windows, mac and linux.
+# The release is tagged with the version in src-tauri/tauri.conf.json.
 # They land in a draft github release you can check and publish.
 name: release
 
@@ -43,7 +44,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Balatro Mod Menu ${{ github.ref_name }}"
+          tagName: v__VERSION__
+          releaseName: "Balatro Mod Menu v__VERSION__"
           releaseDraft: true
           args: ${{ matrix.args }}

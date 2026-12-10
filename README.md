@@ -43,7 +43,7 @@ pnpm dev              # open http://localhost:1420
 
 ## releasing
 
-push a tag like `v0.1.0` and the release workflow builds installers for windows, mac and linux into a draft github release.
+bump the version in `src-tauri/tauri.conf.json`, then run the release workflow from the actions tab (or push a tag like `v0.1.0`). it builds installers for windows, mac and linux into a draft github release.
 
 ## license
 
