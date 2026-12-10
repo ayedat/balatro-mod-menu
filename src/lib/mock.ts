@@ -78,7 +78,7 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(undefined);
     case "install_lovely":
       await wait(700);
-      lovely = { installed: true, version: "v0.9.0", ...(location.hash === "#linux" ? { launch_option: 'WINEDLLOVERRIDES="version=n,b" %command%' } : {}) };
+      lovely = { installed: true, version: "v0.9.0", ...(location.hash === "#linux" ? { launch_option: 'WINEDLLOVERRIDES="winmm=n,b" %command%' } : {}) };
       return r(lovely);
     case "uninstall_lovely":
       lovely = { installed: false };
