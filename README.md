@@ -1,4 +1,6 @@
-# Balatro Mod Menu
+<p align="center"><img src="assets/icon.svg" width="112" alt="Balatro Mod Menu icon"></p>
+
+<h1 align="center">Balatro Mod Menu</h1>
 
 A modern, standalone mod manager for [Balatro](https://www.playbalatro.com/). Browse the community's mods, install them in one click with every dependency, build and share modpacks, and keep everything up to date.
 

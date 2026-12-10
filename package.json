@@ -1,6 +1,6 @@
 {
   "name": "balatro-mod-menu",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "a modern, standalone mod manager for Balatro",
   "type": "module",
   "scripts": {

@@ -49,7 +49,7 @@
 
 <header>
   <div class="brand">
-    <span class="logo">🃏</span>
+    <img class="logo" src="/icon.svg" alt="" width="28" height="28" />
     <span>balatro mod menu</span>
   </div>
   <nav>
@@ -133,7 +133,9 @@
     font-size: 1.05rem;
   }
   .logo {
-    font-size: 1.4rem;
+    width: 28px;
+    height: 28px;
+    display: block;
   }
   nav {
     display: flex;
