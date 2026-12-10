@@ -12,6 +12,18 @@ class App {
   /** mod ids / folders with something running */
   busy = $state<Record<string, boolean>>({});
   toasts = $state<Toast[]>([]);
+  lovelyLatest = $state<string | null>(null);
+  lovelyBusy = $state(false);
+
+  /** what the lovely button should say */
+  lovely = $derived.by((): "nogame" | "missing" | "update" | "ok" => {
+    const s = this.status;
+    if (!s?.game_found) return "nogame";
+    const l = s.lovely;
+    if (!l?.installed) return "missing";
+    if (l.version && this.lovelyLatest && l.version !== this.lovelyLatest) return "update";
+    return "ok";
+  });
 
   byId = $derived(new Map((this.index?.mods ?? []).map((m) => [m.id, m])));
   installedById = $derived(
@@ -59,7 +71,37 @@ class App {
   }
 
   async init() {
+    api.lovelyLatest().then((v) => (this.lovelyLatest = v)).catch(() => {});
     await Promise.all([this.refreshStatus(), this.refreshInstalled(), this.loadIndex()]);
+  }
+
+  async installLovely() {
+    if (this.lovelyBusy) return;
+    const wasUpdate = this.lovely === "update";
+    this.lovelyBusy = true;
+    try {
+      const s = await api.installLovely();
+      if (this.status) this.status.lovely = s;
+      this.toast(`lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}. mods will load next time you start the game.`);
+      if (s.launch_option) localStorage.removeItem("lovelyLaunchDone");
+    } catch (e) {
+      this.toast(errText(e), "err");
+    } finally {
+      this.lovelyBusy = false;
+    }
+  }
+
+  async uninstallLovely() {
+    this.lovelyBusy = true;
+    try {
+      const s = await api.uninstallLovely();
+      if (this.status) this.status.lovely = s;
+      this.toast("lovely removed. the game will start without mods.");
+    } catch (e) {
+      this.toast(errText(e), "err");
+    } finally {
+      this.lovelyBusy = false;
+    }
   }
 
   state(m: ModEntry): "none" | "installed" | "update" {

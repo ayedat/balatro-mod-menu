@@ -54,8 +54,15 @@ export interface Status {
     proton: boolean;
   };
   game_found: boolean;
-  lovely?: { installed: boolean; note?: string | null } | null;
+  lovely?: LovelyStatus | null;
   version: string;
+}
+
+export interface LovelyStatus {
+  installed: boolean;
+  version?: string | null;
+  note?: string | null;
+  launch_option?: string | null;
 }
 
 export interface Settings {

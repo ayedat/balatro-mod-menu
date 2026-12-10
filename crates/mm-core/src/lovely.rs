@@ -1,21 +1,28 @@
-//! Installing Lovely, the injector Steamodded and most mods need.
-//! Releases: https://github.com/ethangreen-dev/lovely-injector/releases
+//! Installing, updating and removing Lovely, the injector Steamodded and most
+//! mods need. Releases: https://github.com/ethangreen-dev/lovely-injector/releases
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::game::Platform;
 use crate::{Error, Result};
 
-const RELEASES: &str = "https://github.com/ethangreen-dev/lovely-injector/releases/latest/download";
+const REPO: &str = "https://github.com/ethangreen-dev/lovely-injector";
+/// Steam launch option the Proton build needs so the game loads lovely's dll.
+pub const LINUX_LAUNCH_OPTION: &str = "WINEDLLOVERRIDES=\"version=n,b\" %command%";
 
 #[derive(Serialize, Clone, Debug)]
 pub struct LovelyStatus {
     pub installed: bool,
+    /// Version we installed, if this app installed it (`v0.9.0`).
+    pub version: Option<String>,
     /// Extra step the user has to do themselves, if any.
     pub note: Option<String>,
+    /// Text the user should paste into steam's launch options (linux).
+    pub launch_option: Option<String>,
 }
 
 fn files(platform: Platform) -> &'static [&'static str] {
@@ -28,10 +35,9 @@ fn files(platform: Platform) -> &'static [&'static str] {
 fn note(platform: Platform) -> Option<String> {
     match platform {
         Platform::Windows => None,
-        Platform::Linux => Some(
-            "in steam, set Balatro's launch options to: WINEDLLOVERRIDES=\"version=n,b\" %command%"
-                .into(),
-        ),
+        Platform::Linux => {
+            Some("one more step: paste this into Balatro's launch options in steam.".into())
+        }
         Platform::Macos => Some(
             "start the game with run_lovely_macos.sh in the game folder (not through steam)."
                 .into(),
@@ -39,13 +45,55 @@ fn note(platform: Platform) -> Option<String> {
     }
 }
 
-pub fn status(platform: Platform, game_dir: &Path) -> LovelyStatus {
-    let installed = game_dir.join(files(platform)[0]).exists();
-    LovelyStatus {
-        installed,
-        note: installed.then(|| note(platform)).flatten(),
+// ---------------------------------------------------------------------------
+// Which version is installed. Lovely itself doesn't say, so we remember the
+// version we put in each game folder.
+// ---------------------------------------------------------------------------
+
+fn versions_path() -> PathBuf {
+    crate::config::settings_path().with_file_name("lovely.json")
+}
+
+fn load_versions() -> HashMap<String, String> {
+    std::fs::read(versions_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_version(game_dir: &Path, version: Option<&str>) {
+    let mut v = load_versions();
+    let key = game_dir.to_string_lossy().to_string();
+    match version {
+        Some(ver) => v.insert(key, ver.to_string()),
+        None => v.remove(&key),
+    };
+    let p = versions_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(&v) {
+        let _ = std::fs::write(p, json);
     }
 }
+
+pub fn status(platform: Platform, game_dir: &Path) -> LovelyStatus {
+    let installed = game_dir.join(files(platform)[0]).exists();
+    let version = installed
+        .then(|| load_versions().remove(&game_dir.to_string_lossy().to_string()))
+        .flatten();
+    LovelyStatus {
+        installed,
+        version,
+        note: installed.then(|| note(platform)).flatten(),
+        launch_option: (installed && platform == Platform::Linux)
+            .then(|| LINUX_LAUNCH_OPTION.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Downloading
+// ---------------------------------------------------------------------------
 
 fn asset(platform: Platform) -> &'static str {
     match platform {
@@ -53,6 +101,38 @@ fn asset(platform: Platform) -> &'static str {
         Platform::Macos => "lovely-x86_64-apple-darwin.tar.gz",
         // linux runs the windows build through proton
         _ => "lovely-x86_64-pc-windows-msvc.zip",
+    }
+}
+
+/// `https://github.com/o/r/releases/tag/v0.9.0` -> `v0.9.0`
+pub fn tag_from_url(url: &str) -> Option<String> {
+    let tag = url
+        .split("/releases/tag/")
+        .nth(1)?
+        .split(['?', '#', '/'])
+        .next()?;
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+/// Newest lovely release tag. Follows github's `releases/latest` redirect,
+/// which doesn't count against the API rate limit.
+pub async fn latest_version(client: &reqwest::Client) -> Result<String> {
+    let resp = client
+        .get(format!("{REPO}/releases/latest"))
+        .send()
+        .await?
+        .error_for_status()?;
+    tag_from_url(resp.url().as_str())
+        .ok_or_else(|| Error::msg("couldn't tell which lovely version is newest"))
+}
+
+fn friendly(e: std::io::Error, what: &str) -> Error {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        Error::msg(format!(
+            "can't {what} while Balatro is open. close the game and try again."
+        ))
+    } else {
+        e.into()
     }
 }
 
@@ -67,7 +147,7 @@ pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()>
             .unwrap_or("");
         if wanted.contains(&base) {
             let out = game_dir.join(base);
-            std::fs::write(&out, data)?;
+            std::fs::write(&out, data).map_err(|e| friendly(e, "install lovely"))?;
             #[cfg(unix)]
             if base.ends_with(".sh") {
                 use std::os::unix::fs::PermissionsExt;
@@ -104,6 +184,7 @@ pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()>
     Ok(())
 }
 
+/// Install or update to the newest lovely.
 pub async fn install(
     client: &reqwest::Client,
     platform: Platform,
@@ -114,13 +195,27 @@ pub async fn install(
             "can't find the game folder. set it in settings first.",
         ));
     }
-    let url = format!("{RELEASES}/{}", asset(platform));
+    let tag = latest_version(client).await.ok();
+    let url = match &tag {
+        Some(t) => format!("{REPO}/releases/download/{t}/{}", asset(platform)),
+        None => format!("{REPO}/releases/latest/download/{}", asset(platform)),
+    };
     let bytes = crate::install::download(client, &url).await?;
     unpack(platform, &bytes, game_dir)?;
-    Ok(LovelyStatus {
-        installed: true,
-        note: note(platform),
-    })
+    save_version(game_dir, tag.as_deref());
+    Ok(status(platform, game_dir))
+}
+
+/// Take lovely out of the game folder (mods stop loading; the game runs vanilla).
+pub fn uninstall(platform: Platform, game_dir: &Path) -> Result<LovelyStatus> {
+    for f in files(platform) {
+        let p = game_dir.join(f);
+        if p.exists() {
+            std::fs::remove_file(&p).map_err(|e| friendly(e, "remove lovely"))?;
+        }
+    }
+    save_version(game_dir, None);
+    Ok(status(platform, game_dir))
 }
 
 #[cfg(test)]
@@ -129,7 +224,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn unpacks_windows_zip() {
+    fn unpacks_and_removes_windows_zip() {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut z = zip::ZipWriter::new(&mut buf);
@@ -141,5 +236,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         unpack(Platform::Windows, buf.get_ref(), tmp.path()).unwrap();
         assert!(status(Platform::Windows, tmp.path()).installed);
+        let s = uninstall(Platform::Windows, tmp.path()).unwrap();
+        assert!(!s.installed);
+        assert!(!tmp.path().join("version.dll").exists());
+    }
+
+    #[test]
+    fn reads_tag_from_redirect() {
+        assert_eq!(
+            tag_from_url("https://github.com/ethangreen-dev/lovely-injector/releases/tag/v0.9.0")
+                .as_deref(),
+            Some("v0.9.0")
+        );
+        assert_eq!(
+            tag_from_url("https://github.com/ethangreen-dev/lovely-injector/releases"),
+            None
+        );
     }
 }

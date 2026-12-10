@@ -175,6 +175,21 @@ async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     lovely::install(&state.client, paths.platform, &dir).await
 }
 
+/// Newest lovely version on github (None when offline).
+#[tauri::command]
+async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
+    Ok(lovely::latest_version(&state.client).await.ok())
+}
+
+#[tauri::command]
+fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+    let paths = state.paths();
+    let dir = paths
+        .game_dir
+        .ok_or_else(|| Error::msg("can't find the game."))?;
+    lovely::uninstall(paths.platform, &dir)
+}
+
 #[tauri::command]
 fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     let dir = state.mods_dir()?;
@@ -221,6 +236,8 @@ pub fn run() {
             set_enabled,
             uninstall,
             install_lovely,
+            lovely_latest,
+            uninstall_lovely,
             open_mods_folder,
             open_url,
             launch_game,

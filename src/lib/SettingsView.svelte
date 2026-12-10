@@ -1,11 +1,11 @@
 <script lang="ts">
   import { api, errText } from "./api";
+  import LovelyCard from "./LovelyCard.svelte";
   import { app } from "./state.svelte";
   import type { Settings } from "./types";
 
   let s = $state<Settings | null>(null);
   let saving = $state(false);
-  let lovelyBusy = $state(false);
 
   $effect(() => {
     api.getSettings().then((v) => (s = v));
@@ -26,21 +26,13 @@
     }
   }
 
-  async function lovely() {
-    lovelyBusy = true;
-    try {
-      const r = await api.installLovely();
-      app.toast(r.note ? `lovely installed. ${r.note}` : "lovely installed");
-      await app.refreshStatus();
-    } catch (e) {
-      app.toast(errText(e), "err");
-    } finally {
-      lovelyBusy = false;
-    }
-  }
-
   const st = $derived(app.status);
 </script>
+
+<section>
+  <h2>lovely</h2>
+  <LovelyCard full />
+</section>
 
 <section>
   <h2>game</h2>
@@ -50,16 +42,6 @@
       <strong>{st?.game_found ? "balatro found" : "balatro not found"}</strong>
       <small>{st?.paths.game_dir ?? "set the game folder below"}</small>
     </div>
-  </div>
-  <div class="row">
-    <span class="dot" class:ok={st?.lovely?.installed}></span>
-    <div>
-      <strong>lovely injector {st?.lovely?.installed ? "installed" : "not installed"}</strong>
-      <small>mods need this to load. {st?.lovely?.note ?? ""}</small>
-    </div>
-    <button class="btn {st?.lovely?.installed ? 'ghost' : 'red'} sm" disabled={!st?.game_found || lovelyBusy} onclick={lovely}>
-      {lovelyBusy ? "installing..." : st?.lovely?.installed ? "reinstall" : "install"}
-    </button>
   </div>
   <div class="row">
     <span class="dot" class:ok={!!st?.paths.mods_dir}></span>

@@ -1,4 +1,4 @@
-import type { InstalledMod, InstallReport, ModIndex, Settings, Status } from "./types";
+import type { InstalledMod, InstallReport, LovelyStatus, ModIndex, Settings, Status } from "./types";
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -23,7 +23,9 @@ export const api = {
   installFromUrl: (url: string) => call<InstallReport>("install_from_url", { url }),
   setEnabled: (folder: string, enabled: boolean) => call<void>("set_enabled", { folder, enabled }),
   uninstall: (folder: string) => call<void>("uninstall", { folder }),
-  installLovely: () => call<{ installed: boolean; note?: string }>("install_lovely"),
+  installLovely: () => call<LovelyStatus>("install_lovely"),
+  uninstallLovely: () => call<LovelyStatus>("uninstall_lovely"),
+  lovelyLatest: () => call<string | null>("lovely_latest"),
   openModsFolder: () => call<void>("open_mods_folder"),
   openUrl: (url: string) => call<void>("open_url", { url }),
   launchGame: () => call<void>("launch_game"),

@@ -3,6 +3,8 @@
   import { api, errText } from "$lib/api";
   import BrowseView from "$lib/BrowseView.svelte";
   import InstalledView from "$lib/InstalledView.svelte";
+  import LovelyButton from "$lib/LovelyButton.svelte";
+  import LovelyCard from "$lib/LovelyCard.svelte";
   import ModDetail from "$lib/ModDetail.svelte";
   import SettingsView from "$lib/SettingsView.svelte";
   import Toasts from "$lib/Toasts.svelte";
@@ -17,7 +19,13 @@
     app.init();
   });
 
-  const needsSetup = $derived(app.status && (!app.status.game_found || !app.status.lovely?.installed));
+  const needsSetup = $derived(app.lovely === "nogame" || app.lovely === "missing");
+  // keep the card on the home screen until lovely is in, and on linux until
+  // they've dealt with the launch option
+  let launchDone = $state(typeof localStorage !== "undefined" && !!localStorage.getItem("lovelyLaunchDone"));
+  const showLovelyCard = $derived(
+    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !launchDone),
+  );
 
   async function launch() {
     try {
@@ -45,6 +53,7 @@
     </button>
   </nav>
   <div class="right">
+    <LovelyButton onmanage={() => (tab = "settings")} />
     <button class="btn ghost sm" title="refresh mod list" disabled={app.loadingIndex} onclick={() => app.loadIndex(true)}>
       {app.loadingIndex ? "refreshing..." : "↻"}
     </button>
@@ -52,14 +61,17 @@
   </div>
 </header>
 
-{#if needsSetup && tab !== "settings"}
-  <button class="setup" onclick={() => (tab = "settings")}>
-    {#if !app.status?.game_found}
-      couldn't find balatro. click here to set the game folder.
-    {:else}
-      lovely isn't installed yet, so mods won't load. click here to set it up.
+{#if app.lovely === "nogame" && app.status && tab !== "settings"}
+  <button class="setup" onclick={() => (tab = "settings")}>couldn't find balatro. click here to set the game folder.</button>
+{/if}
+
+{#if showLovelyCard && tab === "browse"}
+  <div class="lovely-card">
+    <LovelyCard />
+    {#if app.status?.lovely?.launch_option}
+      <button class="done" onclick={() => { localStorage.setItem("lovelyLaunchDone", "1"); launchDone = true; }}>done, hide this</button>
     {/if}
-  </button>
+  </div>
 {/if}
 
 <main>
@@ -154,6 +166,21 @@
     padding: 10px 14px;
     font: inherit;
     cursor: pointer;
+  }
+  .lovely-card {
+    margin: 14px 20px 0;
+    position: relative;
+  }
+  .done {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.8rem;
   }
   main {
     padding: 16px 20px 40px;

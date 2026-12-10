@@ -8,6 +8,7 @@ let settings: Settings = {
   use_thunderstore: true,
 };
 let index: ModIndex | null = null;
+let lovely: { installed: boolean; version?: string; launch_option?: string } = { installed: false };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -19,7 +20,7 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r({
         paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
         game_found: true,
-        lovely: { installed: false },
+        lovely,
         version: "0.1.0-dev",
       } satisfies Status);
     case "get_settings":
@@ -71,7 +72,14 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       installed = installed.filter((i) => i.folder !== args.folder);
       return r(undefined);
     case "install_lovely":
-      return r({ installed: true });
+      await wait(700);
+      lovely = { installed: true, version: "v0.9.0", ...(location.hash === "#linux" ? { launch_option: 'WINEDLLOVERRIDES="version=n,b" %command%' } : {}) };
+      return r(lovely);
+    case "uninstall_lovely":
+      lovely = { installed: false };
+      return r(lovely);
+    case "lovely_latest":
+      return r("v0.9.0");
     default:
       return r(undefined);
   }
