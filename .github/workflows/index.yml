@@ -30,7 +30,8 @@ jobs:
           git checkout
           git ls-tree -r --name-only HEAD mods | grep 'thumbnail.jpg$' > ../thumbs.txt
       - name: get the last index (so work carries over between runs)
-        run: curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "https://raw.githubusercontent.com/${{ github.repository }}/index/index.json" -o previous.json || echo '{"generated_at":0,"mods":[]}' > previous.json
+        run: |
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "https://raw.githubusercontent.com/${{ github.repository }}/index/index.json" -o previous.json || echo '{"generated_at":0,"mods":[]}' > previous.json
       - name: build
         env:
           GITHUB_TOKEN: ${{ secrets.INDEX_TOKEN || github.token }}
