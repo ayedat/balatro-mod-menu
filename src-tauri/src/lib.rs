@@ -165,6 +165,7 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
     let m = idx
         .get(&id)
         .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
+    state.auto_backup(&format!("before installing {}", m.title));
     install::install_with_deps(&state.client, &mods_dir, &idx, m).await
 }
 
@@ -172,6 +173,7 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
 #[tauri::command]
 async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
     let mods_dir = state.mods_dir()?;
+    state.auto_backup("before installing from a link");
     let idx = state.cached_index().unwrap_or_default();
     let m = install::entry_from_url(&url)?;
     install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
