@@ -1,62 +1,114 @@
 # Balatro Mod Menu
 
-a modern, standalone mod manager for Balatro. browse mods, install them in one click (dependencies included), turn them on and off, and keep them updated.
+A modern, standalone mod manager for [Balatro](https://www.playbalatro.com/). Browse the community's mods, install them in one click with every dependency, build and share modpacks, and keep everything up to date.
 
-a nod to skyline69's Balatro Mod Manager, which was discontinued in sept 2026. this is a fresh rewrite, not a fork: no code is shared with it.
+Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was discontinued in September 2026. It is a clean rewrite and shares no code with the original project.
 
-## what it does
+## Features
 
-- **browse** every mod from the community [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) plus [Thunderstore](https://thunderstore.io/c/balatro/), with search, categories and sorting
-- **more mods**: a github action also finds balatro mods on github that aren't in the index (repos tagged `balatro-mod`, `steamodded` etc. that have a Steamodded manifest or lovely patches)
-- **one-click install with every dependency**: reads each mod's own Steamodded manifest (and Thunderstore deps) and installs whatever it needs, then checks the downloaded mod's manifest again for anything the index missed
-- **install from a link**: paste any github repo or .zip url
-- **fresh versions**: the old index stopped updating in sept 2026, so the action re-checks each mod's github for its newest release or commit
-- **installed tab**: toggle mods on/off (uses Steamodded's own `.lovelyignore`, so it matches the in-game menu), remove, update one or all
-- **sets up the game for you**: finds Balatro through Steam (windows, mac, linux/proton) and installs the Lovely injector
-- **modpacks**: build a pack from your installed mods or by hand, install it in one go, and share it as a short `BMM1-...` code or a `.bmmpack` file
-- **profiles**: separate mod setups, each with its own save slots
-- **save backups**: automatic before installs (and on demand), restore any of the last 30
-- **play vanilla** with one click, without touching your mods
-- **crash helper**: reads lovely's log after a crash and points at the mod that likely caused it
-- **conflict warnings** before you install mods that don't get along
-- **mod settings editor** for Steamodded mod configs
-- **favorites** plus "fresh this week" and "most downloaded" views
-- **auto-update mods** on launch (optional), and the app updates itself
-- **one-click install links**: `balatro-mod-menu://install?url=...` opens the app and asks before installing
-- **no servers to shut down**: the mod list is a static `index.json` rebuilt by a github action every 6 hours, with a direct fallback to the index repo. the repo has to be public for the app to download it. add a personal access token as the `INDEX_TOKEN` secret to refresh faster than the built-in token allows
+### Finding and installing mods
 
-## layout
+- **Browse** every mod from the community [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) and [Thunderstore](https://thunderstore.io/c/balatro/), with search, categories, sorting, favorites, and "fresh this week" and "most downloaded" views.
+- **Wider coverage.** A scheduled job also discovers Balatro mods on GitHub that are not listed in the index. It looks for repositories tagged `balatro-mod`, `steamodded` and similar that contain a Steamodded manifest or Lovely patches.
+- **One-click installs with dependencies.** Dependencies are resolved from each mod's Steamodded manifest and from Thunderstore metadata. After download, the mod's own manifest is checked again for anything the index missed.
+- **Conflict warnings** appear before you install mods that are known to be incompatible.
+- **Install from a link.** Paste any GitHub repository or `.zip` URL.
+- **Install links.** Websites can link to `balatro-mod-menu://install?url=...`. The app opens and asks for confirmation before installing anything.
+
+### Managing your setup
+
+- **Installed mods** can be toggled on and off, configured, updated individually or all at once, or removed. Toggling uses Steamodded's own `.lovelyignore` convention, so it stays in sync with the in-game menu.
+- **Mod settings editor** for Steamodded mod configuration files.
+- **Modpacks.** Build a pack from your installed mods or by hand, install it in one step, and share it as a short `BMM1-…` code or a `.bmmpack` file.
+- **Profiles.** Keep separate mod setups, each with its own save slots.
+- **Save backups** are created automatically before installs and can also be made on demand. The 30 most recent backups are kept and can be restored at any time.
+- **Play vanilla** launches the game without mods, leaving your setup untouched.
+- **Crash helper.** After a crash, the app reads Lovely's log and points to the mod most likely responsible.
+
+### Setup and updates
+
+- **Automatic game detection** through Steam on Windows, macOS and Linux (Proton).
+- **One-click Lovely install.** Lovely is the injector that loads mods into the game, and it can be removed at any time.
+- **Up-to-date mod versions.** The original index stopped updating in September 2026, so a scheduled job re-checks each mod's GitHub repository for its latest release or commit.
+- **Optional automatic mod updates** on launch.
+- **Self-updating app.** New releases are signed and installed from within the app.
+- **No servers.** The mod list is a static `index.json`, rebuilt every 6 hours by a GitHub Actions workflow and published to the `index` branch, with a direct fallback to the index repository.
+
+## Installation
+
+Download the installer for your platform from the [latest release](https://github.com/ayedat/balatro-mod-menu/releases/latest):
+
+| Platform | File |
+| --- | --- |
+| Windows | `.exe` (setup) or `.msi` |
+| macOS (Intel and Apple Silicon) | `.dmg` |
+| Linux | `.AppImage`, `.deb` or `.rpm` |
+
+After installing, the app finds Balatro automatically. If it cannot, set the game folder under **Settings**. On Linux with Proton, the app shows the Steam launch option that Lovely needs.
+
+## Project structure
 
 ```
-crates/mm-core/   rust core: mod index, game detection, installs, lovely (no ui, unit tested)
-src-tauri/        tauri 2 app: thin command layer over mm-core
-src/              svelte 5 ui
-.github/          ci, index builder (every 6h), release builds
+crates/mm-core/   Rust core: mod index, game detection, installs, Lovely, modpacks, saves (unit tested, no UI)
+src-tauri/        Tauri 2 application: a thin command layer over mm-core
+src/              Svelte 5 user interface
+.github/          CI, the mod index builder (every 6 hours) and release builds
 ```
 
-## dev
+## Development
 
-needs node 22 + pnpm, rust stable, and the [tauri prerequisites](https://tauri.app/start/prerequisites/).
+### Requirements
+
+- Node.js 22 and pnpm
+- Rust (stable)
+- The [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your platform
+
+### Running
 
 ```sh
 pnpm install
-pnpm tauri dev        # run the app
-cargo test --workspace
+pnpm tauri dev          # run the desktop app
+cargo test --workspace  # run the test suite
 ```
 
-to work on just the ui in a browser (fake backend, no tauri):
+### Working on the UI in a browser
+
+The UI can run in a regular browser against a mock backend, without Tauri:
 
 ```sh
-cargo run -p mm-core --bin build-index -- <path-to-balatro-mod-index-checkout> skyline69/balatro-mod-index static/dev-index.json
-pnpm dev              # open http://localhost:1420
+cargo run -p mm-core --bin build-index -- --bmi <path-to-balatro-mod-index-checkout> --out static/dev-index.json
+pnpm dev                # then open http://localhost:1420
 ```
 
-## releasing
+## Releases
 
-bump the version in `src-tauri/tauri.conf.json`, then run the release workflow from the actions tab (or push a tag like `v0.1.0`). it builds installers for windows, mac and linux into a draft github release. publish the draft so the in-app updater sees it.
+Releases are built by the **release** workflow, which can be started from the Actions tab or by pushing a `v*` tag. It produces installers for Windows, macOS and Linux and attaches them to a draft GitHub release. The in-app updater only sees published releases, so a draft has to be published before users receive it.
 
-the updater checks `releases/latest/download/latest.json`, and releases are signed: add the private key as the `TAURI_SIGNING_PRIVATE_KEY` repo secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if it has one). the public key is in `tauri.conf.json`.
+### Signing
 
-## license
+Update bundles are signed, and the app verifies them against the public key in `src-tauri/tauri.conf.json`. The workflow reads the matching private key from these repository secrets:
 
-MIT
+| Secret | Purpose |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | Private key used to sign update bundles (required) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for that key, if it has one |
+
+### Mod index
+
+The **build mod index** workflow rebuilds `index.json` every 6 hours. The repository must be public so the app can download it. The default workflow token allows about 1,000 GitHub API calls per hour. To refresh more mods per run, add a personal access token with no scopes as the `INDEX_TOKEN` secret.
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a pull request, please run:
+
+```sh
+pnpm check
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+Balatro is a trademark of LocalThunk and Playstack. This project is not affiliated with or endorsed by them.
