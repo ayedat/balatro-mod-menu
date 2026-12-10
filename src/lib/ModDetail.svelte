@@ -34,6 +34,14 @@
     return out;
   });
 
+  // conflicts with mods that are turned on right now
+  const clashes = $derived.by(() => {
+    const names = new Set(
+      app.installed.filter((i) => i.enabled).flatMap((i) => [norm(i.folder), norm(i.marker?.title ?? "")]),
+    );
+    return (mod.conflicts ?? []).flatMap(depAlternatives).filter((c) => names.has(norm(c)));
+  });
+
   // links inside descriptions open in the real browser, not inside the app
   function onLinkClick(e: MouseEvent) {
     const a = (e.target as HTMLElement).closest("a");
@@ -52,7 +60,10 @@
     <div class="top">
       <div class="art"><Thumb src={mod.thumbnail_url} title={mod.title} big /></div>
       <div class="info">
-        <h2>{mod.title}</h2>
+        <h2>
+          {mod.title}
+          <button class="fav" class:on={app.favorites.has(mod.id)} onclick={() => app.toggleFavorite(mod.id)} title="favorite">{app.favorites.has(mod.id) ? "★" : "☆"}</button>
+        </h2>
         <p class="by">by {mod.author}</p>
         <div class="pills">
           {#each mod.categories as c}<span class="pill">{c}</span>{/each}
@@ -84,6 +95,10 @@
         {/each}
         <span class="hint">installed automatically if missing</span>
       </div>
+    {/if}
+
+    {#if clashes.length}
+      <div class="clash">⚠ doesn't work with {clashes.join(", ")}, which you have turned on.</div>
     {/if}
 
     <div class="desc" onclick={onLinkClick} role="presentation">
@@ -143,6 +158,26 @@
   h2 {
     margin: 0;
     font-size: 1.5rem;
+  }
+  .fav {
+    background: none;
+    border: none;
+    font-size: 1.2rem;
+    color: var(--muted);
+    cursor: pointer;
+    vertical-align: middle;
+  }
+  .fav.on {
+    color: var(--gold);
+  }
+  .clash {
+    margin-top: 12px;
+    background: #3a2416;
+    border: 1px solid #6b3f1f;
+    color: #ffd39a;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 0.88rem;
   }
   .by {
     margin: 0;

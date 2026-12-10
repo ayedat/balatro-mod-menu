@@ -1,9 +1,24 @@
-import type { InstalledMod, InstallReport, LovelyStatus, ModIndex, Settings, Status } from "./types";
+import type {
+  Backup,
+  Crash,
+  InstalledMod,
+  InstallReport,
+  LovelyStatus,
+  Lua,
+  ModConfig,
+  ModIndex,
+  Modpack,
+  PackReport,
+  Profile,
+  Settings,
+  Status,
+} from "./types";
 
-const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+export const inTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (inTauri) {
+  if (inTauriApp) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<T>(cmd, args);
   }
@@ -28,7 +43,26 @@ export const api = {
   lovelyLatest: () => call<string | null>("lovely_latest"),
   openModsFolder: () => call<void>("open_mods_folder"),
   openUrl: (url: string) => call<void>("open_url", { url }),
-  launchGame: () => call<void>("launch_game"),
+  launchGame: (vanilla = false) => call<void>("launch_game", { vanilla }),
+  packsList: () => call<Modpack[]>("packs_list"),
+  packSave: (pack: Modpack) => call<void>("pack_save", { pack }),
+  packDelete: (name: string) => call<void>("pack_delete", { name }),
+  packFromInstalled: (name: string, onlyEnabled: boolean) =>
+    call<{ pack: Modpack; skipped: string[] }>("pack_from_installed", { name, onlyEnabled }),
+  packCode: (pack: Modpack) => call<string>("pack_code", { pack }),
+  packParse: (text: string) => call<Modpack>("pack_parse", { text }),
+  packInstall: (pack: Modpack, exclusive: boolean) => call<PackReport>("pack_install", { pack, exclusive }),
+  packExportFile: (pack: Modpack) => call<string>("pack_export_file", { pack }),
+  backupsList: () => call<Backup[]>("backups_list"),
+  backupNow: () => call<Backup>("backup_now"),
+  backupRestore: (file: string) => call<void>("backup_restore", { file }),
+  profilesList: () => call<{ profiles: Profile[]; active?: string | null }>("profiles_list"),
+  profileCreate: (name: string) => call<Profile>("profile_create", { name }),
+  profileSwitch: (name: string) => call<string[]>("profile_switch", { name }),
+  profileDelete: (name: string) => call<void>("profile_delete", { name }),
+  modConfigGet: (folder: string) => call<ModConfig>("mod_config_get", { folder }),
+  modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
+  lastCrash: () => call<Crash | null>("last_crash"),
 };
 
 export function errText(e: unknown): string {

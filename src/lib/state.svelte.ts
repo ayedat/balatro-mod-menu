@@ -1,5 +1,5 @@
 import { api, errText } from "./api";
-import type { InstallReport, InstalledMod, ModEntry, ModIndex, Status } from "./types";
+import type { Crash, InstallReport, InstalledMod, ModEntry, ModIndex, PackReport, Profile, Settings, Status } from "./types";
 
 type Toast = { id: number; text: string; kind: "ok" | "err" };
 
@@ -13,6 +13,11 @@ class App {
   busy = $state<Record<string, boolean>>({});
   toasts = $state<Toast[]>([]);
   lovelyLatest = $state<string | null>(null);
+  settings = $state<Settings | null>(null);
+  profiles = $state<Profile[]>([]);
+  activeProfile = $state<string | null>(null);
+  crash = $state<Crash | null>(null);
+  favorites = $derived(new Set(this.settings?.favorites ?? []));
   lovelyBusy = $state(false);
 
   /** what the lovely button should say */
@@ -72,7 +77,93 @@ class App {
 
   async init() {
     api.lovelyLatest().then((v) => (this.lovelyLatest = v)).catch(() => {});
-    await Promise.all([this.refreshStatus(), this.refreshInstalled(), this.loadIndex()]);
+    await Promise.all([
+      this.refreshStatus(),
+      this.refreshInstalled(),
+      this.loadIndex(),
+      this.refreshProfiles(),
+      api.getSettings().then((s) => (this.settings = s)).catch(() => {}),
+    ]);
+    this.checkCrash();
+    if (this.settings?.auto_update_mods && this.updates.length) {
+      this.toast(`updating ${this.updates.length} mod${this.updates.length === 1 ? "" : "s"}...`);
+      await this.updateAll();
+    }
+  }
+
+  async checkCrash() {
+    try {
+      const c = await api.lastCrash();
+      // only bring up crashes they haven't seen yet
+      const seen = Number(localStorage.getItem("crashSeen") ?? 0);
+      this.crash = c && c.time > seen ? c : null;
+    } catch {
+      this.crash = null;
+    }
+  }
+
+  dismissCrash() {
+    if (this.crash) localStorage.setItem("crashSeen", String(this.crash.time));
+    this.crash = null;
+  }
+
+  async saveSettings(s: Settings) {
+    await api.saveSettings(s);
+    this.settings = s;
+  }
+
+  async toggleFavorite(id: string) {
+    if (!this.settings) return;
+    const favs = new Set(this.settings.favorites);
+    if (favs.has(id)) favs.delete(id);
+    else favs.add(id);
+    try {
+      await this.saveSettings({ ...this.settings, favorites: [...favs] });
+    } catch (e) {
+      this.toast(errText(e), "err");
+    }
+  }
+
+  async refreshProfiles() {
+    try {
+      const r = await api.profilesList();
+      this.profiles = r.profiles;
+      this.activeProfile = r.active ?? null;
+    } catch {
+      /* no profiles yet */
+    }
+  }
+
+  async switchProfile(name: string) {
+    this.busy["profile"] = true;
+    try {
+      const off = await api.profileSwitch(name);
+      this.toast(`switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}. your saves were backed up first.`);
+    } catch (e) {
+      this.toast(errText(e), "err");
+    } finally {
+      delete this.busy["profile"];
+      await Promise.all([this.refreshProfiles(), this.refreshInstalled()]);
+    }
+  }
+
+  async createProfile(name: string) {
+    try {
+      await api.profileCreate(name);
+      this.toast(`made profile ${name} from your current mods and saves`);
+    } catch (e) {
+      this.toast(errText(e), "err");
+    }
+    await this.refreshProfiles();
+  }
+
+  packReport(name: string, r: PackReport) {
+    const parts = [`installed ${name}`];
+    if (r.installed.length) parts.push(`${r.installed.length} new`);
+    if (r.turned_off.length) parts.push(`turned off ${r.turned_off.length} other mod${r.turned_off.length === 1 ? "" : "s"}`);
+    this.toast(parts.join(", "));
+    const lost = [...r.not_found, ...r.missing];
+    if (lost.length) this.toast(`couldn't find ${lost.join(", ")}. you may need to get ${lost.length === 1 ? "it" : "them"} yourself.`, "err");
   }
 
   async installLovely() {
@@ -126,6 +217,7 @@ class App {
   report(r: InstallReport) {
     const [main, ...extra] = r.installed;
     if (main) this.toast(extra.length ? `installed ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"} (${extra.join(", ")})` : `installed ${main}`);
+    for (const c of r.conflicts ?? []) this.toast(`heads up: ${c}. you may want to turn one off.`, "err");
     if (r.missing.length) this.toast(`couldn't find ${r.missing.join(", ")} anywhere. you may need to install ${r.missing.length === 1 ? "it" : "them"} yourself.`, "err");
   }
 

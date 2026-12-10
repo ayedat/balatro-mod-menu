@@ -1,6 +1,6 @@
 [package]
 name = "balatro-mod-menu"
-version = "0.2.0"
+version = "0.3.0"
 description = "A modern mod manager for Balatro"
 authors = ["ayedat"]
 license = "MIT"
@@ -25,3 +25,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 mm-core = { path = "../crates/mm-core" }
 reqwest = { version = "0.13", default-features = false }
 serde_json = "1"
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
+tauri-plugin-deep-link = "2.6.3"
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }

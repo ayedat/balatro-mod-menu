@@ -55,6 +55,9 @@ pub struct ModEntry {
     /// `"Talisman (>=2.0)"` or `"Cryptid | Talisman"`. Resolved at install time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deps: Vec<String>,
+    /// Mods this one doesn't work with (Steamodded manifest `conflicts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
     /// Unix seconds when the index builder last checked this against github.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<i64>,

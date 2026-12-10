@@ -19,6 +19,10 @@ pub struct Settings {
     pub index_url: String,
     pub bmi_repo: String,
     pub use_thunderstore: bool,
+    /// Update installed mods automatically when the app starts.
+    pub auto_update_mods: bool,
+    /// Starred mod ids.
+    pub favorites: Vec<String>,
 }
 
 impl Default for Settings {
@@ -29,6 +33,8 @@ impl Default for Settings {
             index_url: DEFAULT_INDEX_URL.into(),
             bmi_repo: DEFAULT_BMI_REPO.into(),
             use_thunderstore: true,
+            auto_update_mods: false,
+            favorites: vec![],
         }
     }
 }

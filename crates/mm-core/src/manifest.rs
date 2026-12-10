@@ -26,6 +26,8 @@ pub struct Manifest {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub provides: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
 }
 
 impl Manifest {

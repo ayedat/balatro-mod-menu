@@ -10,6 +10,8 @@
   let source = $state<"all" | "bmi" | "thunderstore" | "github">("all");
   let sort = $state<"updated" | "name" | "downloads">("updated");
   let shown = $state(60);
+  let view = $state<"all" | "favorites" | "fresh" | "popular">("all");
+  const WEEK = 7 * 86400;
 
   const mods = $derived((app.index?.mods ?? []).filter((m) => m.source !== "builtin" && m.source !== "url"));
 
@@ -22,8 +24,12 @@
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
+    const now = Date.now() / 1000;
     const list = mods.filter(
       (m) =>
+        (view !== "favorites" || app.favorites.has(m.id)) &&
+        (view !== "fresh" || (m.updated_at ?? 0) > now - WEEK) &&
+        (view !== "popular" || (m.downloads ?? 0) > 0) &&
         (source === "all" || m.source === source) &&
         (category === "all" || m.categories.includes(category)) &&
         (!q || m.title.toLowerCase().includes(q) || m.author.toLowerCase().includes(q) || m.summary.toLowerCase().includes(q)),
@@ -32,13 +38,13 @@
       updated: (a: ModEntry, b: ModEntry) => (b.updated_at ?? 0) - (a.updated_at ?? 0),
       name: (a: ModEntry, b: ModEntry) => a.title.localeCompare(b.title),
       downloads: (a: ModEntry, b: ModEntry) => (b.downloads ?? 0) - (a.downloads ?? 0),
-    }[sort];
+    }[view === "popular" ? "downloads" : sort];
     return list.sort(by);
   });
 
   // reset paging whenever the filters change
   $effect(() => {
-    void [query, category, source, sort];
+    void [query, category, source, sort, view];
     shown = 60;
   });
 
@@ -64,6 +70,13 @@
   </select>
 </div>
 
+<div class="views">
+  <button class="chip" class:on={view === "all"} onclick={() => (view = "all")}>everything</button>
+  <button class="chip" class:on={view === "favorites"} onclick={() => (view = "favorites")}>★ favorites {app.favorites.size ? `(${app.favorites.size})` : ""}</button>
+  <button class="chip" class:on={view === "fresh"} onclick={() => (view = "fresh")}>🔥 fresh this week</button>
+  <button class="chip" class:on={view === "popular"} onclick={() => (view = "popular")}>📈 most downloaded</button>
+</div>
+
 <div class="chips">
   <button class="chip" class:on={category === "all"} onclick={() => (category = "all")}>all</button>
   {#each categories as c}
@@ -81,7 +94,7 @@
     <button class="btn red" onclick={() => app.loadIndex(true)}>try again</button>
   </div>
 {:else if filtered.length === 0}
-  <div class="empty"><p>no mods match that.</p></div>
+  <div class="empty"><p>{view === "favorites" && !app.favorites.size ? "no favorites yet. hit the ☆ on a mod to save it here." : "no mods match that."}</p></div>
 {:else}
   <p class="count">{filtered.length} mods</p>
   <div class="grid">
@@ -99,6 +112,12 @@
   }
   .search {
     flex: 1;
+  }
+  .views {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 12px;
   }
   .chips {
     display: flex;

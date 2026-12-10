@@ -8,8 +8,11 @@ pub mod github;
 pub mod index;
 pub mod install;
 pub mod lovely;
+pub mod luatable;
 pub mod manifest;
 pub mod model;
+pub mod modpack;
+pub mod saves;
 
 pub use error::{Error, Result};
 

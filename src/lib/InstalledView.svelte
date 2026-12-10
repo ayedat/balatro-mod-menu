@@ -1,10 +1,12 @@
 <script lang="ts">
   import { api } from "./api";
+  import ModConfigDialog from "./ModConfigDialog.svelte";
   import { app } from "./state.svelte";
   import type { InstalledMod, ModEntry } from "./types";
 
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
   let confirming = $state<string | null>(null);
+  let configFor = $state<{ folder: string; title: string } | null>(null);
   const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
   let link = $state("");
   const linkBusy = $derived(!!app.busy[link.trim()]);
@@ -73,6 +75,7 @@
             {app.busy[r.entry!.id] ? "updating..." : `update to ${r.entry!.version}`}
           </button>
         {/if}
+        <button class="btn ghost sm" title="mod settings" onclick={() => (configFor = { folder: r.i.folder, title: r.title })}>⚙</button>
         {#if confirming === r.i.folder}
           <button class="btn red sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>really remove?</button>
           <button class="btn ghost sm" onclick={() => (confirming = null)}>cancel</button>
@@ -82,6 +85,10 @@
       </li>
     {/each}
   </ul>
+{/if}
+
+{#if configFor}
+  <ModConfigDialog folder={configFor.folder} title={configFor.title} onclose={() => (configFor = null)} />
 {/if}
 
 <style>

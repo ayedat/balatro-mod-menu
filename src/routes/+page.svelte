@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, errText } from "$lib/api";
+  import { inTauriApp } from "$lib/api";
+  import CrashBanner from "$lib/CrashBanner.svelte";
+  import DeepLinkDialog from "$lib/DeepLinkDialog.svelte";
+  import ModpacksView from "$lib/ModpacksView.svelte";
+  import PlayButton from "$lib/PlayButton.svelte";
+  import ProfileMenu from "$lib/ProfileMenu.svelte";
+  import UpdateBanner from "$lib/UpdateBanner.svelte";
+  import { updater } from "$lib/updater.svelte";
   import BrowseView from "$lib/BrowseView.svelte";
   import InstalledView from "$lib/InstalledView.svelte";
   import LovelyButton from "$lib/LovelyButton.svelte";
@@ -11,12 +18,23 @@
   import { app } from "$lib/state.svelte";
   import type { ModEntry } from "$lib/types";
 
-  type Tab = "browse" | "installed" | "settings";
+  type Tab = "browse" | "installed" | "modpacks" | "settings";
   let tab = $state<Tab>("browse");
   let open = $state<ModEntry | null>(null);
 
+  let deepLink = $state<string | null>(null);
+
   onMount(() => {
     app.init();
+    updater.check();
+    if (inTauriApp) {
+      // balatro-mod-menu:// links, both the one that started the app and later ones
+      import("@tauri-apps/plugin-deep-link").then(async ({ getCurrent, onOpenUrl }) => {
+        const first = await getCurrent().catch(() => null);
+        if (first?.length) deepLink = first[0];
+        await onOpenUrl((urls) => urls.length && (deepLink = urls[0]));
+      });
+    }
   });
 
   const needsSetup = $derived(app.lovely === "nogame" || app.lovely === "missing");
@@ -27,13 +45,6 @@
     app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !launchDone),
   );
 
-  async function launch() {
-    try {
-      await api.launchGame();
-    } catch (e) {
-      app.toast(errText(e), "err");
-    }
-  }
 </script>
 
 <header>
@@ -47,6 +58,7 @@
       installed
       {#if app.updates.length}<span class="badge">{app.updates.length}</span>{/if}
     </button>
+    <button class:on={tab === "modpacks"} onclick={() => (tab = "modpacks")}>modpacks</button>
     <button class:on={tab === "settings"} onclick={() => (tab = "settings")}>
       settings
       {#if needsSetup}<span class="badge red">!</span>{/if}
@@ -54,12 +66,16 @@
   </nav>
   <div class="right">
     <LovelyButton onmanage={() => (tab = "settings")} />
+    <ProfileMenu />
     <button class="btn ghost sm" title="refresh mod list" disabled={app.loadingIndex} onclick={() => app.loadIndex(true)}>
       {app.loadingIndex ? "refreshing..." : "↻"}
     </button>
-    <button class="btn blue" onclick={launch}>play balatro</button>
+    <PlayButton />
   </div>
 </header>
+
+<UpdateBanner />
+<CrashBanner />
 
 {#if app.lovely === "nogame" && app.status && tab !== "settings"}
   <button class="setup" onclick={() => (tab = "settings")}>couldn't find balatro. click here to set the game folder.</button>
@@ -79,6 +95,8 @@
     <BrowseView onopen={(m) => (open = m)} />
   {:else if tab === "installed"}
     <InstalledView onopen={(m) => (open = m)} />
+  {:else if tab === "modpacks"}
+    <ModpacksView />
   {:else}
     <SettingsView />
   {/if}
@@ -86,6 +104,10 @@
 
 {#if open}
   <ModDetail mod={open} onclose={() => (open = null)} onopen={(m) => (open = m)} />
+{/if}
+
+{#if deepLink}
+  <DeepLinkDialog url={deepLink} onclose={() => (deepLink = null)} />
 {/if}
 
 <Toasts />

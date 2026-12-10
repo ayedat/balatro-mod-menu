@@ -390,6 +390,7 @@ fn apply_manifest(e: &mut ModEntry, m: Option<&Manifest>) {
         }
         e.mod_ids = ids;
         e.deps = m.dependencies.clone();
+        e.conflicts = m.conflicts.clone();
     }
 }
 

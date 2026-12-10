@@ -18,12 +18,69 @@ export interface ModEntry {
   requires: string[];
   mod_ids?: string[];
   deps?: string[];
+  conflicts?: string[];
   checked_at?: number;
 }
 
 export interface InstallReport {
   installed: string[];
   missing: string[];
+  conflicts?: string[];
+}
+
+export interface PackMod {
+  id: string;
+  title: string;
+  version?: string | null;
+}
+
+export interface Modpack {
+  format?: string;
+  name: string;
+  description: string;
+  author: string;
+  created_at: number;
+  mods: PackMod[];
+}
+
+export interface PackReport {
+  installed: string[];
+  missing: string[];
+  not_found: string[];
+  turned_off: string[];
+}
+
+export interface Backup {
+  file: string;
+  created_at: number;
+  label: string;
+  size: number;
+}
+
+export interface Profile {
+  name: string;
+  enabled: string[];
+  created_at: number;
+}
+
+export interface Crash {
+  log_file: string;
+  time: number;
+  excerpt: string;
+  suspects: string[];
+}
+
+export type Lua =
+  | { type: "bool"; value: boolean }
+  | { type: "number"; value: number }
+  | { type: "string"; value: string }
+  | { type: "table"; value: { key: string | number | null; value: Lua }[] };
+
+export interface ModConfig {
+  mod_id: string;
+  config?: Lua | null;
+  is_default: boolean;
+  error?: string | null;
 }
 
 export interface ModIndex {
@@ -71,4 +128,6 @@ export interface Settings {
   index_url: string;
   bmi_repo: string;
   use_thunderstore: boolean;
+  auto_update_mods: boolean;
+  favorites: string[];
 }

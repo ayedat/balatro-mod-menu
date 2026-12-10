@@ -263,6 +263,8 @@ pub struct InstallReport {
     pub installed: Vec<String>,
     /// Dependencies nobody could find (the user has to get these themselves).
     pub missing: Vec<String>,
+    /// "A doesn't work with B" warnings for what's installed now.
+    pub conflicts: Vec<String>,
 }
 
 /// Install a mod and everything it needs. Dependencies come from three places:
@@ -329,6 +331,11 @@ pub async fn install_with_deps(
         done.insert(m.id.clone());
         report.installed.push(m.title.clone());
 
+        for c in conflicts_for(&list_installed(mods_dir)?, &m.title, &path) {
+            if !report.conflicts.contains(&c) {
+                report.conflicts.push(c);
+            }
+        }
         if let Some(man) = manifest::find_manifest(&path) {
             let have = manifest::installed_names(&list_installed(mods_dir)?);
             let chk = manifest::check_deps(&man.dependencies, &have, index);
@@ -341,6 +348,183 @@ pub async fn install_with_deps(
                 }
             }
         }
+    }
+    Ok(report)
+}
+
+/// Conflicts between the mod just installed at `path` and the other turned-on mods,
+/// in both directions (either side's manifest can declare it).
+pub fn conflicts_for(installed: &[InstalledMod], title: &str, path: &Path) -> Vec<String> {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let Some(me) = installed.iter().find(|m| m.path == path) else {
+        return vec![];
+    };
+    let my_names = names_of(me);
+    let my_conflicts: HashSet<String> = manifest::find_manifest(path)
+        .map(|m| {
+            m.conflicts
+                .iter()
+                .flat_map(|c| manifest::dep_alternatives(c))
+                .map(|c| norm(&c))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for other in installed.iter().filter(|m| m.enabled && m.path != path) {
+        let their_names = names_of(other);
+        let theirs: HashSet<String> = manifest::find_manifest(&other.path)
+            .map(|m| {
+                m.conflicts
+                    .iter()
+                    .flat_map(|c| manifest::dep_alternatives(c))
+                    .map(|c| norm(&c))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !their_names.is_disjoint(&my_conflicts) || !my_names.is_disjoint(&theirs) {
+            let other_title = other
+                .marker
+                .as_ref()
+                .map(|m| m.title.clone())
+                .unwrap_or_else(|| other.folder.clone());
+            out.push(format!("{title} doesn't work with {other_title}"));
+        }
+    }
+    out
+}
+
+/// Normalized names a mod folder answers to: folder, title, manifest ids.
+fn names_of(m: &InstalledMod) -> HashSet<String> {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let mut out: HashSet<String> = [norm(&m.folder)].into();
+    if let Some(mk) = &m.marker {
+        out.insert(norm(&mk.title));
+    }
+    if let Some(man) = manifest::find_manifest(&m.path) {
+        out.extend(man.ids().iter().map(|i| norm(i)));
+    }
+    let f = m.folder.to_lowercase();
+    if f.starts_with("smods") || f.starts_with("steamodded") {
+        out.insert("steamodded".into());
+    }
+    out
+}
+
+/// `keep` plus every installed mod they depend on (and what those depend on).
+pub fn with_dependencies(installed: &[InstalledMod], keep: &HashSet<String>) -> HashSet<String> {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let names: Vec<(String, HashSet<String>)> = installed
+        .iter()
+        .map(|m| (m.folder.clone(), names_of(m)))
+        .collect();
+    let mut out = keep.clone();
+    loop {
+        let mut wanted: HashSet<String> = HashSet::new();
+        for m in installed.iter().filter(|m| out.contains(&m.folder)) {
+            if let Some(man) = manifest::find_manifest(&m.path) {
+                for d in &man.dependencies {
+                    wanted.extend(manifest::dep_alternatives(d).iter().map(|a| norm(a)));
+                }
+            }
+            // index-level requirements are recorded on the marker-less side; smods is always needed by smods mods
+            if manifest::find_manifest(&m.path).is_some() {
+                wanted.insert("steamodded".into());
+            }
+        }
+        let before = out.len();
+        for (folder, n) in &names {
+            if !n.is_disjoint(&wanted) {
+                out.insert(folder.clone());
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// Turn on exactly `keep` (plus their dependencies) and turn everything else off.
+/// Returns the folders that got turned off.
+pub fn enable_only(mods_dir: &Path, keep: &HashSet<String>) -> Result<Vec<String>> {
+    let installed = list_installed(mods_dir)?;
+    let keep = with_dependencies(&installed, keep);
+    let mut off = Vec::new();
+    for m in &installed {
+        let want = keep.contains(&m.folder);
+        if want != m.enabled {
+            set_enabled(mods_dir, &m.folder, want)?;
+            if !want {
+                off.push(m.folder.clone());
+            }
+        }
+    }
+    Ok(off)
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct PackReport {
+    pub installed: Vec<String>,
+    pub missing: Vec<String>,
+    /// Pack entries we couldn't find in the mod list.
+    pub not_found: Vec<String>,
+    /// Mods turned off because they're not in the pack (exclusive installs).
+    pub turned_off: Vec<String>,
+}
+
+/// Install everything in a pack. With `exclusive`, mods not in the pack get
+/// turned off (never deleted).
+pub async fn install_pack(
+    client: &reqwest::Client,
+    mods_dir: &Path,
+    index: &ModIndex,
+    pack: &crate::modpack::Modpack,
+    exclusive: bool,
+) -> Result<PackReport> {
+    let mut report = PackReport::default();
+    for pm in &pack.mods {
+        let Some(entry) = crate::modpack::resolve(index, pm) else {
+            report.not_found.push(pm.title.clone());
+            continue;
+        };
+        let installed = list_installed(mods_dir)?;
+        if let Some(have) = installed.iter().find(|m| m.id() == Some(entry.id.as_str())) {
+            if !have.enabled {
+                set_enabled(mods_dir, &have.folder, true)?;
+            }
+            continue;
+        }
+        let r = install_with_deps(client, mods_dir, index, &entry).await?;
+        report.installed.extend(r.installed);
+        for m in r.missing {
+            if !report.missing.contains(&m) {
+                report.missing.push(m);
+            }
+        }
+    }
+    if exclusive {
+        let installed = list_installed(mods_dir)?;
+        let ids: HashSet<&str> = pack.mods.iter().map(|m| m.id.as_str()).collect();
+        let keep: HashSet<String> = installed
+            .iter()
+            .filter(|m| m.id().is_some_and(|id| ids.contains(id)))
+            .map(|m| m.folder.clone())
+            .collect();
+        report.turned_off = enable_only(mods_dir, &keep)?;
     }
     Ok(report)
 }
@@ -471,6 +655,49 @@ mod tests {
         assert!(uninstall(tmp.path(), "..").is_err());
         assert!(uninstall(tmp.path(), "a/../..").is_err());
         assert!(set_enabled(tmp.path(), "nope", false).is_err());
+    }
+
+    #[test]
+    fn enable_only_keeps_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        for f in ["smods", "Talisman", "Cool", "Other"] {
+            std::fs::create_dir_all(mods.join(f)).unwrap();
+        }
+        std::fs::write(
+            mods.join("Talisman/t.json"),
+            r#"{"id":"Talisman","main_file":"t.lua"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mods.join("Cool/c.json"),
+            r#"{"id":"Cool","main_file":"c.lua","dependencies":["Talisman (>=2)"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mods.join("Other/o.json"),
+            r#"{"id":"Other","main_file":"o.lua"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mods.join("Other/o.json"),
+            r#"{"id":"Other","main_file":"o.lua","conflicts":["Cool"]}"#,
+        )
+        .unwrap();
+        let all = list_installed(mods).unwrap();
+        assert_eq!(
+            conflicts_for(&all, "Cool", &mods.join("Cool")),
+            vec!["Cool doesn't work with Other"]
+        );
+        let off = enable_only(mods, &["Cool".to_string()].into()).unwrap();
+        assert_eq!(off, vec!["Other"]);
+        let on: Vec<String> = list_installed(mods)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.folder)
+            .collect();
+        assert_eq!(on, vec!["Cool", "smods", "Talisman"]);
     }
 
     #[test]

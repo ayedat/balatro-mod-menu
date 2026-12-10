@@ -6,7 +6,12 @@ let settings: Settings = {
   index_url: "",
   bmi_repo: "skyline69/balatro-mod-index",
   use_thunderstore: true,
+  auto_update_mods: false,
+  favorites: [],
 };
+let packs: any[] = [];
+let profiles: any[] = [{ name: "main", enabled: [], created_at: 1 }];
+let active = "main";
 let index: ModIndex | null = null;
 let lovely: { installed: boolean; version?: string; launch_option?: string } = { installed: false };
 
@@ -80,6 +85,46 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(lovely);
     case "lovely_latest":
       return r("v0.9.0");
+    case "packs_list":
+      return r(packs);
+    case "pack_save":
+      packs = [...packs.filter((p) => p.name !== (args.pack as any).name), args.pack];
+      return r(undefined);
+    case "pack_delete":
+      packs = packs.filter((p) => p.name !== args.name);
+      return r(undefined);
+    case "pack_from_installed":
+      return r({
+        pack: { name: args.name, description: "", author: "", created_at: Date.now() / 1000, mods: installed.filter((i) => i.marker).map((i) => ({ id: i.marker!.id, title: i.marker!.title, version: i.marker!.version })) },
+        skipped: ["SomeHandMod"],
+      });
+    case "pack_code":
+      return r("BMM1-" + btoa(JSON.stringify(args.pack)).slice(0, 60));
+    case "pack_parse":
+      return r({ name: "Friend's pack", description: "jokers galore", author: "pal", created_at: 0, mods: (index?.mods ?? []).slice(0, 5).map((m) => ({ id: m.id, title: m.title })) });
+    case "pack_install":
+      await wait(500);
+      return r({ installed: ["a", "b"], missing: [], not_found: [], turned_off: ["Old"] });
+    case "backups_list":
+      return r([{ file: "1.zip", created_at: Date.now() / 1000 - 3600, label: "before installing Cryptid", size: 40960 }, { file: "2.zip", created_at: Date.now() / 1000 - 86400, label: "made by hand", size: 39000 }]);
+    case "profiles_list":
+      return r({ profiles, active });
+    case "profile_create":
+      profiles.push({ name: args.name, enabled: installed.map((i) => i.folder), created_at: 2 });
+      active = String(args.name);
+      return r(undefined);
+    case "profile_switch":
+      active = String(args.name);
+      return r(["Old"]);
+    case "last_crash":
+      return r(location.hash === "#crash" ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) } : null);
+    case "mod_config_get":
+      return r({ mod_id: "x", is_default: false, config: { type: "table", value: [
+        { key: "enabled_jokers", value: { type: "bool", value: true } },
+        { key: "speed", value: { type: "number", value: 2 } },
+        { key: "nickname", value: { type: "string", value: "jimbo" } },
+        { key: "extras", value: { type: "table", value: [{ key: "show_badges", value: { type: "bool", value: false } }] } },
+      ] } });
     default:
       return r(undefined);
   }

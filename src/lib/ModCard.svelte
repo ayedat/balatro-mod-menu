@@ -1,14 +1,18 @@
 <script lang="ts">
   import ModButton from "./ModButton.svelte";
   import Thumb from "./Thumb.svelte";
-  import { compact, timeAgo } from "./state.svelte";
+  import { app, compact, timeAgo } from "./state.svelte";
   import type { ModEntry } from "./types";
 
   let { mod, onopen }: { mod: ModEntry; onopen: (m: ModEntry) => void } = $props();
 </script>
 
 <div class="card" onclick={() => onopen(mod)} onkeydown={(e) => e.key === "Enter" && onopen(mod)} role="button" tabindex="0">
-  <Thumb src={mod.thumbnail_url} title={mod.title} />
+  <div class="tw">
+    <Thumb src={mod.thumbnail_url} title={mod.title} />
+    <button class="star" class:on={app.favorites.has(mod.id)} title={app.favorites.has(mod.id) ? "remove from favorites" : "add to favorites"}
+      onclick={(e) => { e.stopPropagation(); app.toggleFavorite(mod.id); }}>{app.favorites.has(mod.id) ? "★" : "☆"}</button>
+  </div>
   <div class="body">
     <h3 title={mod.title}>{mod.title}</h3>
     <p class="by">by {mod.author}</p>
@@ -42,6 +46,31 @@
     transform: translateY(-2px);
     border-color: var(--line-hi);
     outline: none;
+  }
+  .tw {
+    position: relative;
+  }
+  .star {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: none;
+    background: rgb(0 0 0 / 0.55);
+    color: white;
+    font-size: 1rem;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .card:hover .star,
+  .star.on {
+    opacity: 1;
+  }
+  .star.on {
+    color: var(--gold);
   }
   .body {
     flex: 1;
