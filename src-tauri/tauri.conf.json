@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "balatro-mm",
+  "productName": "Balatro Mod Menu",
   "version": "0.1.0",
-  "identifier": "dev.balatromm.app",
+  "identifier": "dev.ayedat.balatromodmenu",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "balatro-mm",
+        "title": "Balatro Mod Menu",
         "width": 1180,
         "height": 780, "minWidth": 760, "minHeight": 520
       }

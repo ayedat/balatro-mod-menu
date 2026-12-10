@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    balatro_mm_lib::run()
+    balatro_mod_menu_lib::run()
 }

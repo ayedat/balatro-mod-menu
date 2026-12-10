@@ -7,7 +7,7 @@ use crate::Result;
 /// Where the prebuilt index lives. Built by `.github/workflows/index.yml`
 /// in this repo and pushed to the `index` branch.
 pub const DEFAULT_INDEX_URL: &str =
-    "https://raw.githubusercontent.com/ayedat/balatro-mm/index/index.json";
+    "https://raw.githubusercontent.com/ayedat/balatro-mod-menu/index/index.json";
 /// Fallback: build the index live from the community index repo.
 pub const DEFAULT_BMI_REPO: &str = "skyline69/balatro-mod-index";
 
@@ -34,7 +34,7 @@ impl Default for Settings {
 }
 
 fn app_dir(base: Option<PathBuf>) -> PathBuf {
-    base.unwrap_or_else(std::env::temp_dir).join("balatro-mm")
+    base.unwrap_or_else(std::env::temp_dir).join("balatro-mod-menu")
 }
 
 pub fn settings_path() -> PathBuf {

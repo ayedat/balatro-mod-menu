@@ -16,7 +16,7 @@ pub use error::{Error, Result};
 /// Shared HTTP client with a sane user agent.
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("balatro-mm/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("balatro-mod-menu/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .expect("http client")

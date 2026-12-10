@@ -31,7 +31,7 @@
 <header>
   <div class="brand">
     <span class="logo">🃏</span>
-    <span>mod manager</span>
+    <span>balatro mod menu</span>
   </div>
   <nav>
     <button class:on={tab === "browse"} onclick={() => (tab = "browse")}>browse</button>

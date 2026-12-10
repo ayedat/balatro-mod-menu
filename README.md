@@ -1,8 +1,8 @@
-# balatro-mm (working name)
+# Balatro Mod Menu
 
 a modern, standalone mod manager for Balatro. browse mods, install them in one click (dependencies included), turn them on and off, and keep them updated.
 
-made as a fresh replacement for skyline69's Balatro Mod Manager, which was discontinued in sept 2026. no code is shared with it.
+a nod to skyline69's Balatro Mod Manager, which was discontinued in sept 2026. this is a fresh rewrite, not a fork: no code is shared with it.
 
 ## what it does
 
