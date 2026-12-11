@@ -212,10 +212,17 @@ impl Github {
             req = req.bearer_auth(t);
         }
         let resp = req.send().await?;
-        if let Some(left) = resp
-            .headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|v| v.to_str().ok()?.parse().ok())
+        // search has its own small per-minute limit (30); only the main
+        // ("core") limit counts toward the budget
+        let headers = resp.headers();
+        let core = headers
+            .get("x-ratelimit-resource")
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(|r| r == "core");
+        if core
+            && let Some(left) = headers
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok()?.parse().ok())
         {
             self.remaining.fetch_min(left, Ordering::Relaxed);
         }
@@ -284,6 +291,8 @@ impl Github {
     }
 
     pub async fn search_repos(&self, query: &str, page: u32) -> Result<Vec<Repo>> {
+        // stay under search's 30 requests a minute
+        tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
         let q: String = query
             .replace(' ', "+")
             .replace(':', "%3A")
