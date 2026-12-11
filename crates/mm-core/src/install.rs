@@ -131,9 +131,34 @@ pub fn folder_name_for(m: &ModEntry) -> String {
     }
 }
 
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    let r = client.get(url).send().await?.error_for_status()?;
-    Ok(r.bytes().await?.to_vec())
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|_| Error::msg("invalid download link"))?;
+    if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+        return Err(Error::msg("invalid download link"));
+    }
+    let mut r = client
+        .get(parsed)
+        .timeout(DOWNLOAD_TIMEOUT)
+        .send()
+        .await?
+        .error_for_status()?;
+    if let Some(len) = r.content_length()
+        && len > MAX_DOWNLOAD_BYTES
+    {
+        return Err(Error::msg("download is too large"));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = r.chunk().await? {
+        if (out.len() as u64).saturating_add(chunk.len() as u64) > MAX_DOWNLOAD_BYTES {
+            return Err(Error::msg("download is too large"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 /// Validate a raw zip entry path across Unix and Windows rules, returning a
@@ -866,13 +891,18 @@ pub async fn install_pack(
 /// A mod from a link the user pasted: a github repo or a direct .zip.
 pub fn entry_from_url(url: &str) -> Result<ModEntry> {
     let url = url.trim().trim_end_matches('/');
-    if !url.starts_with("https://") {
+    let parsed = reqwest::Url::parse(url).map_err(|_| {
+        Error::msg("paste a full https:// link to a github repo or a .zip file")
+    })?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
         return Err(Error::msg(
             "paste a full https:// link to a github repo or a .zip file",
         ));
     }
+    let path = parsed.path();
+    let is_zip = path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".zip");
     if let Some((owner, repo)) = crate::github::parse_repo(url)
-        && !url.to_lowercase().ends_with(".zip")
+        && !is_zip
     {
         return Ok(ModEntry {
             id: format!("url:github.com/{owner}/{repo}"),
@@ -886,20 +916,18 @@ pub fn entry_from_url(url: &str) -> Result<ModEntry> {
             ..Default::default()
         });
     }
-    if url
-        .to_lowercase()
-        .split(['?', '#'])
-        .next()
-        .is_some_and(|u| u.ends_with(".zip"))
-    {
-        let file = url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(url)
-            .rsplit('/')
-            .next()
-            .unwrap_or("mod.zip");
-        let name = file.trim_end_matches(".zip").trim_end_matches(".ZIP");
+    if is_zip {
+        let file = path.rsplit('/').next().unwrap_or("");
+        let name = if file.len() >= 4 && file[file.len() - 4..].eq_ignore_ascii_case(".zip") {
+            &file[..file.len() - 4]
+        } else {
+            ""
+        };
+        if name.trim().is_empty() {
+            return Err(Error::msg(
+                "that doesn't look like a github repo or a .zip link",
+            ));
+        }
         return Ok(ModEntry {
             id: format!("url:{url}"),
             source: Source::Url,
@@ -1372,5 +1400,25 @@ mod tests {
         let installed = list_installed(mods).unwrap();
         let have = manifest::installed_names(&installed);
         assert!(is_satisfied(&installed, &have, &dep));
+    }
+
+    #[test]
+    fn entry_from_url_handles_github_zip_queries_mixed_case_and_rejects_bad_urls() {
+        let gh_zip = entry_from_url(
+            "https://github.com/Foo/Bar/releases/download/v1/mod.zip?raw=1",
+        )
+        .unwrap();
+        assert_eq!(
+            gh_zip.download_url,
+            "https://github.com/Foo/Bar/releases/download/v1/mod.zip?raw=1"
+        );
+        assert_eq!(gh_zip.folder_name.as_deref(), Some("mod"));
+
+        let mixed = entry_from_url("https://example.com/files/My_Mod.Zip").unwrap();
+        assert_eq!(mixed.folder_name.as_deref(), Some("My_Mod"));
+
+        assert!(entry_from_url("https://foo.zip").is_err());
+        assert!(entry_from_url("https:///a.zip").is_err());
+        assert!(entry_from_url("https://github.com/Foo/..").is_err());
     }
 }
