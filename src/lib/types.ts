@@ -132,3 +132,54 @@ export interface Settings {
   auto_update_mods: boolean;
   favorites: string[];
 }
+
+export type DiagnosticSeverity = "error" | "warning" | "info";
+
+export type DiagnosticIssueKind =
+  | "lovely_missing"
+  | "lovely_corrupt"
+  | "lovely_duplicate"
+  | "lovely_outdated"
+  | "steamodded_missing"
+  | "steamodded_disabled"
+  | "disabled_dependency"
+  | "missing_dependency"
+  | "conflict"
+  | "duplicate_mod_id"
+  | "broken_manifest"
+  | "nested_mod_folder"
+  | "empty_mod_folder"
+  | "outdated_mod";
+
+export type DiagnosticFixAction =
+  | { kind: "install_lovely" }
+  | { kind: "clean_lovely_dll" }
+  | { kind: "install_mod"; id: string; title: string }
+  | { kind: "enable_mod"; folder: string; title: string }
+  | { kind: "disable_mod"; folder: string; title: string }
+  | { kind: "open_folder"; folder: string };
+
+export interface DiagnosticIssue {
+  id: string;
+  severity: DiagnosticSeverity;
+  kind: DiagnosticIssueKind;
+  title: string;
+  detail: string;
+  mod_folder?: string | null;
+  mod_title?: string | null;
+  fix?: DiagnosticFixAction | null;
+}
+
+export interface DiagnosticSummary {
+  errors: number;
+  warnings: number;
+  info: number;
+  mods_checked: number;
+  enabled_count: number;
+}
+
+export interface DiagnosticReport {
+  checked_at: number;
+  summary: DiagnosticSummary;
+  issues: DiagnosticIssue[];
+}

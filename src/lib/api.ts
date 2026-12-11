@@ -1,6 +1,7 @@
 import type {
   Backup,
   Crash,
+  DiagnosticReport,
   InstalledMod,
   InstallReport,
   LovelyStatus,
@@ -63,6 +64,9 @@ export const api = {
   modConfigGet: (folder: string) => call<ModConfig>("mod_config_get", { folder }),
   modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
   lastCrash: () => call<Crash | null>("last_crash"),
+  runDiagnostics: (lovelyLatest?: string | null) =>
+    call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),
+  cleanDuplicateLovely: () => call<LovelyStatus>("clean_duplicate_lovely"),
 };
 
 export function errText(e: unknown): string {

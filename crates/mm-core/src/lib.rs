@@ -2,6 +2,7 @@
 //! be tested on its own and reused by the index builder.
 
 pub mod config;
+pub mod diagnostics;
 pub mod error;
 pub mod game;
 pub mod github;

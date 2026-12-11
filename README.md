@@ -39,6 +39,7 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 - **Save backups** are created automatically before installs and can also be made on demand. The 30 most recent backups are kept and can be restored at any time.
 - **Play vanilla** launches the game without mods, leaving your setup untouched.
 - **Crash helper.** After a crash, the app reads Lovely's log and points to the mod most likely responsible.
+- **Mod health check.** From Installed, **check health** scans for a missing or outdated Lovely injector, duplicate Lovely DLLs, missing or disabled dependencies (including Steamodded), conflicts, duplicate mod ids, broken manifests, nested or empty folders, and outdated mods. Each issue has a one-click fix where one is safe.
 
 ### Setup and updates
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mm_core::config::Settings;
+use mm_core::diagnostics::{self, DiagnosticReport};
 use mm_core::game::{self, GamePaths};
 use mm_core::install::{self, InstallReport, InstalledMod, PackReport};
 use mm_core::lovely::{self, LovelyStatus};
@@ -385,6 +386,37 @@ fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
     }
 }
 
+/// Scan the current setup for missing deps, conflicts, broken folders, and an
+/// outdated or duplicate Lovely install. `lovely_latest` is the version the UI
+/// already fetched, so this stays offline.
+#[tauri::command]
+fn run_diagnostics(
+    lovely_latest: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DiagnosticReport> {
+    let paths = state.paths();
+    let idx = state
+        .cached_index()
+        .or_else(|| index::load_cache().map(Arc::new))
+        .unwrap_or_default();
+    let installed = match paths.mods_dir.as_deref() {
+        Some(d) => install::list_installed(d)?,
+        None => vec![],
+    };
+    Ok(diagnostics::diagnose(
+        &paths,
+        &idx,
+        &installed,
+        lovely_latest.as_deref(),
+    ))
+}
+
+/// Drop the extra Lovely DLL when both `winmm.dll` and `version.dll` are present.
+#[tauri::command]
+fn clean_duplicate_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+    diagnostics::clean_duplicate_lovely(&state.paths())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState {
@@ -454,6 +486,8 @@ pub fn run() {
             mod_config_get,
             mod_config_set,
             last_crash,
+            run_diagnostics,
+            clean_duplicate_lovely,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

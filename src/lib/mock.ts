@@ -1,5 +1,5 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import type { InstalledMod, ModIndex, Settings, Status } from "./types";
+import type { DiagnosticIssue, DiagnosticReport, InstalledMod, ModIndex, Settings, Status } from "./types";
 
 let installed: InstalledMod[] = [];
 let settings: Settings = {
@@ -125,6 +125,159 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         { key: "nickname", value: { type: "string", value: "jimbo" } },
         { key: "extras", value: { type: "table", value: [{ key: "show_badges", value: { type: "bool", value: false } }] } },
       ] } });
+    case "clean_duplicate_lovely":
+      return r(lovely);
+    case "run_diagnostics": {
+      const issues: DiagnosticIssue[] = [];
+      const latest = typeof args.lovelyLatest === "string" ? args.lovelyLatest : null;
+      if (!lovely.installed) {
+        issues.push({
+          id: "lovely:missing",
+          severity: "error",
+          kind: "lovely_missing",
+          title: "lovely injector is not installed",
+          detail: "mods won't load without lovely. install it into your Balatro folder to enable modding.",
+          fix: { kind: "install_lovely" },
+        });
+      } else if (lovely.version && latest && lovely.version !== latest) {
+        issues.push({
+          id: "lovely:outdated",
+          severity: "warning",
+          kind: "lovely_outdated",
+          title: `lovely is outdated (${lovely.version} → ${latest})`,
+          detail: `lovely ${latest} is available (you have ${lovely.version}).`,
+          fix: { kind: "install_lovely" },
+        });
+      }
+
+      const normStr = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      const enabledMods = installed.filter((m) => m.enabled);
+      const smodsId = "bmi:Steamodded@smods";
+      const isSmods = (m: InstalledMod) =>
+        m.marker?.id === smodsId ||
+        m.folder.toLowerCase().startsWith("smods") ||
+        m.folder.toLowerCase().startsWith("steamodded");
+
+      const smodsEnabled = enabledMods.some(isSmods);
+      const smodsDisabled = installed.find((m) => !m.enabled && isSmods(m));
+      const needsSmods = enabledMods.filter((m) => {
+        if (isSmods(m)) return false;
+        const entry = m.marker && index?.mods.find((x) => x.id === m.marker!.id);
+        return !entry || entry.requires.includes(smodsId);
+      });
+
+      if (needsSmods.length > 0 && !smodsEnabled) {
+        if (smodsDisabled) {
+          issues.push({
+            id: "steamodded:disabled",
+            severity: "error",
+            kind: "steamodded_disabled",
+            title: "steamodded is disabled",
+            detail: `${needsSmods.length} enabled mod${needsSmods.length === 1 ? "" : "s"} need steamodded, but ${smodsDisabled.folder} is turned off.`,
+            mod_folder: smodsDisabled.folder,
+            mod_title: smodsDisabled.marker?.title ?? smodsDisabled.folder,
+            fix: { kind: "enable_mod", folder: smodsDisabled.folder, title: smodsDisabled.marker?.title ?? smodsDisabled.folder },
+          });
+        } else {
+          issues.push({
+            id: "steamodded:missing",
+            severity: "error",
+            kind: "steamodded_missing",
+            title: "steamodded is not installed",
+            detail: `${needsSmods.length} enabled mod${needsSmods.length === 1 ? "" : "s"} need steamodded, which isn't installed yet.`,
+            fix: { kind: "install_mod", id: smodsId, title: "Steamodded" },
+          });
+        }
+      }
+
+      for (const m of enabledMods) {
+        const entry = m.marker && index?.mods.find((x) => x.id === m.marker!.id);
+        if (!entry) continue;
+        for (const reqId of entry.requires) {
+          if (reqId === smodsId) continue;
+          const reqEntry = index?.mods.find((x) => x.id === reqId);
+          if (!reqEntry) continue;
+          const depInstalled = installed.find((i) => i.marker?.id === reqId);
+          if (depInstalled && !depInstalled.enabled) {
+            issues.push({
+              id: `dep:disabled:${m.folder}:${depInstalled.folder}`,
+              severity: "error",
+              kind: "disabled_dependency",
+              title: `${entry.title} needs ${reqEntry.title}, which is disabled`,
+              detail: `${entry.title} depends on ${reqEntry.title}, but ${depInstalled.folder} is turned off.`,
+              mod_folder: m.folder,
+              mod_title: entry.title,
+              fix: { kind: "enable_mod", folder: depInstalled.folder, title: reqEntry.title },
+            });
+          } else if (!depInstalled) {
+            issues.push({
+              id: `dep:missing:${m.folder}:${reqId}`,
+              severity: "error",
+              kind: "missing_dependency",
+              title: `${entry.title} is missing dependency ${reqEntry.title}`,
+              detail: `${entry.title} requires ${reqEntry.title}, which isn't installed yet.`,
+              mod_folder: m.folder,
+              mod_title: entry.title,
+              fix: { kind: "install_mod", id: reqEntry.id, title: reqEntry.title },
+            });
+          }
+        }
+        if (m.marker && entry.version && entry.version !== m.marker.version) {
+          issues.push({
+            id: `outdated:${m.folder}`,
+            severity: entry.id === smodsId ? "warning" : "info",
+            kind: "outdated_mod",
+            title: `${entry.title} update available`,
+            detail: `installed ${m.marker.version} → ${entry.version} is available.`,
+            mod_folder: m.folder,
+            mod_title: entry.title,
+            fix: { kind: "install_mod", id: entry.id, title: entry.title },
+          });
+        }
+      }
+
+      for (let i = 0; i < enabledMods.length; i++) {
+        for (let j = i + 1; j < enabledMods.length; j++) {
+          const a = enabledMods[i];
+          const b = enabledMods[j];
+          const ea = a.marker && index?.mods.find((x) => x.id === a.marker!.id);
+          const eb = b.marker && index?.mods.find((x) => x.id === b.marker!.id);
+          const aNames = new Set([normStr(a.folder), normStr(a.marker?.title ?? "")]);
+          const bNames = new Set([normStr(b.folder), normStr(b.marker?.title ?? "")]);
+          const clash =
+            (ea?.conflicts ?? []).some((c) => bNames.has(normStr(c))) ||
+            (eb?.conflicts ?? []).some((c) => aNames.has(normStr(c)));
+          if (clash) {
+            const aTitle = a.marker?.title ?? a.folder;
+            const bTitle = b.marker?.title ?? b.folder;
+            issues.push({
+              id: `conflict:${a.folder}:${b.folder}`,
+              severity: "error",
+              kind: "conflict",
+              title: `${aTitle} conflicts with ${bTitle}`,
+              detail: `${aTitle} and ${bTitle} are both enabled, but they're marked as incompatible.`,
+              mod_folder: a.folder,
+              mod_title: aTitle,
+              fix: { kind: "disable_mod", folder: b.folder, title: bTitle },
+            });
+          }
+        }
+      }
+
+      const rank = { error: 0, warning: 1, info: 2 };
+      issues.sort((a, b) => rank[a.severity] - rank[b.severity]);
+      return r({
+        checked_at: Math.floor(Date.now() / 1000),
+        summary: {
+          errors: issues.filter((i) => i.severity === "error").length,
+          warnings: issues.filter((i) => i.severity === "warning").length,
+          info: issues.filter((i) => i.severity === "info").length,
+          mods_checked: installed.length,
+          enabled_count: enabledMods.length,
+        },
+        issues,
+      } satisfies DiagnosticReport);
+    }
     default:
       return r(undefined);
   }

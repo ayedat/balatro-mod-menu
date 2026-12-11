@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "./api";
+  import HealthCheckDialog from "./HealthCheckDialog.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
   import { app } from "./state.svelte";
   import type { InstalledMod, ModEntry } from "./types";
@@ -7,6 +8,7 @@
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
   let confirming = $state<string | null>(null);
   let configFor = $state<{ folder: string; title: string } | null>(null);
+  let healthOpen = $state(false);
   const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
   let link = $state("");
   const linkBusy = $derived(!!app.busy[link.trim()]);
@@ -38,6 +40,7 @@
     {#if app.updates.length}
       <button class="btn gold" onclick={() => app.updateAll()}>update all ({app.updates.length})</button>
     {/if}
+    <button class="btn ghost" onclick={() => (healthOpen = true)}>check health</button>
     <button class="btn ghost" onclick={() => api.openModsFolder()}>open mods folder</button>
   </div>
 </div>
@@ -89,6 +92,10 @@
 
 {#if configFor}
   <ModConfigDialog folder={configFor.folder} title={configFor.title} onclose={() => (configFor = null)} />
+{/if}
+
+{#if healthOpen}
+  <HealthCheckDialog onclose={() => (healthOpen = false)} />
 {/if}
 
 <style>
