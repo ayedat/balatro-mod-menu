@@ -1,15 +1,34 @@
 <script lang="ts">
   import { api } from "./api";
+  import EmptyState from "./EmptyState.svelte";
+  import Icon from "./Icon.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
   import { app } from "./state.svelte";
+  import Thumb from "./Thumb.svelte";
   import type { InstalledMod, ModEntry } from "./types";
 
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
+
+  type Filter = "all" | "enabled" | "disabled" | "updates";
+  const SOURCE_LABEL: Record<string, string> = {
+    bmi: "Mod index",
+    thunderstore: "Thunderstore",
+    builtin: "Built-in",
+    github: "GitHub",
+    url: "Link",
+  };
+
   let confirming = $state<string | null>(null);
   let configFor = $state<{ folder: string; title: string } | null>(null);
-  const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
   let link = $state("");
+  let query = $state("");
+  let filter = $state<Filter>("all");
+  let linkInput = $state<HTMLInputElement | null>(null);
+
+  const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
   const linkBusy = $derived(!!app.busy[link.trim()]);
+  const hasModsDir = $derived(!!app.status?.paths.mods_dir);
+  const linkLooksOff = $derived(link.trim().length > 0 && !/^https?:\/\//i.test(link.trim()));
 
   async function addLink(e: SubmitEvent) {
     e.preventDefault();
@@ -20,71 +39,282 @@
   const rows = $derived(
     app.installed.map((i: InstalledMod) => {
       const entry = i.marker ? app.byId.get(i.marker.id) : undefined;
+      const title = i.marker?.title ?? i.folder;
       return {
         i,
         entry,
-        title: i.marker?.title ?? i.folder,
+        title,
         update: !!entry && entry.version !== i.marker!.version,
       };
     }),
   );
+
+  const counts = $derived({
+    all: rows.length,
+    enabled: rows.filter((r) => r.i.enabled).length,
+    disabled: rows.filter((r) => !r.i.enabled).length,
+    updates: rows.filter((r) => r.update).length,
+  });
+
+  const visible = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (filter === "enabled" && !r.i.enabled) return false;
+      if (filter === "disabled" && r.i.enabled) return false;
+      if (filter === "updates" && !r.update) return false;
+      if (!q) return true;
+      return (
+        r.title.toLowerCase().includes(q) ||
+        r.i.folder.toLowerCase().includes(q) ||
+        (r.entry?.author ?? "").toLowerCase().includes(q)
+      );
+    });
+  });
+
+  const filtered = $derived(query.trim() !== "" || filter !== "all");
+  const chips = $derived<{ id: Filter; label: string; n: number }[]>([
+    { id: "all", label: "All", n: counts.all },
+    { id: "enabled", label: "Enabled", n: counts.enabled },
+    { id: "disabled", label: "Disabled", n: counts.disabled },
+    { id: "updates", label: "Updates", n: counts.updates },
+  ]);
+
+  function clearFilters() {
+    query = "";
+    filter = "all";
+  }
+
+  const batchPct = $derived.by(() => {
+    const b = app.batch;
+    if (!b || b.total <= 0) return 0;
+    return Math.max(4, Math.min(100, (Math.max(0, b.current - 1) / b.total) * 100));
+  });
 </script>
 
-<div class="bar">
-  <p class="muted">
-    {app.installed.length} installed · {app.installed.filter((i) => i.enabled).length} on
-  </p>
+<header class="summary">
+  <div class="stats" aria-label="Installed mods summary">
+    <div class="stat">
+      <span class="num">{counts.all}</span>
+      <span class="lbl">Installed</span>
+    </div>
+    <div class="stat">
+      <span class="num ok">{counts.enabled}</span>
+      <span class="lbl">Enabled</span>
+    </div>
+    <div class="stat" class:hot={counts.updates > 0}>
+      <span class="num gold">{counts.updates}</span>
+      <span class="lbl">Updates</span>
+    </div>
+  </div>
   <div class="actions">
     {#if app.updates.length}
-      <button class="btn gold" onclick={() => app.updateAll()}>update all ({app.updates.length})</button>
+      <button class="btn gold" disabled={app.updatingAll} aria-busy={app.updatingAll} onclick={() => app.updateAll()}>
+        {#if app.updatingAll}<span class="spinner" aria-hidden="true"></span>Updating…{:else}<Icon name="download" size={15} />Update all ({app.updates.length}){/if}
+      </button>
     {/if}
-    <button class="btn ghost" onclick={() => api.openModsFolder()}>open mods folder</button>
+    <button class="btn ghost" onclick={() => api.openModsFolder()}>
+      <Icon name="folder-open" size={15} />Open mods folder
+    </button>
   </div>
-</div>
+</header>
+
+{#if app.batch}
+  <div class="batch" role="status" aria-live="polite">
+    <div class="batch-top">
+      <span class="batch-label">
+        <span class="spinner" aria-hidden="true"></span>
+        {app.batch.label}{#if app.batch.currentItem}: <strong>{app.batch.currentItem}</strong>{/if}
+      </span>
+      <span class="batch-count mono">{Math.min(app.batch.current, app.batch.total)} / {app.batch.total}</span>
+    </div>
+    <div
+      class="progress-track lg"
+      role="progressbar"
+      aria-valuemin="0"
+      aria-valuemax={app.batch.total}
+      aria-valuenow={Math.max(0, app.batch.current - 1)}
+      aria-label="Update progress"
+    >
+      <div class="progress-fill gold" style="width: {batchPct}%"></div>
+    </div>
+  </div>
+{/if}
 
 <form class="addlink" onsubmit={addLink}>
-  <input placeholder="install from a link: paste a github repo or .zip url" bind:value={link} disabled={linkBusy || !app.status?.paths.mods_dir} />
-  <button class="btn blue" disabled={!link.trim() || linkBusy || !app.status?.paths.mods_dir}>{linkBusy ? "installing..." : "add"}</button>
+  <label class="addlink-label" for="install-link">
+    <Icon name="link" size={15} />Install from link
+  </label>
+  <div class="addlink-row">
+    <input
+      id="install-link"
+      bind:this={linkInput}
+      type="text"
+      inputmode="url"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder="https://github.com/owner/repo  or  https://…/mod.zip"
+      aria-describedby="install-link-hint"
+      bind:value={link}
+      disabled={linkBusy || !hasModsDir}
+    />
+    <button class="btn blue" disabled={!link.trim() || linkBusy || !hasModsDir} aria-busy={linkBusy}>
+      {#if linkBusy}<span class="spinner" aria-hidden="true"></span>Installing…{:else}<Icon name="plus" size={15} />Add{/if}
+    </button>
+  </div>
+  <p id="install-link-hint" class="hint" class:warn={linkLooksOff}>
+    {#if linkLooksOff}
+      Links should start with https:// — paste a GitHub repository or a direct .zip URL.
+    {:else}
+      Paste a GitHub repository or a direct .zip URL. Dependencies are checked after download.
+    {/if}
+  </p>
 </form>
 
-{#if !app.status?.paths.mods_dir}
-  <div class="empty">can't find your Mods folder yet. set it in settings.</div>
+{#if !hasModsDir}
+  <EmptyState
+    tone="warn"
+    icon="folder"
+    title="Can't find your Mods folder yet"
+    description="Open Settings and set the game folder (or Mods folder) so installed mods can be listed."
+  />
 {:else if rows.length === 0}
-  <div class="empty">nothing installed yet. go grab some mods!</div>
+  <EmptyState
+    icon="package"
+    title="No mods installed yet"
+    description="Head to Browse and install a mod in one click, or paste a GitHub or .zip link above."
+    actionLabel="Install from a link"
+    actionTone="blue"
+    onaction={() => linkInput?.focus()}
+  />
 {:else}
-  <ul>
-    {#each rows as r (r.i.folder)}
-      <li class:off={!r.i.enabled}>
-        <label class="switch" title={r.i.enabled ? "turn off" : "turn on"}>
-          <input type="checkbox" checked={r.i.enabled} onchange={(e) => app.setEnabled(r.i.folder, e.currentTarget.checked)} />
-          <span></span>
-        </label>
-        <div class="name">
-          {#if r.entry}
-            <button class="link" onclick={() => onopen(r.entry!)}>{r.title}</button>
-          {:else}
-            <span>{r.title}</span>
+  <div class="toolbar">
+    <div class="search">
+      <Icon name="search" size={15} class="s-ico" />
+      <input
+        type="text"
+        placeholder="Search installed mods"
+        aria-label="Search installed mods"
+        autocomplete="off"
+        bind:value={query}
+        onkeydown={(e) => e.key === "Escape" && (query = "")}
+      />
+      {#if query}
+        <button class="clear" type="button" aria-label="Clear search" onclick={() => (query = "")}>
+          <Icon name="x" size={14} />
+        </button>
+      {/if}
+    </div>
+    <div class="chips" role="group" aria-label="Filter installed mods">
+      {#each chips as c (c.id)}
+        <button class="chip" class:on={filter === c.id} aria-pressed={filter === c.id} onclick={() => (filter = c.id)}>
+          {c.label}<span class="n">{c.n}</span>
+        </button>
+      {/each}
+    </div>
+  </div>
+
+  {#if visible.length === 0}
+    <EmptyState
+      compact
+      icon="filter"
+      title="No installed mods match your filter"
+      description="Try a different search term or show all of your mods."
+      actionLabel="Clear filters"
+      actionTone="ghost"
+      onaction={clearFilters}
+    />
+  {:else}
+    <ul>
+      {#each visible as r (r.i.folder)}
+        {@const busyUpdate = !!r.entry && !!app.busy[r.entry.id]}
+        {@const busyRemove = !!app.busy[r.i.folder]}
+        {@const rowBusy = busyUpdate || busyRemove}
+        <li class:off={!r.i.enabled} class:busy={rowBusy} aria-busy={rowBusy}>
+          <label class="switch" title={r.i.enabled ? "Turn off" : "Turn on"}>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={r.i.enabled}
+              aria-label="Enable {r.title}"
+              checked={r.i.enabled}
+              disabled={rowBusy}
+              onchange={(e) => app.setEnabled(r.i.folder, e.currentTarget.checked)}
+            />
+            <span></span>
+          </label>
+
+          <div class="thumbwrap" aria-hidden="true">
+            <Thumb src={r.entry?.thumbnail_url} title={r.title} category={r.entry?.categories?.[0]} />
+          </div>
+
+          <div class="name">
+            <div class="title-line">
+              {#if r.entry}
+                <button class="link" onclick={() => onopen(r.entry!)}>{r.title}</button>
+              {:else}
+                <span class="plain">{r.title}</span>
+              {/if}
+              {#if !r.i.enabled}<span class="pill"><Icon name="minus" size={11} />Disabled</span>{/if}
+              {#if r.update}<span class="pill warn"><Icon name="arrow-up-right" size={11} />Update</span>{/if}
+            </div>
+            <small class="meta">
+              {#if r.i.marker}
+                <span class="mono">{ver(r.i.marker.version)}</span>
+                {#if r.update}<span class="to"> → {ver(r.entry!.version)}</span>{/if}
+                <span class="sep">·</span>
+                <span>{SOURCE_LABEL[r.i.marker.source] ?? r.i.marker.source}</span>
+              {:else}
+                <span>Added by hand</span>
+              {/if}
+              {#if r.entry?.author}<span class="sep">·</span><span>by {r.entry.author}</span>{/if}
+              {#if r.i.folder !== r.title}<span class="sep">·</span><span class="mono">{r.i.folder}</span>{/if}
+            </small>
+          </div>
+
+          <div class="acts">
+            {#if r.update}
+              <button class="btn gold sm" disabled={busyUpdate || app.updatingAll} aria-busy={busyUpdate} onclick={() => app.install(r.entry!.id)}>
+                {#if busyUpdate}
+                  <span class="spinner" aria-hidden="true"></span>Updating…
+                {:else if app.updatingAll}
+                  <Icon name="clock" size={13} />Queued
+                {:else}
+                  <Icon name="download" size={13} />Update to {r.entry!.version}
+                {/if}
+              </button>
+            {/if}
+            <button
+              class="btn ghost sm icon-only"
+              title="Mod settings"
+              aria-label="Configure {r.title}"
+              disabled={rowBusy}
+              onclick={() => (configFor = { folder: r.i.folder, title: r.title })}
+            >
+              <Icon name="sliders" size={15} />
+            </button>
+            <button class="btn ghost sm" disabled={rowBusy} aria-label="Remove {r.title}" onclick={() => (confirming = r.i.folder)}>
+              {#if busyRemove}<span class="spinner" aria-hidden="true"></span>Removing…{:else}<Icon name="trash" size={14} />Remove{/if}
+            </button>
+          </div>
+
+          {#if confirming === r.i.folder}
+            <div class="confirm" role="alertdialog" aria-label="Confirm removing {r.title}">
+              <span class="q"><Icon name="alert-triangle" size={15} />Remove <strong>{r.title}</strong>?</span>
+              <span class="btns">
+                <button class="btn danger sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>
+                  <Icon name="trash" size={14} />Confirm remove
+                </button>
+                <button class="btn ghost sm" onclick={() => (confirming = null)}>Cancel</button>
+              </span>
+            </div>
           {/if}
-          <small>
-            {#if r.i.marker}{ver(r.i.marker.version)}{:else}added by hand{/if}
-            {#if r.i.folder !== r.title} · {r.i.folder}{/if}
-          </small>
-        </div>
-        {#if r.update}
-          <button class="btn gold sm" disabled={!!app.busy[r.entry!.id]} onclick={() => app.install(r.entry!.id)}>
-            {app.busy[r.entry!.id] ? "updating..." : `update to ${r.entry!.version}`}
-          </button>
-        {/if}
-        <button class="btn ghost sm" title="mod settings" onclick={() => (configFor = { folder: r.i.folder, title: r.title })}>⚙</button>
-        {#if confirming === r.i.folder}
-          <button class="btn red sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>really remove?</button>
-          <button class="btn ghost sm" onclick={() => (confirming = null)}>cancel</button>
-        {:else}
-          <button class="btn ghost sm" disabled={!!app.busy[r.i.folder]} onclick={() => (confirming = r.i.folder)}>remove</button>
-        {/if}
-      </li>
-    {/each}
-  </ul>
+        </li>
+      {/each}
+    </ul>
+    {#if filtered}
+      <p class="muted foot">Showing {visible.length} of {counts.all} mods</p>
+    {/if}
+  {/if}
 {/if}
 
 {#if configFor}
@@ -92,112 +322,345 @@
 {/if}
 
 <style>
-  .bar {
+  .summary {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    margin-bottom: var(--space-3);
+  }
+  .stats {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .stat {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: var(--radius-md);
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  .stat.hot {
+    border-color: var(--gold-border);
+    background: var(--gold-soft);
+  }
+  .num {
+    font-size: 1.15rem;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+  .num.ok {
+    color: var(--green-text);
+  }
+  .num.gold {
+    color: var(--gold-text);
+  }
+  .lbl {
+    font-size: 0.78rem;
+    color: var(--muted);
+    font-weight: 600;
   }
   .actions {
     display: flex;
-    gap: 8px;
+    gap: var(--space-2);
+    flex-wrap: wrap;
   }
-  .addlink {
+
+  .batch {
+    background: var(--gold-soft);
+    border: 1px solid var(--gold-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-3);
     display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .batch-top {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    align-items: center;
+    font-size: 0.9rem;
+    color: var(--gold-text);
+  }
+  .batch-label {
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
-    margin-bottom: 14px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .addlink input {
+  .batch-count {
+    font-weight: 700;
+    flex: none;
+  }
+
+  .addlink {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    padding: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .addlink-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-2);
+  }
+  .addlink-row {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .addlink-row input {
     flex: 1;
+    min-width: 0;
   }
+  .hint {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .hint.warn {
+    color: var(--gold-text);
+  }
+
+  .toolbar {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+    flex-wrap: wrap;
+    margin-bottom: var(--space-3);
+  }
+  .search {
+    position: relative;
+    flex: 1 1 260px;
+    min-width: 0;
+    max-width: 420px;
+  }
+  .search input {
+    width: 100%;
+    padding-left: 2.2rem;
+    padding-right: 2.2rem;
+  }
+  .search :global(.s-ico) {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .clear:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .chips {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .chip .n {
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
+  }
+
   ul {
     list-style: none;
     padding: 0;
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-2);
   }
   li {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-3);
     background: var(--panel);
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     padding: 10px 14px;
+    box-shadow: var(--shadow-card);
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
   }
-  li.off .name {
-    opacity: 0.5;
+  li:hover {
+    border-color: var(--line-hi);
   }
+  li.off {
+    background: var(--bg-subtle);
+    border-style: dashed;
+  }
+  li.off .thumbwrap {
+    filter: grayscale(0.85) brightness(0.8);
+  }
+  li.off .link,
+  li.off .plain {
+    color: var(--muted);
+  }
+  li.busy {
+    border-color: var(--gold-border);
+  }
+
+  .thumbwrap {
+    flex: none;
+    width: 72px;
+  }
+  .thumbwrap :global(.thumb) {
+    border-radius: var(--radius-sm);
+  }
+  .thumbwrap :global(.mono-mark) {
+    font-size: 1.05rem;
+  }
+  .thumbwrap :global(.pip),
+  .thumbwrap :global(.watermark) {
+    display: none;
+  }
+  .thumbwrap :global(.emblem::after) {
+    inset: 3px;
+  }
+
   .name {
     flex: 1;
     display: flex;
     flex-direction: column;
+    gap: 2px;
     min-width: 0;
   }
-  .name small {
+  .title-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .meta {
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: 0.8rem;
   }
-  .link {
+  .meta .sep {
+    margin: 0 4px;
+    opacity: 0.6;
+  }
+  .meta .to {
+    color: var(--gold-text);
+  }
+  .link,
+  .plain {
     background: none;
     border: none;
     color: var(--text);
     padding: 0;
     font: inherit;
-    font-weight: 600;
+    font-weight: 700;
     text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .link {
     cursor: pointer;
   }
   .link:hover {
     text-decoration: underline;
   }
-  .switch {
-    position: relative;
-    width: 40px;
-    height: 22px;
+
+  .acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     flex: none;
   }
-  .switch input {
-    opacity: 0;
-    width: 0;
-    height: 0;
-  }
-  .switch span {
+
+  /* Confirmation overlays the row's own action area, so nothing reflows. */
+  .confirm {
     position: absolute;
     inset: 0;
-    border-radius: 999px;
-    background: var(--line-hi);
-    cursor: pointer;
-    transition: background 0.15s;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0 14px;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--panel) 0%, #2a1a1f 100%);
+    border: 1px solid var(--red-border);
+    z-index: 1;
+    animation: bmm-fade-in var(--dur-fast) var(--ease-out) both;
   }
-  .switch span::after {
-    content: "";
-    position: absolute;
-    width: 16px;
-    height: 16px;
-    top: 3px;
-    left: 3px;
-    border-radius: 50%;
-    background: white;
-    transition: transform 0.15s;
+  .confirm .q {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--red-text);
+    font-size: 0.9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .switch input:checked + span {
-    background: var(--green);
+  .confirm .btns {
+    display: flex;
+    gap: 6px;
+    flex: none;
   }
-  .switch input:checked + span::after {
-    transform: translateX(18px);
-  }
-  .switch input:focus-visible + span {
-    outline: 2px solid var(--blue);
-  }
-  .empty {
+
+  .foot {
+    margin: var(--space-3) 0 0;
+    font-size: 0.8rem;
     text-align: center;
-    padding: 60px 0;
-    color: var(--muted);
+  }
+
+  @media (max-width: 820px) {
+    li {
+      flex-wrap: wrap;
+    }
+    .name {
+      flex: 1 1 calc(100% - 180px);
+    }
+    .acts {
+      flex: 1 1 100%;
+      justify-content: flex-end;
+      padding-top: 6px;
+      border-top: 1px solid var(--line-subtle);
+    }
+    .confirm {
+      flex-wrap: wrap;
+      padding: 8px 14px;
+      justify-content: center;
+    }
+    .stats {
+      flex-wrap: wrap;
+    }
   }
 </style>
