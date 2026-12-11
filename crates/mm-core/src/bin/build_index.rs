@@ -125,8 +125,10 @@ async fn main() {
         }
     }
     // keep earlier github finds, unless the index has since picked them up
+    let builtins = index::builtin_entries();
     let in_index: HashSet<String> = mods
         .iter()
+        .chain(builtins.iter())
         .flat_map(|m| [Some(m.download_url.as_str()), m.repo.as_deref()])
         .flatten()
         .filter_map(github::repo_key)
@@ -157,7 +159,7 @@ async fn main() {
 
         if args.discover > 0 && gh.budget_left() {
             let mut known: HashSet<String> = HashSet::new();
-            for m in mods.iter().chain(found.iter()) {
+            for m in mods.iter().chain(found.iter()).chain(builtins.iter()) {
                 for url in [Some(m.download_url.as_str()), m.repo.as_deref()]
                     .into_iter()
                     .flatten()
@@ -202,7 +204,7 @@ async fn main() {
         println!("refreshed {refreshed} mods from github");
     }
 
-    let idx = index::combine(vec![mods, found, index::builtin_entries()]);
+    let idx = index::combine(vec![mods, found, builtins]);
     std::fs::write(&args.out, serde_json::to_vec(&idx).expect("serialize")).expect("write output");
     println!("wrote {} mods to {}", idx.mods.len(), args.out.display());
 }

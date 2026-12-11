@@ -347,7 +347,7 @@ pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry
 
 /// Things mods depend on that the index doesn't carry.
 pub fn builtin_entries() -> Vec<ModEntry> {
-    vec![
+    let mut out = vec![
         ModEntry {
             id: TALISMAN_ID.into(),
             source: Source::Builtin,
@@ -441,7 +441,143 @@ pub fn builtin_entries() -> Vec<ModEntry> {
             mod_ids: vec!["Galaxia".into()],
             ..Default::default()
         },
-    ]
+    ];
+    out.extend(extra_mods());
+    out
+}
+
+/// A popular mod on github that the community index doesn't list.
+struct Extra {
+    id: &'static str,
+    title: &'static str,
+    author: &'static str,
+    summary: &'static str,
+    categories: &'static [&'static str],
+    /// `owner/repo`
+    repo: &'static str,
+    branch: &'static str,
+    /// Steamodded id from the mod's own manifest.
+    mod_id: &'static str,
+    requires: &'static [&'static str],
+}
+
+const EXTRAS: &[Extra] = &[
+    Extra {
+        id: "builtin:multiplayer-api",
+        title: "Multiplayer API",
+        author: "Virtualized",
+        summary: "The library Balatro Multiplayer runs on.",
+        categories: &["API", "Technical"],
+        repo: "Balatro-Multiplayer/BalatroMultiplayerAPI",
+        branch: "main",
+        mod_id: "MultiplayerAPI",
+        requires: &[STEAMODDED_ID],
+    },
+    Extra {
+        id: "builtin:multiplayer",
+        title: "Balatro Multiplayer",
+        author: "Virtualized",
+        summary: "Compete head-to-head with your friends in ranked, casual and private PvP.",
+        categories: &["Content", "Miscellaneous"],
+        repo: "Balatro-Multiplayer/BalatroMultiplayerPvP",
+        branch: "main",
+        mod_id: "MultiplayerPvP",
+        requires: &[STEAMODDED_ID, "builtin:multiplayer-api"],
+    },
+    Extra {
+        id: "builtin:jokerdisplay",
+        title: "JokerDisplay",
+        author: "nh6574",
+        summary: "Shows useful info under each joker, like its current mult, chips and \
+                  relevant hands.",
+        categories: &["Quality of Life"],
+        repo: "nh6574/JokerDisplay",
+        branch: "stable",
+        mod_id: "JokerDisplay",
+        requires: &[STEAMODDED_ID],
+    },
+    Extra {
+        id: "builtin:maximus",
+        title: "Maximus",
+        author: "theAstra",
+        summary: "A vanilla-inspired mod that brings new ideas to Balatro.",
+        categories: &["Content", "Joker"],
+        repo: "the-Astra/Maximus",
+        branch: "main",
+        mod_id: "Maximus",
+        requires: &[STEAMODDED_ID],
+    },
+    Extra {
+        id: "builtin:overflow",
+        title: "Overflow",
+        author: "Ruby",
+        summary: "Lets consumables stack, so they stop filling up your slots.",
+        categories: &["Quality of Life"],
+        repo: "lord-ruby/Overflow",
+        branch: "main",
+        mod_id: "Overflow",
+        requires: &[STEAMODDED_ID],
+    },
+    Extra {
+        id: "builtin:joker-evolution",
+        title: "Joker Evolution",
+        author: "SDM_0",
+        summary: "Gives a few jokers strong evolutions.",
+        categories: &["Content", "Joker"],
+        repo: "SDM0/Joker-Evolution",
+        branch: "main",
+        mod_id: "joker_evolution",
+        requires: &[STEAMODDED_ID],
+    },
+    Extra {
+        id: "builtin:finity",
+        title: "Finity",
+        author: "_Freh",
+        summary: "Beat an Ante 8 boss blind and a joker based on it shows up in the next shop.",
+        categories: &["Content", "Joker"],
+        repo: "frangnosquest/Finity",
+        branch: "main",
+        mod_id: "finity",
+        requires: &[STEAMODDED_ID],
+    },
+    Extra {
+        id: "builtin:nopeus",
+        title: "Nopeus",
+        author: "jenwalter666, stupxd",
+        summary: "More game speed options, including one that skips almost all delays.",
+        categories: &["Quality of Life"],
+        repo: "stupxd/Nopeus",
+        branch: "main",
+        mod_id: "nopeus",
+        requires: &[STEAMODDED_ID],
+    },
+];
+
+fn extra_mods() -> Vec<ModEntry> {
+    EXTRAS
+        .iter()
+        .map(|e| {
+            let name = e.repo.split('/').nth(1).unwrap_or(e.title);
+            ModEntry {
+                id: e.id.into(),
+                source: Source::Builtin,
+                title: e.title.into(),
+                author: e.author.into(),
+                summary: e.summary.into(),
+                categories: e.categories.iter().map(|c| c.to_string()).collect(),
+                version: e.branch.into(),
+                download_url: format!(
+                    "https://github.com/{}/archive/refs/heads/{}.zip",
+                    e.repo, e.branch
+                ),
+                repo: Some(format!("https://github.com/{}", e.repo)),
+                folder_name: Some(name.into()),
+                requires: e.requires.iter().map(|r| r.to_string()).collect(),
+                mod_ids: vec![e.mod_id.into()],
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// Merge sources; later duplicates of an id are dropped.
@@ -705,5 +841,23 @@ mod tests {
         assert!(plan.contains(&STEAMODDED_ID));
         assert!(plan.contains(&SPECTRALLIB_ID));
         assert_eq!(plan.last(), Some(&"builtin:entropy"));
+    }
+
+    #[test]
+    fn multiplayer_pulls_in_its_api() {
+        let smods = ModEntry {
+            id: STEAMODDED_ID.into(),
+            ..Default::default()
+        };
+        let idx = combine(vec![vec![smods], builtin_entries()]);
+        let plan: Vec<_> = install_plan(&idx, "builtin:multiplayer")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(plan.contains(&"builtin:multiplayer-api"));
+        let ids: std::collections::HashSet<_> =
+            builtin_entries().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids.len(), builtin_entries().len(), "duplicate builtin ids");
     }
 }

@@ -404,6 +404,13 @@ pub const DISCOVERY_TOPICS: &[&str] = &[
     "balatro",
 ];
 
+/// Text searches for mods whose repos have no topics.
+pub const DISCOVERY_SEARCHES: &[&str] = &[
+    "balatro in:name,description language:lua",
+    "steamodded in:name,description,readme language:lua",
+    "balatro mod in:readme language:lua",
+];
+
 /// Find balatro mods on github that the index doesn't have yet.
 /// `known` holds lowercase `owner/repo` keys already covered.
 pub async fn discover(
@@ -414,9 +421,15 @@ pub async fn discover(
 ) -> Vec<ModEntry> {
     let mut seen = known.clone();
     let mut candidates: Vec<Repo> = Vec::new();
-    for topic in DISCOVERY_TOPICS {
+    // tagged repos first, then plain searches for the many mods that never
+    // tag their repo (mods are lua, which keeps out most unrelated hits)
+    let queries = DISCOVERY_TOPICS
+        .iter()
+        .map(|t| format!("topic:{t}"))
+        .chain(DISCOVERY_SEARCHES.iter().map(|q| q.to_string()));
+    for query in queries {
         for page in 1..=3 {
-            let q = format!("topic:{topic} fork:false archived:false pushed:>{pushed_since}");
+            let q = format!("{query} fork:false archived:false pushed:>{pushed_since}");
             let Ok(items) = gh.search_repos(&q, page).await else {
                 break;
             };
