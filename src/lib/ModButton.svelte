@@ -6,17 +6,22 @@
   const st = $derived(app.state(mod));
   const busy = $derived(!!app.busy[mod.id]);
   const blocked = $derived(!app.status?.paths.mods_dir);
+
+  function install(e: MouseEvent) {
+    e.stopPropagation();
+    app.install(mod.id);
+  }
 </script>
 
 <button
-  class="btn {st === 'installed' ? 'ghost' : st === 'update' ? 'gold' : 'red'}"
+  class="btn"
+  class:ghost={st === "installed"}
+  class:gold={st === "update"}
+  class:red={st === "none"}
   class:wide
   disabled={busy || st === "installed" || blocked}
   title={blocked ? "set your Mods folder in settings first" : ""}
-  onclick={(e) => {
-    e.stopPropagation();
-    app.install(mod.id);
-  }}
+  onclick={install}
 >
   {#if busy}installing...{:else if st === "installed"}installed{:else if st === "update"}update{:else}install{/if}
 </button>

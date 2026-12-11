@@ -1,3 +1,27 @@
+<script module lang="ts">
+  const MAX_DESC_CACHE = 64;
+  const descHtmlCache = new Map<string, string>();
+  const IGNORED_DEPS = new Set(["lovely", "balatro"]);
+
+  function getCachedHtml(id: string): string | undefined {
+    const hit = descHtmlCache.get(id);
+    if (hit !== undefined) {
+      descHtmlCache.delete(id);
+      descHtmlCache.set(id, hit);
+    }
+    return hit;
+  }
+
+  function setCachedHtml(id: string, html: string) {
+    descHtmlCache.delete(id);
+    descHtmlCache.set(id, html);
+    if (descHtmlCache.size > MAX_DESC_CACHE) {
+      const oldest = descHtmlCache.keys().next().value;
+      if (oldest !== undefined) descHtmlCache.delete(oldest);
+    }
+  }
+</script>
+
 <script lang="ts">
   import { api, errText } from "./api";
   import { renderMarkdown } from "./markdown";
@@ -11,35 +35,83 @@
   let html = $state<string | null>(null);
   let descError = $state<string | null>(null);
 
+  const fav = $derived(app.favorites.has(mod.id));
+  const updatedText = $derived(mod.updated_at ? timeAgo(mod.updated_at) : "");
+  const downloadsText = $derived(mod.downloads ? compact(mod.downloads) : "");
+
   $effect(() => {
     const id = mod.id;
+    const cacheKey = `${id}\0${mod.version}`;
+    const summary = mod.summary;
+    const cached = getCachedHtml(cacheKey);
+    if (cached !== undefined) {
+      html = cached;
+      descError = null;
+      return;
+    }
+
+    let cancelled = false;
     html = null;
     descError = null;
     api
       .getDescription(id)
-      .then((md) => id === mod.id && (html = renderMarkdown(md || mod.summary)))
-      .catch((e) => id === mod.id && (descError = errText(e)));
+      .then((md) => Promise.resolve(renderMarkdown(md || summary)))
+      .then((rendered) => {
+        setCachedHtml(cacheKey, rendered);
+        if (!cancelled) html = rendered;
+      })
+      .catch((e) => {
+        if (!cancelled) descError = errText(e);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   });
 
   // deps from the index plus the mod's own manifest, minus the ones the app handles itself
   const deps = $derived.by(() => {
-    const out: { id: string; mod?: ModEntry }[] = mod.requires.map((id) => ({ id, mod: app.byId.get(id) }));
+    const out: { id: string; mod?: ModEntry }[] = [];
+    const seen = new Set<string>();
+    for (const id of mod.requires) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, mod: app.byId.get(id) });
+    }
     for (const d of mod.deps ?? []) {
-      const alts = depAlternatives(d).filter((a) => !["lovely", "balatro"].includes(norm(a)));
+      const alts = depAlternatives(d).filter((a) => !IGNORED_DEPS.has(norm(a)));
       if (!alts.length) continue;
-      const found = alts.map((a) => app.findByModId(a)).find(Boolean);
+      let found: ModEntry | undefined;
+      for (const a of alts) {
+        found = app.findByModId(a);
+        if (found) break;
+      }
       const key = found?.id ?? alts.join(" or ");
-      if (!out.some((o) => o.id === key)) out.push({ id: key, mod: found });
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ id: key, mod: found });
+      }
     }
     return out;
   });
 
   // conflicts with mods that are turned on right now
   const clashes = $derived.by(() => {
-    const names = new Set(
-      app.installed.filter((i) => i.enabled).flatMap((i) => [norm(i.folder), norm(i.marker?.title ?? "")]),
-    );
-    return (mod.conflicts ?? []).flatMap(depAlternatives).filter((c) => names.has(norm(c)));
+    const conflicts = mod.conflicts;
+    if (!conflicts?.length) return [];
+    const names = new Set<string>();
+    for (const i of app.installed) {
+      if (!i.enabled) continue;
+      names.add(norm(i.folder));
+      if (i.marker?.title) names.add(norm(i.marker.title));
+    }
+    const out: string[] = [];
+    for (const conflict of conflicts) {
+      for (const alt of depAlternatives(conflict)) {
+        if (names.has(norm(alt))) out.push(alt);
+      }
+    }
+    return out;
   });
 
   // links inside descriptions open in the real browser, not inside the app
@@ -62,17 +134,17 @@
       <div class="info">
         <h2>
           {mod.title}
-          <button class="fav" class:on={app.favorites.has(mod.id)} onclick={() => app.toggleFavorite(mod.id)} title="favorite">{app.favorites.has(mod.id) ? "★" : "☆"}</button>
+          <button class="fav" class:on={fav} onclick={() => app.toggleFavorite(mod.id)} title="favorite">{fav ? "★" : "☆"}</button>
         </h2>
         <p class="by">by {mod.author}</p>
         <div class="pills">
-          {#each mod.categories as c}<span class="pill">{c}</span>{/each}
+          {#each mod.categories as c, i (`${c}\0${i}`)}<span class="pill">{c}</span>{/each}
           {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{:else if mod.source === "github"}<span class="pill gh">found on github</span>{/if}
         </div>
         <dl>
           <dt>version</dt><dd>{mod.version}</dd>
-          {#if mod.updated_at}<dt>updated</dt><dd>{timeAgo(mod.updated_at)}</dd>{/if}
-          {#if mod.downloads}<dt>downloads</dt><dd>{compact(mod.downloads)}</dd>{/if}
+          {#if updatedText}<dt>updated</dt><dd>{updatedText}</dd>{/if}
+          {#if downloadsText}<dt>downloads</dt><dd>{downloadsText}</dd>{/if}
         </dl>
         <ModButton {mod} wide />
         {#if mod.repo}
@@ -84,7 +156,7 @@
     {#if deps.length}
       <div class="deps">
         <strong>needs:</strong>
-        {#each deps as d}
+        {#each deps as d (d.id)}
           {#if d.mod}
             <button class="pill link" onclick={() => onopen(d.mod!)}>
               {d.mod.title}{app.installedById.has(d.id) ? " ✓" : ""}
@@ -224,6 +296,7 @@
     line-height: 1.55;
     color: var(--text-2);
     overflow-wrap: anywhere;
+    contain: layout style;
   }
   .desc :global(img) {
     max-width: 100%;
