@@ -121,6 +121,25 @@ fn percent_decode_utf8(input: &str) -> Result<String> {
     String::from_utf8(out).map_err(|_| Error::msg("invalid utf-8 in link"))
 }
 
+fn query_param_values(query: Option<&str>, target_key: &str) -> Result<Vec<String>> {
+    let mut values = Vec::new();
+    if let Some(q) = query {
+        for pair in q.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode_utf8(&k.replace('+', " "))?;
+            if key == target_key {
+                values.push(percent_decode_utf8(&v.replace('+', " "))?);
+            }
+        }
+    }
+    Ok(values)
+}
+
+fn starts_with_http_scheme_ignore_case(s: &str) -> bool {
+    s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+}
+
 fn validate_deep_link(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_ascii_control()) {
@@ -148,23 +167,27 @@ fn validate_deep_link(raw: &str) -> Result<String> {
 
     match action.as_str() {
         "install" => {
-            // Check raw query for `url=` parameter(s)
-            let mut url_params = Vec::new();
-            if let Some(q) = parsed.query() {
-                for pair in q.split('&').filter(|p| !p.is_empty()) {
-                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                    let key = percent_decode_utf8(&k.replace('+', " "))?;
-                    if key == "url" {
-                        let val = percent_decode_utf8(&v.replace('+', " "))?;
-                        url_params.push(val);
-                    }
-                }
+            let url_params = query_param_values(parsed.query(), "url")?;
+            let id_params = query_param_values(parsed.query(), "id")?;
+            if !url_params.is_empty() && !id_params.is_empty() {
+                return Err(Error::msg("invalid deep link"));
             }
             if !url_params.is_empty() {
                 if url_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
                     return Err(Error::msg("invalid deep link"));
                 }
                 validate_external_url(&url_params[0])?;
+                return Ok(trimmed.to_string());
+            }
+            if !id_params.is_empty() {
+                if id_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                if id_params[0].trim().is_empty()
+                    || id_params[0].chars().any(|c| c.is_ascii_control())
+                {
+                    return Err(Error::msg("invalid deep link"));
+                }
                 return Ok(trimmed.to_string());
             }
             let arg = rest_path.trim_matches('/');
@@ -178,6 +201,14 @@ fn validate_deep_link(raw: &str) -> Result<String> {
             Ok(trimmed.to_string())
         }
         "link" => {
+            if rest_path.trim_matches('/').is_empty() {
+                let url_params = query_param_values(parsed.query(), "url")?;
+                if url_params.len() != 1 {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                validate_external_url(&url_params[0])?;
+                return Ok(trimmed.to_string());
+            }
             let mut raw_target = rest_path.trim_start_matches('/').to_string();
             if let Some(q) = parsed.query() {
                 raw_target.push('?');
@@ -187,11 +218,27 @@ fn validate_deep_link(raw: &str) -> Result<String> {
                 raw_target.push('#');
                 raw_target.push_str(f);
             }
-            let decoded = percent_decode_utf8(&raw_target)?;
-            validate_external_url(&decoded)?;
+            if starts_with_http_scheme_ignore_case(&raw_target) {
+                validate_external_url(&raw_target)?;
+            } else {
+                let decoded = percent_decode_utf8(&raw_target)?;
+                validate_external_url(&decoded)?;
+            }
             Ok(trimmed.to_string())
         }
         "pack" => {
+            let code_params = query_param_values(parsed.query(), "code")?;
+            if !code_params.is_empty() {
+                if code_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                if code_params[0].trim().is_empty()
+                    || code_params[0].chars().any(|c| c.is_ascii_control())
+                {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                return Ok(trimmed.to_string());
+            }
             let arg = rest_path.trim_matches('/');
             if arg.is_empty() {
                 return Err(Error::msg("invalid deep link"));
@@ -1006,6 +1053,11 @@ pub fn run() {
             if argv.len() > 2 {
                 let links = extract_deep_links_from_argv(&argv);
                 if !links.is_empty() {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        for link in &links {
+                            state.push_pending_deep_link(link);
+                        }
+                    }
                     let _ = app.emit("deep-link://new-url", links);
                 }
             }
@@ -1507,8 +1559,34 @@ mod tests {
             "balatro-mod-menu://install?utm=1&url=https://github.com/foo/bar"
         )
         .is_ok());
+        // Query-param forms matching frontend deeplink.ts
+        assert!(validate_deep_link("balatro-mod-menu://install?id=bmi:Steamodded@smods").is_ok());
+        assert!(validate_deep_link("balatro-mod-menu://install/?id=bmi%3AFoo%40Bar").is_ok());
+        assert!(validate_deep_link(
+            "balatro-mod-menu://link?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar"
+        )
+        .is_ok());
+        assert!(validate_deep_link("balatro-mod-menu://pack?code=BMM1-abc123").is_ok());
+        // Unencoded https:// link path must not double-decode embedded % sequences (e.g. %25, %FF)
+        assert!(validate_deep_link(
+            "balatro-mod-menu://link/https://example.com/mod%2520v1.zip"
+        )
+        .is_ok());
+        assert!(validate_deep_link(
+            "balatro-mod-menu://link/https://example.com/mod.zip?raw=%FF"
+        )
+        .is_ok());
 
         // Unsafe / malformed deep links must be rejected
+        assert!(validate_deep_link("balatro-mod-menu://link?url=javascript:alert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://link?url=http://evil.com/a.zip").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install?id=").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://pack?code=").is_err());
+        assert!(validate_deep_link(
+            "balatro-mod-menu://install?id=bmi:A@B&url=https://github.com/foo/bar"
+        )
+        .is_err());
+        assert!(validate_deep_link("balatro-mod-menu://link/http://evil.com/a.zip").is_err());
         assert!(validate_deep_link("https://example.com/mod.zip").is_err());
         assert!(validate_deep_link("javascript:alert(1)").is_err());
         assert!(validate_deep_link("balatro-mod-menu://install?url=javascript:alert(1)").is_err());
