@@ -642,32 +642,24 @@ fn validate_mod_folder(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
 }
 
 fn remove_ignore_entry(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
-    if meta.file_type().is_dir() {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    } else if meta.file_type().is_symlink() {
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            #[cfg(windows)]
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                match std::fs::remove_dir(path) {
-                    Ok(()) => Ok(()),
-                    Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(e2) => Err(e2),
-                }
-            }
-            Err(e) => Err(e),
-        }
+    let result = if meta.file_type().is_dir() {
+        std::fs::remove_dir_all(path)
     } else {
         match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
+            // On Windows a directory symlink can only be removed with remove_dir.
+            #[cfg(windows)]
+            Err(e)
+                if meta.file_type().is_symlink()
+                    && e.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                std::fs::remove_dir(path)
+            }
+            other => other,
         }
+    };
+    match result {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
 }
 
