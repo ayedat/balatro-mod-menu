@@ -168,9 +168,11 @@ body {
    Form Controls
    ========================================================================== */
 
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
-select,
-textarea {
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  select,
+  textarea
+) {
   background: var(--bg-2);
   border: 1px solid var(--line);
   color: var(--text);
@@ -185,21 +187,27 @@ textarea {
     background-color var(--dur-fast) var(--ease-out);
 }
 
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"])::placeholder,
-textarea::placeholder {
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  textarea
+)::placeholder {
   color: var(--muted);
   opacity: 0.85;
 }
 
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover:not(:disabled),
-select:hover:not(:disabled),
-textarea:hover:not(:disabled) {
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover:not(:disabled),
+  select:hover:not(:disabled),
+  textarea:hover:not(:disabled)
+) {
   border-color: var(--line-hi);
 }
 
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
-select:focus,
-textarea:focus {
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+  select:focus,
+  textarea:focus
+) {
   outline: none;
   border-color: var(--blue);
   box-shadow:
