@@ -172,10 +172,11 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
 /// Install from a github repo link or a direct .zip link.
 #[tauri::command]
 async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
+    let url = validate_external_url(&url)?;
+    let m = install::entry_from_url(&url)?;
     let mods_dir = state.mods_dir()?;
     state.auto_backup("before installing from a link");
     let idx = state.cached_index().unwrap_or_default();
-    let m = install::entry_from_url(&url)?;
     install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
 }
 
@@ -222,11 +223,38 @@ fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
         .map_err(|e| Error::msg(e.to_string()))
 }
 
-#[tauri::command]
-fn open_url(app: AppHandle, url: String) -> Result<()> {
-    if !(url.starts_with("https://") || url.starts_with("steam://")) {
+fn validate_external_url(url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_ascii_control()) {
         return Err(Error::msg("refusing to open that link"));
     }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| Error::msg("refusing to open that link"))?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(Error::msg("refusing to open that link"));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(Error::msg("refusing to open that link"));
+    };
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return Err(Error::msg("refusing to open that link"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn launch_game_url(vanilla: bool) -> String {
+    if vanilla {
+        format!("steam://run/{}//--disable-mods/", game::STEAM_APP_ID)
+    } else {
+        format!("steam://rungameid/{}", game::STEAM_APP_ID)
+    }
+}
+
+#[tauri::command]
+fn open_url(app: AppHandle, url: String) -> Result<()> {
+    let url = validate_external_url(&url)?;
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|e| Error::msg(e.to_string()))
@@ -236,12 +264,10 @@ fn open_url(app: AppHandle, url: String) -> Result<()> {
 /// this run without changing anything on disk.
 #[tauri::command]
 fn launch_game(app: AppHandle, vanilla: Option<bool>) -> Result<()> {
-    let url = if vanilla.unwrap_or(false) {
-        format!("steam://run/{}//--disable-mods/", game::STEAM_APP_ID)
-    } else {
-        format!("steam://rungameid/{}", game::STEAM_APP_ID)
-    };
-    open_url(app, url)
+    let url = launch_game_url(vanilla.unwrap_or(false));
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| Error::msg(e.to_string()))
 }
 
 // ----- modpacks -----
@@ -457,4 +483,43 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_url_allows_only_safe_https_urls() {
+        assert_eq!(
+            validate_external_url("https://github.com/Steamodded/smods").unwrap(),
+            "https://github.com/Steamodded/smods"
+        );
+        assert_eq!(
+            validate_external_url("  https://example.com/mod.zip?v=1#top  ").unwrap(),
+            "https://example.com/mod.zip?v=1#top"
+        );
+        // Untrusted descriptions must not be able to invoke steam:// or other schemes
+        assert!(validate_external_url("steam://uninstall/2379780").is_err());
+        assert!(validate_external_url("steam://run/2379780//--evil").is_err());
+        assert!(validate_external_url("http://example.com/mod.zip").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        // Malformed / missing host / embedded credentials / control chars
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https://.zip").is_err());
+        assert!(validate_external_url("https://user:pass@example.com/mod.zip").is_err());
+        assert!(validate_external_url("https://user@example.com/mod.zip").is_err());
+        assert!(validate_external_url("https://example.com/mod\n.zip").is_err());
+        assert!(validate_external_url("https://example.com/mod\0.zip").is_err());
+    }
+
+    #[test]
+    fn launch_game_url_uses_steam_protocol_directly() {
+        assert_eq!(launch_game_url(false), "steam://rungameid/2379780");
+        assert_eq!(
+            launch_game_url(true),
+            "steam://run/2379780//--disable-mods/"
+        );
+    }
 }
