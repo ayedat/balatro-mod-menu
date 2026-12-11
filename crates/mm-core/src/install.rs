@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +48,62 @@ impl InstalledMod {
     }
 }
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Validate a mod folder name and resolve it as a direct child of `mods_dir`.
+fn validate_mod_folder(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
+    let mut comps = Path::new(folder).components();
+    let single_normal = matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    let ok = !folder.is_empty()
+        && single_normal
+        && !folder.contains(['/', '\\', ':', '\0'])
+        && !folder.starts_with('.')
+        && !NOT_MODS.contains(&folder.to_ascii_lowercase().as_str())
+        && !is_windows_reserved(folder);
+    if !ok {
+        return Err(Error::msg(format!("{folder} isn't a mod folder")));
+    }
+    let p = mods_dir.join(folder);
+    if p.parent() == Some(mods_dir) {
+        Ok(p)
+    } else {
+        Err(Error::msg(format!("{folder} isn't a mod folder")))
+    }
+}
+
 /// Folder name to install a mod into.
 pub fn folder_name_for(m: &ModEntry) -> String {
     let raw = m.folder_name.clone().unwrap_or_else(|| m.title.clone());
@@ -60,9 +117,15 @@ pub fn folder_name_for(m: &ModEntry) -> String {
             }
         })
         .collect();
-    let clean = clean.trim().trim_matches('.').to_string();
+    let clean = clean
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
     if clean.is_empty() {
         "mod".into()
+    } else if NOT_MODS.contains(&clean.to_ascii_lowercase().as_str())
+        || is_windows_reserved(&clean)
+    {
+        format!("{clean}_mod")
     } else {
         clean
     }
@@ -188,17 +251,21 @@ fn mod_root(dir: &Path) -> Result<PathBuf> {
 }
 
 /// Install a downloaded zip as `mods_dir/<folder>`, replacing what's there.
-/// Keeps the enabled/disabled state of an existing install.
+/// Keeps the enabled/disabled state of an existing install and rolls back if
+/// swapping the new version into place fails.
 pub fn install_zip(
     mods_dir: &Path,
     folder: &str,
     bytes: &[u8],
     marker: &Marker,
 ) -> Result<PathBuf> {
+    let target = validate_mod_folder(mods_dir, folder)?;
     std::fs::create_dir_all(mods_dir)?;
-    let tmp = mods_dir
-        .join(".mm-tmp")
-        .join(format!("{}-{}", now_unix(), std::process::id()));
+    let tmp_root = mods_dir.join(".mm-tmp");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tag = format!("{}-{}-{}", now_unix(), std::process::id(), seq);
+    let tmp = tmp_root.join(&tag);
+    let backup = tmp_root.join(format!("{tag}-bak"));
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
@@ -209,19 +276,34 @@ pub fn install_zip(
         if std::fs::read_dir(&root)?.next().is_none() {
             return Err(Error::msg("the download was empty"));
         }
-        let target = mods_dir.join(folder);
         let was_disabled = target.join(IGNORE).exists();
-        if target.exists() {
-            std::fs::remove_dir_all(&target)?;
-        }
-        std::fs::rename(&root, &target)?;
-        std::fs::write(target.join(MARKER), serde_json::to_vec_pretty(marker)?)?;
+        // Stage metadata inside the new folder before swapping it into place.
+        std::fs::write(root.join(MARKER), serde_json::to_vec_pretty(marker)?)?;
         if was_disabled {
-            std::fs::write(target.join(IGNORE), b"")?;
+            std::fs::write(root.join(IGNORE), b"")?;
+        }
+        let moved_old = if target.exists() {
+            std::fs::rename(&target, &backup)?;
+            true
+        } else {
+            false
+        };
+        if let Err(e) = std::fs::rename(&root, &target) {
+            if moved_old {
+                let _ = std::fs::rename(&backup, &target);
+            }
+            return Err(e.into());
         }
         Ok(target)
     })();
-    let _ = std::fs::remove_dir_all(mods_dir.join(".mm-tmp"));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    if backup.exists() {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    // Remove `.mm-tmp` only if empty so concurrent installs aren't disturbed.
+    let _ = std::fs::remove_dir(&tmp_root);
     result
 }
 
@@ -283,16 +365,10 @@ pub fn list_installed(mods_dir: &Path) -> Result<Vec<InstalledMod>> {
     Ok(out)
 }
 
-/// Make sure `path` is a direct child of `mods_dir` before touching it.
+/// Make sure `path` is a direct mod child of `mods_dir` before touching it.
 fn checked(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
-    let p = mods_dir.join(folder);
-    let ok = !folder.is_empty()
-        && !folder.contains(['/', '\\'])
-        && folder != ".."
-        && folder != "."
-        && p.parent() == Some(mods_dir)
-        && p.is_dir();
-    if ok {
+    let p = validate_mod_folder(mods_dir, folder)?;
+    if p.is_dir() {
         Ok(p)
     } else {
         Err(Error::msg(format!("{folder} isn't a mod folder")))
@@ -302,8 +378,10 @@ fn checked(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
 pub fn set_enabled(mods_dir: &Path, folder: &str, enabled: bool) -> Result<()> {
     let p = checked(mods_dir, folder)?.join(IGNORE);
     if enabled {
-        if p.exists() {
-            std::fs::remove_file(p)?;
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     } else {
         std::fs::write(p, b"")?;
@@ -975,5 +1053,73 @@ mod tests {
         // Succeeds when within limits
         let tmp4 = tempfile::tempdir().unwrap();
         assert!(extract_zip_with_limits(&multi, tmp4.path(), 2, 10, 12).is_ok());
+    }
+
+    #[test]
+    fn install_zip_and_checked_reject_unsafe_or_reserved_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path().join("Mods");
+        std::fs::create_dir_all(mods.join("lovely")).unwrap();
+        std::fs::write(mods.join("lovely/log.txt"), "keep").unwrap();
+        std::fs::create_dir_all(mods.join(".hidden")).unwrap();
+        let z = zip_with(&[("m/main.lua", "x")]);
+
+        for bad in ["", ".", "..", "a/b", "a\\b", "lovely", "Lovely", ".mm-tmp", ".hidden", "C:foo"] {
+            assert!(
+                install_zip(&mods, bad, &z, &marker()).is_err(),
+                "install_zip must reject folder {bad:?}"
+            );
+        }
+        assert!(mods.join("lovely/log.txt").exists(), "lovely dir must not be deleted");
+        assert!(uninstall(&mods, "lovely").is_err());
+        assert!(uninstall(&mods, "Lovely").is_err());
+        assert!(uninstall(&mods, ".hidden").is_err());
+        assert!(set_enabled(&mods, "lovely", false).is_err());
+        assert!(set_enabled(&mods, ".hidden", false).is_err());
+        assert!(mods.join("lovely/log.txt").exists());
+    }
+
+    #[test]
+    fn folder_name_for_sanitizes_dots_spaces_not_mods_and_windows_reserved() {
+        let mk = |name: &str| ModEntry {
+            title: name.into(),
+            ..Default::default()
+        };
+        assert_eq!(folder_name_for(&mk(" . . ")), "mod");
+        assert_ne!(folder_name_for(&mk("lovely")).to_ascii_lowercase(), "lovely");
+        assert_ne!(folder_name_for(&mk("CON")).to_ascii_lowercase(), "con");
+        assert_ne!(folder_name_for(&mk("nul.mod")).to_ascii_lowercase(), "nul.mod");
+        assert_ne!(folder_name_for(&mk("COM1")).to_ascii_lowercase(), "com1");
+        assert_eq!(folder_name_for(&mk("Cool Mod")), "Cool Mod");
+    }
+
+    #[test]
+    fn concurrent_install_zip_does_not_clobber_staging_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path().join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let mods = mods.clone();
+                std::thread::spawn(move || {
+                    let z = zip_with(&[
+                        ("wrap/main.lua", &format!("mod-{i}")),
+                        ("wrap/sub/data.txt", "payload"),
+                    ]);
+                    let mut mk = marker();
+                    mk.id = format!("bmi:a@m{i}");
+                    install_zip(&mods, &format!("Mod{i}"), &z, &mk)
+                })
+            })
+            .collect();
+        for (i, h) in handles.into_iter().enumerate() {
+            let p = h.join().unwrap().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(p.join("main.lua")).unwrap(),
+                format!("mod-{i}")
+            );
+            assert!(p.join(MARKER).exists());
+        }
+        assert!(!mods.join(".mm-tmp").exists());
     }
 }
