@@ -14,7 +14,8 @@ use mm_core::modpack::{self, Modpack};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
 use mm_core::{Error, Result, index};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// Refetch the mod list after this long.
@@ -86,6 +87,164 @@ fn index_sources_changed(old: &Settings, new: &Settings) -> bool {
         || old.use_thunderstore != new.use_thunderstore
 }
 
+const MAX_PENDING_DEEP_LINKS: usize = 32;
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(Error::msg("invalid percent-encoding in link"));
+            }
+            let hi = hex_val(bytes[i + 1])
+                .ok_or_else(|| Error::msg("invalid percent-encoding in link"))?;
+            let lo = hex_val(bytes[i + 2])
+                .ok_or_else(|| Error::msg("invalid percent-encoding in link"))?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| Error::msg("invalid utf-8 in link"))
+}
+
+fn validate_deep_link(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(Error::msg("invalid deep link"));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| Error::msg("invalid deep link"))?;
+    if parsed.scheme() != "balatro-mod-menu"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(Error::msg("invalid deep link"));
+    }
+
+    let (action, rest_path) = match parsed.host_str() {
+        Some(host) if !host.is_empty() => (host.to_ascii_lowercase(), parsed.path()),
+        _ => {
+            let p = parsed.path().trim_start_matches('/');
+            let (act, rest) = match p.split_once('/') {
+                Some((a, r)) => (a, r),
+                None => (p, ""),
+            };
+            (act.to_ascii_lowercase(), rest)
+        }
+    };
+
+    match action.as_str() {
+        "install" => {
+            // Check raw query for `url=` parameter(s)
+            let mut url_params = Vec::new();
+            if let Some(q) = parsed.query() {
+                for pair in q.split('&').filter(|p| !p.is_empty()) {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    let key = percent_decode_utf8(&k.replace('+', " "))?;
+                    if key == "url" {
+                        let val = percent_decode_utf8(&v.replace('+', " "))?;
+                        url_params.push(val);
+                    }
+                }
+            }
+            if !url_params.is_empty() {
+                if url_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                validate_external_url(&url_params[0])?;
+                return Ok(trimmed.to_string());
+            }
+            let arg = rest_path.trim_matches('/');
+            if arg.is_empty() {
+                return Err(Error::msg("invalid deep link"));
+            }
+            let decoded = percent_decode_utf8(arg)?;
+            if decoded.trim().is_empty() || decoded.chars().any(|c| c.is_ascii_control()) {
+                return Err(Error::msg("invalid deep link"));
+            }
+            Ok(trimmed.to_string())
+        }
+        "link" => {
+            let mut raw_target = rest_path.trim_start_matches('/').to_string();
+            if let Some(q) = parsed.query() {
+                raw_target.push('?');
+                raw_target.push_str(q);
+            }
+            if let Some(f) = parsed.fragment() {
+                raw_target.push('#');
+                raw_target.push_str(f);
+            }
+            let decoded = percent_decode_utf8(&raw_target)?;
+            validate_external_url(&decoded)?;
+            Ok(trimmed.to_string())
+        }
+        "pack" => {
+            let arg = rest_path.trim_matches('/');
+            if arg.is_empty() {
+                return Err(Error::msg("invalid deep link"));
+            }
+            let decoded = percent_decode_utf8(arg)?;
+            if decoded.trim().is_empty() || decoded.chars().any(|c| c.is_ascii_control()) {
+                return Err(Error::msg("invalid deep link"));
+            }
+            Ok(trimmed.to_string())
+        }
+        _ => Err(Error::msg("invalid deep link")),
+    }
+}
+
+fn extract_deep_links_from_argv<S: AsRef<str>>(argv: &[S]) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in argv.iter().skip(1) {
+        if let Ok(valid) = validate_deep_link(arg.as_ref())
+            && !out.contains(&valid)
+        {
+            out.push(valid);
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct PendingDeepLinks {
+    queue: Vec<String>,
+    frontend_ready: bool,
+}
+
+impl PendingDeepLinks {
+    fn push(&mut self, url: &str) -> bool {
+        if self.frontend_ready || self.queue.len() >= MAX_PENDING_DEEP_LINKS {
+            return false;
+        }
+        let Ok(valid) = validate_deep_link(url) else {
+            return false;
+        };
+        if self.queue.contains(&valid) {
+            return false;
+        }
+        self.queue.push(valid);
+        true
+    }
+
+    fn drain_and_mark_ready(&mut self) -> Vec<String> {
+        self.frontend_ready = true;
+        std::mem::take(&mut self.queue)
+    }
+}
+
 struct AppState {
     client: reqwest::Client,
     settings: Mutex<Settings>,
@@ -97,6 +256,8 @@ struct AppState {
     lovely_lock: tauri::async_runtime::Mutex<()>,
     /// Serializes saved modpack file writes/deletes.
     packs_lock: tauri::async_runtime::Mutex<()>,
+    /// Startup / pre-listener deep links buffered until frontend drains them.
+    pending_deep_links: Mutex<PendingDeepLinks>,
 }
 
 impl AppState {
@@ -109,7 +270,14 @@ impl AppState {
             fs_lock: tauri::async_runtime::Mutex::new(()),
             lovely_lock: tauri::async_runtime::Mutex::new(()),
             packs_lock: tauri::async_runtime::Mutex::new(()),
+            pending_deep_links: Mutex::new(PendingDeepLinks::default()),
         }
+    }
+    fn push_pending_deep_link(&self, url: &str) {
+        self.pending_deep_links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(url);
     }
     fn settings(&self) -> Settings {
         self.settings
@@ -815,6 +983,16 @@ fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
     }
 }
 
+/// Drain any validated deep links received before the frontend mounted its listener.
+#[tauri::command]
+fn take_pending_deep_links(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .pending_deep_links
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain_and_mark_ready()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new(Settings::load());
@@ -822,8 +1000,17 @@ pub fn run() {
     #[cfg(desktop)]
     {
         // a second launch (e.g. from a balatro-mod-menu:// link) focuses this window instead
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // tauri-plugin-deep-link only inspects single-arg launches (argv.len() == 2);
+            // forward validated deep links when extra CLI args/flags are present too.
+            if argv.len() > 2 {
+                let links = extract_deep_links_from_argv(&argv);
+                if !links.is_empty() {
+                    let _ = app.emit("deep-link://new-url", links);
+                }
+            }
             if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
@@ -835,16 +1022,34 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|_app| {
+        .manage(state)
+        .setup(|app| {
             // linux and windows dev builds need the link scheme registered at runtime
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                let _ = _app.deep_link().register_all();
+                let _ = app.deep_link().register_all();
             }
+            // Buffer startup deep links (both plugin-detected and multi-arg CLI) until the
+            // frontend registers its listener and drains them via take_pending_deep_links.
+            let state = app.state::<AppState>();
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    state.push_pending_deep_link(url.as_str());
+                }
+            }
+            let args: Vec<String> = std::env::args().collect();
+            for url in extract_deep_links_from_argv(&args) {
+                state.push_pending_deep_link(&url);
+            }
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                let state = handle.state::<AppState>();
+                for url in event.urls() {
+                    state.push_pending_deep_link(url.as_str());
+                }
+            });
             Ok(())
         })
-        .manage(state)
         .invoke_handler(tauri::generate_handler![
             status,
             get_settings,
@@ -880,6 +1085,7 @@ pub fn run() {
             mod_config_get,
             mod_config_set,
             last_crash,
+            take_pending_deep_links,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1255,5 +1461,128 @@ mod tests {
             }
         });
         assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn percent_decode_handles_valid_and_malformed_inputs() {
+        assert_eq!(
+            percent_decode_utf8("https%3A%2F%2Fgithub.com%2Ffoo%2Fbar").unwrap(),
+            "https://github.com/foo/bar"
+        );
+        assert_eq!(percent_decode_utf8("plain+text").unwrap(), "plain+text");
+        assert_eq!(
+            percent_decode_utf8("mod%20%E6%97%A5%E6%9C%AC%E8%AA%9E").unwrap(),
+            "mod 日本語"
+        );
+        // Truncated, invalid hex, and invalid UTF-8 sequences must fail cleanly without panicking
+        assert!(percent_decode_utf8("abc%").is_err());
+        assert!(percent_decode_utf8("abc%2").is_err());
+        assert!(percent_decode_utf8("abc%ZZ").is_err());
+        assert!(percent_decode_utf8("%FF%FE").is_err());
+    }
+
+    #[test]
+    fn deep_link_validation_accepts_supported_formats_and_rejects_unsafe_urls() {
+        // Supported formats
+        assert!(validate_deep_link(
+            "balatro-mod-menu://install?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar"
+        )
+        .is_ok());
+        assert!(validate_deep_link(
+            "balatro-mod-menu://install/?url=https%3A%2F%2Fexample.com%2Fmod.zip"
+        )
+        .is_ok());
+        assert!(validate_deep_link("balatro-mod-menu://install/bmi:Steamodded@smods").is_ok());
+        assert!(validate_deep_link(
+            "balatro-mod-menu://link/https%3A%2F%2Fgithub.com%2Ffoo%2Fbar"
+        )
+        .is_ok());
+        assert!(
+            validate_deep_link("balatro-mod-menu://link/https://example.com/mod.zip?v=1").is_ok()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://pack/BMM1-abc123").is_ok());
+        assert!(validate_deep_link("BALATRO-MOD-MENU://install/bmi:Foo@Bar").is_ok());
+        assert!(validate_deep_link("balatro-mod-menu:///install/bmi:Foo@Bar").is_ok());
+        assert!(validate_deep_link(
+            "balatro-mod-menu://install?utm=1&url=https://github.com/foo/bar"
+        )
+        .is_ok());
+
+        // Unsafe / malformed deep links must be rejected
+        assert!(validate_deep_link("https://example.com/mod.zip").is_err());
+        assert!(validate_deep_link("javascript:alert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install?url=javascript:alert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install?url=file:///etc/passwd").is_err());
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?url=http://evil.com/mod.zip").is_err()
+        );
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?url=steam://uninstall/2379780").is_err()
+        );
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?url=https://user:pass@evil.com/a.zip")
+                .is_err()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://install?url=").is_err());
+        assert!(
+            validate_deep_link(
+                "balatro-mod-menu://install?url=https://a.com/a.zip&url=https://b.com/b.zip"
+            )
+            .is_err()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://link/javascript%3Aalert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://link/http%3A%2F%2Fevil.com%2Fa.zip").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install/").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://pack/").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://unknown/foo").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install/bmi:a\nfoo").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install/bmi%ZZ").is_err());
+    }
+
+    #[test]
+    fn extract_deep_links_handles_multi_arg_cli_and_filters_invalid() {
+        let argv = [
+            "balatro-mod-menu.exe",
+            "--",
+            "balatro-mod-menu://install?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar",
+            "balatro-mod-menu://install?url=javascript:alert(1)",
+            "not-a-link",
+            "balatro-mod-menu://pack/BMM1-xyz",
+            "balatro-mod-menu://pack/BMM1-xyz",
+        ];
+        let links = extract_deep_links_from_argv(&argv);
+        assert_eq!(
+            links,
+            vec![
+                "balatro-mod-menu://install?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar",
+                "balatro-mod-menu://pack/BMM1-xyz",
+            ]
+        );
+    }
+
+    #[test]
+    fn pending_deep_links_buffers_until_ready_dedups_and_stops_after_drain() {
+        let mut q = PendingDeepLinks::default();
+        assert!(q.push("balatro-mod-menu://install/bmi:A@B"));
+        // Duplicate startup link is ignored
+        assert!(!q.push("balatro-mod-menu://install/bmi:A@B"));
+        // Unsafe link is rejected
+        assert!(!q.push("balatro-mod-menu://install?url=javascript:alert(1)"));
+        // Second distinct link before frontend ready is preserved in FIFO order
+        assert!(q.push("balatro-mod-menu://pack/BMM1-abc"));
+
+        let drained = q.drain_and_mark_ready();
+        assert_eq!(
+            drained,
+            vec![
+                "balatro-mod-menu://install/bmi:A@B",
+                "balatro-mod-menu://pack/BMM1-abc",
+            ]
+        );
+        // Second drain returns empty (reload does not re-trigger)
+        assert!(q.drain_and_mark_ready().is_empty());
+        // After frontend is ready, live events are not re-queued
+        assert!(!q.push("balatro-mod-menu://install/bmi:C@D"));
+        assert!(q.drain_and_mark_ready().is_empty());
     }
 }
