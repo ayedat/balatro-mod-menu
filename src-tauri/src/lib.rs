@@ -1028,3 +1028,425 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mm_core::model::Source;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "bmm-tauri-test-{}-{}-{n}",
+                label,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).expect("create temp test dir");
+            Self(p)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_fake_game_exe(game_dir: &Path) {
+        if cfg!(target_os = "macos") {
+            std::fs::create_dir_all(game_dir.join("Balatro.app")).unwrap();
+        } else {
+            std::fs::write(game_dir.join("Balatro.exe"), b"stub").unwrap();
+        }
+    }
+
+    fn synthetic_index(count: usize, generated_at: i64) -> ModIndex {
+        let mods = (0..count)
+            .map(|i| ModEntry {
+                id: format!("bmi:Author{i}@Mod{i}"),
+                source: Source::Bmi,
+                title: format!("Mod {i}"),
+                author: format!("Author {i}"),
+                summary: format!("Summary text for mod number {i} in the Balatro catalog."),
+                categories: vec!["Content".into(), "Joker".into()],
+                version: format!("1.{}.0", i % 20),
+                download_url: format!("https://example.com/mods/mod-{i}.zip"),
+                repo: Some(format!("https://github.com/author{i}/mod{i}")),
+                thumbnail_url: Some(format!("https://example.com/thumbs/{i}.jpg")),
+                updated_at: Some(generated_at - (i as i64) * 60),
+                downloads: Some((count - i) as u64 * 10),
+                requires: vec!["bmi:Steamodded@smods".into()],
+                ..Default::default()
+            })
+            .collect();
+        ModIndex { generated_at, mods }
+    }
+
+    #[test]
+    fn cached_index_o1_lookup_matches_linear() {
+        let idx = synthetic_index(1000, now_unix());
+        let cached = CachedIndex::new(idx.clone());
+
+        for probe in [
+            "bmi:Author0@Mod0",
+            "bmi:Author500@Mod500",
+            "bmi:Author999@Mod999",
+            "bmi:Missing@Nope",
+        ] {
+            assert_eq!(cached.get(probe), idx.get(probe));
+        }
+    }
+
+    #[test]
+    fn settings_selective_cache_invalidation() {
+        let tmp = TempDir::new("invalidation");
+        let mods_dir = tmp.path().join("Mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+
+        let initial = Settings {
+            game_dir: Some(tmp.path().to_path_buf()),
+            mods_dir: Some(mods_dir.clone()),
+            ..Settings::default()
+        };
+        let state = AppState::new(initial.clone());
+
+        // Populate all caches.
+        let p0 = state.paths();
+        assert_eq!(p0.mods_dir.as_deref(), Some(mods_dir.as_path()));
+        assert!(state.try_cached_paths().is_some());
+
+        let idx_arc = state.set_index(synthetic_index(10, now_unix())).index.clone();
+        let desc_key = ("bmi:Author0@Mod0".to_string(), "1.0.0".to_string());
+        state.put_cached_description(desc_key.clone(), "# README".into());
+
+        // Settings Arc is shared without cloning on reads.
+        let s1 = state.settings();
+        let s2 = state.settings();
+        assert!(Arc::ptr_eq(&s1, &s2));
+
+        // Changing favorites / auto_update_mods must NOT invalidate paths, index, or descriptions.
+        let mut fav_only = initial.clone();
+        fav_only.favorites.push("bmi:Author0@Mod0".into());
+        fav_only.auto_update_mods = true;
+        state.apply_saved_settings(fav_only.clone());
+
+        assert!(state.try_cached_paths().is_some());
+        assert!(state.is_current_index(&idx_arc));
+        assert_eq!(state.get_cached_description(&desc_key).as_deref(), Some("# README"));
+
+        // Changing mods_dir invalidates paths_cache only (keeps index + descriptions).
+        let mut new_paths = fav_only.clone();
+        new_paths.mods_dir = Some(tmp.path().join("OtherMods"));
+        state.apply_saved_settings(new_paths.clone());
+
+        assert!(state.try_cached_paths().is_none());
+        assert!(state.is_current_index(&idx_arc));
+        assert_eq!(state.get_cached_description(&desc_key).as_deref(), Some("# README"));
+
+        // Changing index sources invalidates index + descriptions.
+        let mut new_sources = new_paths;
+        new_sources.use_thunderstore = !new_sources.use_thunderstore;
+        state.apply_saved_settings(new_sources);
+
+        assert!(state.cached_index().is_none());
+        assert!(state.get_cached_description(&desc_key).is_none());
+    }
+
+    #[test]
+    fn compute_status_detects_vanished_game_dir() {
+        let tmp = TempDir::new("status-vanish");
+        let game_dir = tmp.path().join("Balatro");
+        let mods_dir = tmp.path().join("Mods");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        make_fake_game_exe(&game_dir);
+
+        let state = AppState::new(Settings {
+            game_dir: Some(game_dir.clone()),
+            mods_dir: Some(mods_dir),
+            ..Settings::default()
+        });
+
+        let paths = state.paths();
+        let st1 = state.compute_status(paths.clone());
+        assert!(st1.game_found);
+
+        // Remove game executable and verify compute_status catches it.
+        if cfg!(target_os = "macos") {
+            std::fs::remove_dir_all(game_dir.join("Balatro.app")).unwrap();
+        } else {
+            std::fs::remove_file(game_dir.join("Balatro.exe")).unwrap();
+        }
+        let st2 = state.compute_status(paths);
+        assert!(!st2.game_found);
+    }
+
+    #[test]
+    fn description_cache_keys_by_version_and_bounds_size() {
+        let state = AppState::new(Settings::default());
+        let k1 = ("ts:Owner-Mod".to_string(), "1.0.0".to_string());
+        let k2 = ("ts:Owner-Mod".to_string(), "2.0.0".to_string());
+        state.put_cached_description(k1.clone(), "v1 docs".into());
+
+        assert_eq!(state.get_cached_description(&k1).as_deref(), Some("v1 docs"));
+        assert_eq!(state.get_cached_description(&k2), None);
+
+        for i in 0..=MAX_CACHED_DESCRIPTIONS {
+            state.put_cached_description((format!("mod-{i}"), "1.0".into()), "body".into());
+        }
+        let len = state
+            .inner
+            .descriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(len <= MAX_CACHED_DESCRIPTIONS);
+    }
+
+    #[test]
+    fn lovely_latest_and_backup_recency_caches() {
+        let state = AppState::new(Settings::default());
+        assert_eq!(state.cached_lovely_latest(), None);
+        state.set_lovely_latest("v0.9.0".into());
+        assert_eq!(state.cached_lovely_latest().as_deref(), Some("v0.9.0"));
+
+        let now = now_unix();
+        assert!(!state.has_recent_backup_cached(now));
+        state.record_backup_at(now);
+        assert!(state.has_recent_backup_cached(now + 10));
+        assert!(!state.has_recent_backup_cached(now + AUTO_BACKUP_COOLDOWN_SECS + 1));
+
+        // Older timestamps must not overwrite newer ones.
+        state.record_backup_at(now - 5000);
+        assert!(state.has_recent_backup_cached(now + 10));
+    }
+
+    #[test]
+    fn is_current_index_detects_superseded_writes() {
+        let state = AppState::new(Settings::default());
+        let arc_a = state.set_index(synthetic_index(5, now_unix())).index.clone();
+        assert!(state.is_current_index(&arc_a));
+
+        let arc_b = state.set_index(synthetic_index(6, now_unix())).index.clone();
+        assert!(!state.is_current_index(&arc_a));
+        assert!(state.is_current_index(&arc_b));
+    }
+
+    #[test]
+    fn bootstrap_inner_batches_state_and_matches_ipc_contract() {
+        let tmp = TempDir::new("bootstrap");
+        let game_dir = tmp.path().join("Balatro");
+        let mods_dir = tmp.path().join("Mods");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::create_dir_all(mods_dir.join("ModAlpha")).unwrap();
+        std::fs::create_dir_all(mods_dir.join("ModBeta")).unwrap();
+        std::fs::write(mods_dir.join("ModBeta").join(install::IGNORE), b"").unwrap();
+        make_fake_game_exe(&game_dir);
+
+        let state = AppState::new(Settings {
+            game_dir: Some(game_dir),
+            mods_dir: Some(mods_dir),
+            ..Settings::default()
+        });
+        let fresh_arc = state.set_index(synthetic_index(25, now_unix())).index.clone();
+
+        let data = tauri::async_runtime::block_on(bootstrap_inner(state.clone())).unwrap();
+        assert!(data.status.game_found);
+        assert_eq!(data.installed.len(), 2);
+        assert!(data.installed.iter().any(|m| m.folder == "ModAlpha" && m.enabled));
+        assert!(data.installed.iter().any(|m| m.folder == "ModBeta" && !m.enabled));
+        assert!(data.index_fresh);
+        assert!(Arc::ptr_eq(data.cached_index.as_ref().unwrap(), &fresh_arc));
+        assert!(Arc::ptr_eq(&data.settings, &state.settings()));
+
+        // Verify exact serialized JSON keys expected by frontend BootstrapData contract.
+        let json = serde_json::to_value(&data).unwrap();
+        for key in [
+            "status",
+            "settings",
+            "installed",
+            "profiles",
+            "crash",
+            "cached_index",
+            "index_fresh",
+        ] {
+            assert!(json.get(key).is_some(), "missing BootstrapData key {key}");
+        }
+
+        // Stale index must still be returned immediately with index_fresh == false.
+        let stale_ts = now_unix() - INDEX_MAX_AGE_SECS - 120;
+        let stale_arc = state.set_index(synthetic_index(25, stale_ts)).index.clone();
+        let stale_data = tauri::async_runtime::block_on(bootstrap_inner(state)).unwrap();
+        assert!(!stale_data.index_fresh);
+        assert!(Arc::ptr_eq(stale_data.cached_index.as_ref().unwrap(), &stale_arc));
+    }
+
+    #[test]
+    fn run_blocking_offloads_work_and_propagates_errors() {
+        let ok: usize = tauri::async_runtime::block_on(run_blocking(|| 21 * 2)).unwrap();
+        assert_eq!(ok, 42);
+
+        let err: Result<()> = tauri::async_runtime::block_on(run_blocking_result(|| {
+            Err(Error::msg("boom"))
+        }));
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn perf_before_vs_after_benchmarks() {
+        let tmp = TempDir::new("bench");
+        let game_dir = tmp.path().join("Balatro");
+        let mods_dir = tmp.path().join("Mods");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        make_fake_game_exe(&game_dir);
+        for i in 0..20 {
+            let d = mods_dir.join(format!("InstalledMod{i:02}"));
+            std::fs::create_dir_all(&d).unwrap();
+            if i % 3 == 0 {
+                std::fs::write(d.join(install::IGNORE), b"").unwrap();
+            }
+        }
+
+        // 1. Repeated game::detect (100 calls) vs AppState::paths() cached
+        let state_auto = AppState::new(Settings::default());
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let _ = std::hint::black_box(game::detect(None, None));
+        }
+        let detect_before = t0.elapsed();
+
+        let _ = state_auto.paths(); // warm cache once
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let _ = std::hint::black_box(state_auto.paths());
+        }
+        let detect_after = t0.elapsed();
+
+        // 2. 10,000 mod lookups in a 1,000-mod index (linear vs O(1) HashMap)
+        let idx = synthetic_index(1000, now_unix());
+        let cached_idx = CachedIndex::new(idx.clone());
+        let probes: Vec<String> = (0..100)
+            .map(|i| format!("bmi:Author{}@Mod{}", i * 10 + 9, i * 10 + 9))
+            .collect();
+
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            for p in &probes {
+                let _ = std::hint::black_box(idx.get(p));
+            }
+        }
+        let lookup_before = t0.elapsed();
+
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            for p in &probes {
+                let _ = std::hint::black_box(cached_idx.get(p));
+            }
+        }
+        let lookup_after = t0.elapsed();
+
+        // 3. 10,000 Settings reads with 100 favorites (deep clone vs Arc clone)
+        let mut big_settings = Settings {
+            game_dir: Some(game_dir),
+            mods_dir: Some(mods_dir),
+            ..Settings::default()
+        };
+        big_settings.favorites = (0..100).map(|i| format!("bmi:Author{i}@Mod{i}")).collect();
+        let state = AppState::new(big_settings.clone());
+
+        let t0 = Instant::now();
+        for _ in 0..10_000 {
+            let _ = std::hint::black_box(big_settings.clone());
+        }
+        let settings_before = t0.elapsed();
+
+        let t0 = Instant::now();
+        for _ in 0..10_000 {
+            let _ = std::hint::black_box(state.settings());
+        }
+        let settings_after = t0.elapsed();
+
+        // 4. Startup data assembly: sequential 6-call equivalent (3x detect + clone) vs parallel bootstrap
+        let t0 = Instant::now();
+        for _ in 0..20 {
+            let s = big_settings.clone();
+            let p1 = game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref());
+            let _status = state.compute_status(p1);
+            let p2 = game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref());
+            let _installed = p2.mods_dir.as_deref().map(install::list_installed);
+            let p3 = game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref());
+            let _crash = p3.mods_dir.as_deref().map(saves::last_crash);
+            let _profiles = read_profiles_info();
+            let _idx = std::hint::black_box(idx.clone());
+        }
+        let startup_before = t0.elapsed();
+
+        let _ = state.set_index(idx.clone());
+        let _ = state.paths(); // pre-warmed during .setup()
+        let t0 = Instant::now();
+        tauri::async_runtime::block_on(async {
+            for _ in 0..20 {
+                let d = bootstrap_inner(state.clone()).await.unwrap();
+                let _ = std::hint::black_box(d);
+            }
+        });
+        let startup_after = t0.elapsed();
+
+        // 5. Auto-backup recency check (100 calls): disk dir scan vs in-memory timestamp
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let _ = std::hint::black_box(saves::list_backups());
+        }
+        let backup_check_before = t0.elapsed();
+
+        let now = now_unix();
+        state.record_backup_at(now);
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let _ = std::hint::black_box(state.has_recent_backup_cached(now + 5));
+        }
+        let backup_check_after = t0.elapsed();
+
+        // 6. Blocking JSON serialize of 1,000-mod index (removed from load_index return path)
+        let t0 = Instant::now();
+        let bytes = serde_json::to_vec(&idx).unwrap();
+        let serialize_1000 = t0.elapsed();
+
+        println!(
+            "\n=== tauri-ipc BEFORE -> AFTER benchmarks ===\n\
+             paths() x100:          {:>9.3?} -> {:>9.3?}\n\
+             lookup(1k) x10k:       {:>9.3?} -> {:>9.3?}\n\
+             settings() x10k:       {:>9.3?} -> {:>9.3?}\n\
+             startup x20 (20 mods): {:>9.3?} -> {:>9.3?}\n\
+             backup check x100:     {:>9.3?} -> {:>9.3?}\n\
+             offloaded save_cache JSON ({} KB): {:>9.3?} -> 0ms on load_index return path",
+            detect_before,
+            detect_after,
+            lookup_before,
+            lookup_after,
+            settings_before,
+            settings_after,
+            startup_before,
+            startup_after,
+            backup_check_before,
+            backup_check_after,
+            bytes.len() / 1024,
+            serialize_1000,
+        );
+
+        assert!(detect_after < detect_before);
+        assert!(lookup_after < lookup_before);
+        assert!(settings_after < settings_before);
+        assert!(backup_check_after < backup_check_before);
+    }
+}
