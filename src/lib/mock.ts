@@ -1,5 +1,5 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import type { InstalledMod, ModIndex, Settings, Status } from "./types";
+import type { BootstrapData, InstalledMod, ModIndex, Profile, Settings, Status } from "./types";
 
 let installed: InstalledMod[] = [];
 let settings: Settings = {
@@ -20,14 +20,32 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(150);
   const r = (v: unknown) => v as T;
+  const makeStatus = (): Status => ({
+    paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
+    game_found: true,
+    lovely,
+    version: "0.1.0-dev",
+  });
+  const makeCrash = () =>
+    location.hash === "#crash"
+      ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) }
+      : null;
+
   switch (cmd) {
-    case "status":
+    case "bootstrap":
       return r({
-        paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
-        game_found: true,
-        lovely,
-        version: "0.1.0-dev",
-      } satisfies Status);
+        status: makeStatus(),
+        settings: { ...settings, favorites: [...settings.favorites] },
+        installed: [...installed],
+        profiles: { profiles: [...profiles], active },
+        crash: makeCrash(),
+        cached_index: index,
+        index_fresh: !!index,
+      } satisfies BootstrapData);
+    case "load_cached_index":
+      return r(index);
+    case "status":
+      return r(makeStatus());
     case "get_settings":
       return r(settings);
     case "save_settings":
@@ -109,15 +127,17 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r([{ file: "1.zip", created_at: Date.now() / 1000 - 3600, label: "before installing Cryptid", size: 40960 }, { file: "2.zip", created_at: Date.now() / 1000 - 86400, label: "made by hand", size: 39000 }]);
     case "profiles_list":
       return r({ profiles, active });
-    case "profile_create":
-      profiles.push({ name: args.name, enabled: installed.map((i) => i.folder), created_at: 2 });
-      active = String(args.name);
-      return r(undefined);
+    case "profile_create": {
+      const p: Profile = { name: String(args.name), enabled: installed.map((i) => i.folder), created_at: Math.floor(Date.now() / 1000) };
+      profiles.push(p);
+      active = p.name;
+      return r(p);
+    }
     case "profile_switch":
       active = String(args.name);
       return r(["Old"]);
     case "last_crash":
-      return r(location.hash === "#crash" ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) } : null);
+      return r(makeCrash());
     case "mod_config_get":
       return r({ mod_id: "x", is_default: false, config: { type: "table", value: [
         { key: "enabled_jokers", value: { type: "bool", value: true } },
