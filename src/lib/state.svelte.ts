@@ -27,6 +27,7 @@ const TIME_UNITS: readonly [number, string][] = [
 const compactFormatter = new Intl.NumberFormat("en", { notation: "compact" });
 const titleCollator = new Intl.Collator();
 const EMPTY_MODS: ModEntry[] = [];
+const EMPTY_FAVS = new Set<string>();
 
 export const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -240,6 +241,7 @@ class App {
   lovelyBusy = $state(false);
 
   #initPromise: Promise<void> | null = null;
+  #indexReqId = 0;
 
   // Last filterMods() memoization slot (avoids recomputation on unrelated re-renders).
   #lastFilter: {
@@ -337,7 +339,7 @@ class App {
       return prev.result;
     }
 
-    const result = filterIndexedMods(cache, this.favorites, opts);
+    const result = filterIndexedMods(cache, favs ?? EMPTY_FAVS, opts);
     this.#lastFilter = { cache, favs, view, source, category, q, sort, freshBucket, result };
     return result;
   }
@@ -365,15 +367,19 @@ class App {
   }
 
   async loadIndex(force = false, opts?: { background?: boolean }) {
+    const reqId = ++this.#indexReqId;
     this.loadingIndex = true;
     if (!opts?.background) this.indexError = null;
     try {
-      this.index = await api.loadIndex(force);
+      const idx = await api.loadIndex(force);
+      if (reqId !== this.#indexReqId) return;
+      this.index = idx;
       this.indexError = null;
     } catch (e) {
+      if (reqId !== this.#indexReqId) return;
       if (!this.index) this.indexError = errText(e);
     } finally {
-      this.loadingIndex = false;
+      if (reqId === this.#indexReqId) this.loadingIndex = false;
     }
   }
 
@@ -518,7 +524,13 @@ class App {
       const created = await api.profileCreate(name);
       this.toast(`made profile ${name} from your current mods and saves`);
       if (created && created.name) {
-        this.profiles = [...this.profiles.filter((p) => p.name !== created.name), created];
+        const prevActive = this.activeProfile;
+        // Backend `profile_create` saves the previously active profile's enabled list first,
+        // so mirror that update in-memory alongside inserting the new profile.
+        const updated = this.profiles
+          .filter((p) => p.name !== created.name)
+          .map((p) => (prevActive && p.name === prevActive ? { ...p, enabled: [...created.enabled] } : p));
+        this.profiles = [...updated, created];
         this.activeProfile = created.name;
         return;
       }
@@ -617,9 +629,8 @@ class App {
   }
 
   async setEnabled(folder: string, enabled: boolean) {
-    const prev = this.installed;
     let changed = false;
-    const next = prev.map((m) => {
+    const next = this.installed.map((m) => {
       if (m.folder !== folder) return m;
       changed = true;
       return m.enabled === enabled ? m : { ...m, enabled };
@@ -629,8 +640,8 @@ class App {
       await api.setEnabled(folder, enabled);
       if (!changed) await this.refreshInstalled();
     } catch (e) {
-      this.installed = prev;
       this.toast(errText(e), "err");
+      await this.refreshInstalled();
     }
   }
 
