@@ -126,7 +126,7 @@
         <Thumb src={mod.thumbnail_url} title={mod.title} category={mod.categories[0]} big />
       </div>
 
-      <div class="info">
+      <div class="detail-info">
         <div class="title-block">
           <div class="title-row">
             <h2 id={titleId}>{mod.title}</h2>
@@ -464,7 +464,7 @@
     box-shadow: var(--shadow-md);
   }
 
-  .info {
+  .detail-info {
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -546,6 +546,7 @@
   .pills {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
   }
 
@@ -678,6 +679,7 @@
   .deps-list {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 7px;
   }
 
