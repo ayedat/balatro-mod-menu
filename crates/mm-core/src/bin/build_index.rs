@@ -158,8 +158,8 @@ async fn main() {
         let gh = Github::new(Some(token));
 
         if args.discover > 0 && gh.budget_left() {
-            let mut known: HashSet<String> = HashSet::new();
-            for m in mods.iter().chain(found.iter()).chain(builtins.iter()) {
+            let mut known: HashSet<String> = in_index.clone();
+            for m in &found {
                 for url in [Some(m.download_url.as_str()), m.repo.as_deref()]
                     .into_iter()
                     .flatten()
@@ -205,6 +205,9 @@ async fn main() {
     }
 
     let idx = index::combine(vec![mods, found, builtins]);
-    std::fs::write(&args.out, serde_json::to_vec(&idx).expect("serialize")).expect("write output");
+    let file = std::fs::File::create(&args.out).expect("create output");
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+    serde_json::to_writer(&mut writer, &idx).expect("serialize");
+    std::io::Write::flush(&mut writer).expect("flush output");
     println!("wrote {} mods to {}", idx.mods.len(), args.out.display());
 }

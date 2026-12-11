@@ -10,26 +10,56 @@ use crate::manifest::{self, Manifest};
 use crate::model::{ModEntry, Source, now_unix};
 use crate::{Error, Result};
 
+#[inline]
+fn valid_slug(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    if s.is_ascii() {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    } else {
+        s.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    }
+}
+
+/// Zero-allocation version of [`parse_repo`].
 /// `https://github.com/Owner/Repo/anything` -> `("Owner", "Repo")`
-pub fn parse_repo(url: &str) -> Option<(String, String)> {
-    let rest = url
-        .trim()
+pub fn parse_repo_str(url: &str) -> Option<(&str, &str)> {
+    let trimmed = url.trim();
+    let rest = trimmed
         .strip_prefix("https://github.com/")
-        .or_else(|| url.trim().strip_prefix("http://github.com/"))
-        .or_else(|| url.trim().strip_prefix("https://www.github.com/"))?;
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("https://www.github.com/"))?;
     let mut parts = rest.split(['/', '?', '#']);
     let owner = parts.next()?.trim();
     let repo = parts.next()?.trim().trim_end_matches(".git");
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    (ok(owner) && ok(repo)).then(|| (owner.to_string(), repo.to_string()))
+    (valid_slug(owner) && valid_slug(repo)).then_some((owner, repo))
+}
+
+/// `https://github.com/Owner/Repo/anything` -> `("Owner", "Repo")`
+pub fn parse_repo(url: &str) -> Option<(String, String)> {
+    parse_repo_str(url).map(|(o, r)| (o.to_string(), r.to_string()))
 }
 
 pub fn repo_key(url: &str) -> Option<String> {
-    parse_repo(url).map(|(o, r)| format!("{o}/{r}").to_lowercase())
+    let (o, r) = parse_repo_str(url)?;
+    let mut out = String::with_capacity(o.len() + 1 + r.len());
+    if o.is_ascii() && r.is_ascii() {
+        for b in o.bytes() {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+        out.push('/');
+        for b in r.bytes() {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+    } else {
+        out.push_str(&o.to_lowercase());
+        out.push('/');
+        out.push_str(&r.to_lowercase());
+    }
+    Some(out)
 }
 
 #[derive(Debug, PartialEq)]
@@ -60,29 +90,40 @@ pub enum DownloadKind {
 }
 
 pub fn classify_download(url: &str) -> DownloadKind {
-    let Some((owner, repo)) = parse_repo(url) else {
+    let Some(after_host) = url.strip_prefix("https://github.com/") else {
         return DownloadKind::Other;
     };
-    let prefix = format!("https://github.com/{owner}/{repo}/");
-    let Some(rest) = url.strip_prefix(&prefix) else {
+    let Some((owner, after_owner)) = after_host.split_once('/') else {
         return DownloadKind::Other;
     };
+    let Some((repo, rest)) = after_owner.split_once('/') else {
+        return DownloadKind::Other;
+    };
+    if repo.ends_with(".git") || !valid_slug(owner) || !valid_slug(repo) {
+        return DownloadKind::Other;
+    }
     if let Some(r) = rest.strip_prefix("releases/latest/download/")
         && !r.is_empty()
     {
-        return DownloadKind::LatestRelease { owner, repo };
+        return DownloadKind::LatestRelease {
+            owner: owner.to_string(),
+            repo: repo.to_string(),
+        };
     }
     if let Some(r) = rest.strip_prefix("releases/download/")
         && let Some((_tag, file)) = r.split_once('/')
     {
         return DownloadKind::Release {
-            owner,
-            repo,
+            owner: owner.to_string(),
+            repo: repo.to_string(),
             file: file.to_string(),
         };
     }
     if rest.starts_with("archive/refs/tags/") {
-        return DownloadKind::Tag { owner, repo };
+        return DownloadKind::Tag {
+            owner: owner.to_string(),
+            repo: repo.to_string(),
+        };
     }
     let branch = rest
         .strip_prefix("archive/refs/heads/")
@@ -90,8 +131,8 @@ pub fn classify_download(url: &str) -> DownloadKind {
         .and_then(|b| b.strip_suffix(".zip"));
     match branch {
         Some(b) if !b.is_empty() => DownloadKind::Branch {
-            owner,
-            repo,
+            owner: owner.to_string(),
+            repo: repo.to_string(),
             branch: b.to_string(),
         },
         _ => DownloadKind::Other,
@@ -187,8 +228,13 @@ pub struct RepoScan {
 
 impl Github {
     pub fn new(token: Option<String>) -> Self {
+        Self::with_client(crate::http_client(), token)
+    }
+
+    /// Construct a GitHub client reusing an existing pooled `reqwest::Client`.
+    pub fn with_client(client: reqwest::Client, token: Option<String>) -> Self {
         Self {
-            client: crate::http_client(),
+            client,
             token: token.filter(|t| !t.is_empty()),
             remaining: AtomicI64::new(i64::MAX),
             reserve: 40,
@@ -293,10 +339,15 @@ impl Github {
     pub async fn search_repos(&self, query: &str, page: u32) -> Result<Vec<Repo>> {
         // stay under search's 30 requests a minute
         tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
-        let q: String = query
-            .replace(' ', "+")
-            .replace(':', "%3A")
-            .replace('>', "%3E");
+        let mut q = String::with_capacity(query.len() + 16);
+        for c in query.chars() {
+            match c {
+                ' ' => q.push('+'),
+                ':' => q.push_str("%3A"),
+                '>' => q.push_str("%3E"),
+                _ => q.push(c),
+            }
+        }
         let s: Search = self
             .api(&format!(
                 "search/repositories?q={q}&sort=updated&order=desc&per_page=100&page={page}"
@@ -306,28 +357,57 @@ impl Github {
     }
 }
 
+#[inline]
+fn ends_with_zip(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".zip")
+}
+
+#[inline]
+fn asset_stem(s: &str) -> &str {
+    match s.bytes().position(|b| b.is_ascii_digit()) {
+        Some(pos) => &s[..pos],
+        None => s,
+    }
+}
+
 /// Pick the release asset that replaces `old_file` in a newer release.
 pub fn pick_asset<'a>(assets: &'a [Asset], old_file: &str) -> Option<&'a Asset> {
-    if let Some(a) = assets.iter().find(|a| a.name == old_file) {
-        return Some(a);
+    let mut single_zip: Option<&'a Asset> = None;
+    let mut zip_count = 0usize;
+    for a in assets {
+        if a.name == old_file {
+            return Some(a);
+        }
+        if ends_with_zip(&a.name) {
+            zip_count += 1;
+            if zip_count == 1 {
+                single_zip = Some(a);
+            }
+        }
     }
-    let zips: Vec<&Asset> = assets
-        .iter()
-        .filter(|a| a.name.to_lowercase().ends_with(".zip"))
-        .collect();
-    if zips.len() == 1 {
-        return Some(zips[0]);
+    if zip_count == 1 {
+        return single_zip;
     }
     // names often carry the version ("mod-1.2.zip" -> "mod-1.3.zip"): match on the part before any digit
-    let stem = |s: &str| {
-        s.split(|c: char| c.is_ascii_digit())
-            .next()
-            .unwrap_or("")
-            .to_lowercase()
+    let want = asset_stem(old_file);
+    let want_len = if want.is_ascii() {
+        want.len()
+    } else {
+        want.to_lowercase().len()
     };
-    let want = stem(old_file);
-    if want.len() >= 3 {
-        return zips.into_iter().find(|a| stem(&a.name) == want);
+    if want_len >= 3 {
+        return assets.iter().find(|a| {
+            if !ends_with_zip(&a.name) {
+                return false;
+            }
+            let s = asset_stem(&a.name);
+            if want.is_ascii() && s.is_ascii() {
+                s.eq_ignore_ascii_case(want)
+            } else {
+                s.to_lowercase() == want.to_lowercase()
+            }
+        });
     }
     None
 }
@@ -480,12 +560,7 @@ async fn github_entry(gh: &Github, r: &Repo, m: Option<&Manifest>) -> Option<Mod
     let pushed = r.pushed_at.as_deref().and_then(crate::index::parse_date);
     // prefer a release zip; otherwise the default branch
     let (download_url, version, updated_at) = match gh.latest_release(owner, name).await {
-        Ok(rel)
-            if rel
-                .assets
-                .iter()
-                .any(|a| a.name.to_lowercase().ends_with(".zip")) =>
-        {
+        Ok(rel) if rel.assets.iter().any(|a| ends_with_zip(&a.name)) => {
             let a = pick_asset(&rel.assets, "")?;
             (
                 a.browser_download_url.clone(),
@@ -508,12 +583,14 @@ async fn github_entry(gh: &Github, r: &Repo, m: Option<&Manifest>) -> Option<Mod
         }
     };
     let title = m
-        .map(|m| m.name.trim().to_string())
+        .map(|m| m.name.trim())
         .filter(|t| !t.is_empty())
+        .map(String::from)
         .unwrap_or_else(|| name.replace(['-', '_'], " "));
     let summary = m
-        .map(|m| m.description.trim().to_string())
+        .map(|m| m.description.trim())
         .filter(|d| !d.is_empty())
+        .map(String::from)
         .or_else(|| r.description.clone())
         .unwrap_or_default();
     let mut e = ModEntry {
@@ -624,6 +701,28 @@ mod tests {
             pick_asset(&[a("only.zip")], "whatever.zip").unwrap().name,
             "only.zip"
         );
+        assert_eq!(
+            pick_asset(&[a("Cool-2.0.ZIP"), a("Other-2.0.zip")], "cool-1.0.zip")
+                .unwrap()
+                .name,
+            "Cool-2.0.ZIP"
+        );
         assert!(pick_asset(&[a("a.zip"), a("b.zip")], "zz").is_none());
+    }
+
+    #[test]
+    fn parse_repo_str_and_repo_key_match_parse_repo() {
+        assert_eq!(
+            parse_repo_str("  https://www.github.com/Foo/Bar.git?x=1  "),
+            Some(("Foo", "Bar"))
+        );
+        assert_eq!(
+            repo_key("https://github.com/Foo/Bar-Baz/releases/download/v1/x.zip").as_deref(),
+            Some("foo/bar-baz")
+        );
+        assert_eq!(
+            classify_download("https://github.com/a/b.git/archive/main.zip"),
+            DownloadKind::Other
+        );
     }
 }

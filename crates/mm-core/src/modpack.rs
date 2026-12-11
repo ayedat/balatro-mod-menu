@@ -1,7 +1,8 @@
 //! Modpacks: a named list of mods you can save, share as a code or file, and
 //! install in one go.
 
-use std::io::{Read, Write};
+use std::borrow::Cow;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -9,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 use crate::install::InstalledMod;
-use crate::model::{ModEntry, ModIndex, now_unix};
+use crate::model::{ModEntry, ModIndex, ModLookup, now_unix};
 use crate::{Error, Result};
 
 pub const FORMAT: &str = "balatro-mod-menu/modpack@1";
@@ -63,7 +64,7 @@ pub fn from_installed(
     installed: &[InstalledMod],
     only_enabled: bool,
 ) -> (Modpack, Vec<String>) {
-    let mut mods = Vec::new();
+    let mut mods = Vec::with_capacity(installed.len());
     let mut skipped = Vec::new();
     for m in installed.iter().filter(|m| !only_enabled || m.enabled) {
         match &m.marker {
@@ -83,37 +84,61 @@ pub fn from_installed(
 // in discord for a normal pack.
 // ---------------------------------------------------------------------------
 
+#[derive(Serialize)]
+struct SlimPackMod<'a> {
+    id: &'a str,
+    title: &'a str,
+}
+
+#[derive(Serialize)]
+struct SlimModpack<'a> {
+    format: &'a str,
+    name: &'a str,
+    description: &'a str,
+    author: &'a str,
+    created_at: i64,
+    mods: Vec<SlimPackMod<'a>>,
+}
+
 pub fn to_code(pack: &Modpack) -> Result<String> {
-    // the code only needs what's required to install it again
-    let slim = Modpack {
+    // Borrow directly from `pack` (zero String clones) and stream JSON straight
+    // into the deflate encoder without an intermediate JSON Vec<u8>.
+    let slim = SlimModpack {
+        format: &pack.format,
+        name: &pack.name,
+        description: &pack.description,
+        author: &pack.author,
+        created_at: pack.created_at,
         mods: pack
             .mods
             .iter()
-            .map(|m| PackMod {
-                version: None,
-                ..m.clone()
+            .map(|m| SlimPackMod {
+                id: &m.id,
+                title: &m.title,
             })
             .collect(),
-        ..pack.clone()
     };
-    let json = serde_json::to_vec(&slim)?;
     let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-    enc.write_all(&json)?;
-    Ok(format!(
-        "{CODE_PREFIX}{}",
-        URL_SAFE_NO_PAD.encode(enc.finish()?)
-    ))
+    serde_json::to_writer(&mut enc, &slim)?;
+    let compressed = enc.finish()?;
+    let mut out = String::with_capacity(CODE_PREFIX.len() + (compressed.len() * 4).div_ceil(3));
+    out.push_str(CODE_PREFIX);
+    URL_SAFE_NO_PAD.encode_string(&compressed, &mut out);
+    Ok(out)
 }
 
 /// Read a share code or a pack file's text.
 pub fn parse(text: &str) -> Result<Modpack> {
     let t = text.trim();
     let pack: Modpack = if let Some(code) = t.strip_prefix(CODE_PREFIX) {
-        let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-        let bytes = URL_SAFE_NO_PAD
-            .decode(clean)
-            .map_err(|_| Error::msg("that share code is broken or cut off"))?;
-        let mut json = Vec::new();
+        let bytes = if code.is_ascii() && !code.bytes().any(|b| b.is_ascii_whitespace()) {
+            URL_SAFE_NO_PAD.decode(code.as_bytes())
+        } else {
+            let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+            URL_SAFE_NO_PAD.decode(clean.as_bytes())
+        }
+        .map_err(|_| Error::msg("that share code is broken or cut off"))?;
+        let mut json = Vec::with_capacity(bytes.len().saturating_mul(2));
         flate2::read::DeflateDecoder::new(&bytes[..])
             .take(5 * 1024 * 1024)
             .read_to_end(&mut json)
@@ -132,20 +157,30 @@ pub fn parse(text: &str) -> Result<Modpack> {
     Ok(pack)
 }
 
-/// Turn a pack entry into something installable.
-pub fn resolve<'a>(index: &'a ModIndex, m: &PackMod) -> Option<std::borrow::Cow<'a, ModEntry>> {
-    if let Some(e) = index.get(&m.id) {
-        return Some(std::borrow::Cow::Borrowed(e));
-    }
-    let url = m.id.strip_prefix("url:")?;
-    let url = if url.starts_with("https://") {
-        url.to_string()
+fn resolve_url_mod(id: &str) -> Option<ModEntry> {
+    let url = id.strip_prefix("url:")?;
+    if url.starts_with("https://") {
+        crate::install::entry_from_url(url).ok()
     } else {
-        format!("https://{url}")
-    };
-    crate::install::entry_from_url(&url)
-        .ok()
-        .map(std::borrow::Cow::Owned)
+        let full = format!("https://{url}");
+        crate::install::entry_from_url(&full).ok()
+    }
+}
+
+/// Turn a pack entry into something installable.
+pub fn resolve<'a>(index: &'a ModIndex, m: &PackMod) -> Option<Cow<'a, ModEntry>> {
+    if let Some(e) = index.get(&m.id) {
+        return Some(Cow::Borrowed(e));
+    }
+    resolve_url_mod(&m.id).map(Cow::Owned)
+}
+
+/// O(1) version of [`resolve`] using a prebuilt [`ModLookup`].
+pub fn resolve_with_lookup<'a>(lookup: &ModLookup<'a>, m: &PackMod) -> Option<Cow<'a, ModEntry>> {
+    if let Some(e) = lookup.get(&m.id) {
+        return Some(Cow::Borrowed(e));
+    }
+    resolve_url_mod(&m.id).map(Cow::Owned)
 }
 
 // ---------------------------------------------------------------------------
@@ -157,25 +192,27 @@ pub fn packs_dir() -> PathBuf {
 }
 
 fn file_name(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let clean = clean.trim().to_string();
-    format!(
-        "{}.json",
-        if clean.is_empty() {
-            "modpack".into()
+    let mut clean = String::with_capacity(name.len() + 5);
+    for c in name.chars() {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+            clean.push(c);
         } else {
-            clean
+            clean.push('_');
         }
-    )
+    }
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return "modpack.json".into();
+    }
+    if trimmed.len() == clean.len() {
+        clean.push_str(".json");
+        clean
+    } else {
+        let mut out = String::with_capacity(trimmed.len() + 5);
+        out.push_str(trimmed);
+        out.push_str(".json");
+        out
+    }
 }
 
 pub fn list_in(dir: &Path) -> Vec<Modpack> {
@@ -183,7 +220,10 @@ pub fn list_in(dir: &Path) -> Vec<Modpack> {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter(|e| {
+            let fname = e.file_name();
+            Path::new(&fname).extension().is_some_and(|x| x == "json")
+        })
         .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
         .collect();
     out.sort_by_key(|p| std::cmp::Reverse(p.created_at));
@@ -194,9 +234,8 @@ pub fn save_in(dir: &Path, pack: &Modpack) -> Result<PathBuf> {
     if pack.name.trim().is_empty() {
         return Err(Error::msg("give the modpack a name"));
     }
-    std::fs::create_dir_all(dir)?;
     let p = dir.join(file_name(&pack.name));
-    std::fs::write(&p, serde_json::to_vec_pretty(pack)?)?;
+    crate::index::atomic_write_json(&p, pack, true)?;
     Ok(p)
 }
 
@@ -280,5 +319,28 @@ mod tests {
         let e = resolve(&idx, &pack().mods[1]).unwrap();
         assert_eq!(e.download_url, "https://github.com/a/b/archive/HEAD.zip");
         assert!(resolve(&idx, &pack().mods[0]).is_none());
+    }
+
+    #[test]
+    fn resolve_with_lookup_and_multiline_code() {
+        let idx = ModIndex {
+            generated_at: 0,
+            mods: crate::index::builtin_entries(),
+        };
+        let lookup = idx.lookup();
+        let p = pack();
+        assert_eq!(
+            resolve_with_lookup(&lookup, &p.mods[0]).map(|m| m.id.clone()),
+            resolve(&idx, &p.mods[0]).map(|m| m.id.clone())
+        );
+        assert_eq!(
+            resolve_with_lookup(&lookup, &p.mods[1]).map(|m| m.download_url.clone()),
+            resolve(&idx, &p.mods[1]).map(|m| m.download_url.clone())
+        );
+        let code = to_code(&p).unwrap();
+        let split = format!("{}\n  {}", &code[..12], &code[12..]);
+        let back = parse(&split).unwrap();
+        assert_eq!(back.name, p.name);
+        assert_eq!(back.mods.len(), p.mods.len());
     }
 }
