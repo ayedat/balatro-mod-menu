@@ -3,6 +3,31 @@ import type { Crash, InstallReport, InstalledMod, ModEntry, ModIndex, PackReport
 
 type Toast = { id: number; text: string; kind: "ok" | "err" };
 
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function sourceRank(source: ModEntry["source"]): number {
+  if (source === "bmi") return 0;
+  if (source === "github") return 1;
+  if (source === "thunderstore") return 2;
+  return 3;
+}
+
 class App {
   index = $state<ModIndex | null>(null);
   indexError = $state<string | null>(null);
@@ -19,6 +44,15 @@ class App {
   crash = $state<Crash | null>(null);
   favorites = $derived(new Set(this.settings?.favorites ?? []));
   lovelyBusy = $state(false);
+  updatingAll = $state(false);
+  launchDone = $state(!!readStorage("lovelyLaunchDone"));
+
+  private statusReq = 0;
+  private installedReq = 0;
+  private profilesReq = 0;
+  private indexReq = 0;
+  private indexInFlight: Promise<void> | null = null;
+  private settingsQueue: Promise<unknown> = Promise.resolve();
 
   /** what the lovely button should say */
   lovely = $derived.by((): "nogame" | "missing" | "update" | "ok" => {
@@ -47,32 +81,53 @@ class App {
     setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), kind === "err" ? 7000 : 3500);
   }
 
+  dismissLaunchOption() {
+    writeStorage("lovelyLaunchDone", "1");
+    this.launchDone = true;
+  }
+
   async refreshStatus() {
+    const req = ++this.statusReq;
     try {
-      this.status = await api.status();
+      const s = await api.status();
+      if (req === this.statusReq) this.status = s;
     } catch (e) {
-      this.toast(errText(e), "err");
+      if (req === this.statusReq) this.toast(errText(e), "err");
     }
   }
 
   async refreshInstalled() {
+    const req = ++this.installedReq;
     try {
-      this.installed = await api.listInstalled();
+      const list = await api.listInstalled();
+      if (req === this.installedReq) this.installed = list;
     } catch (e) {
-      this.toast(errText(e), "err");
+      if (req === this.installedReq) this.toast(errText(e), "err");
     }
   }
 
   async loadIndex(force = false) {
+    if (!force && this.indexInFlight) {
+      return this.indexInFlight;
+    }
+    const req = ++this.indexReq;
     this.loadingIndex = true;
     this.indexError = null;
-    try {
-      this.index = await api.loadIndex(force);
-    } catch (e) {
-      this.indexError = errText(e);
-    } finally {
-      this.loadingIndex = false;
-    }
+    const task = (async () => {
+      try {
+        const idx = await api.loadIndex(force);
+        if (req === this.indexReq) this.index = idx;
+      } catch (e) {
+        if (req === this.indexReq) this.indexError = errText(e);
+      } finally {
+        if (req === this.indexReq) {
+          this.loadingIndex = false;
+          this.indexInFlight = null;
+        }
+      }
+    })();
+    this.indexInFlight = task;
+    return task;
   }
 
   async init() {
@@ -84,7 +139,7 @@ class App {
       this.refreshProfiles(),
       api.getSettings().then((s) => (this.settings = s)).catch(() => {}),
     ]);
-    this.checkCrash();
+    await this.checkCrash();
     if (this.settings?.auto_update_mods && this.updates.length) {
       this.toast(`updating ${this.updates.length} mod${this.updates.length === 1 ? "" : "s"}...`);
       await this.updateAll();
@@ -95,7 +150,7 @@ class App {
     try {
       const c = await api.lastCrash();
       // only bring up crashes they haven't seen yet
-      const seen = Number(localStorage.getItem("crashSeen") ?? 0);
+      const seen = Number(readStorage("crashSeen") ?? 0);
       this.crash = c && c.time > seen ? c : null;
     } catch {
       this.crash = null;
@@ -103,58 +158,84 @@ class App {
   }
 
   dismissCrash() {
-    if (this.crash) localStorage.setItem("crashSeen", String(this.crash.time));
+    if (this.crash) writeStorage("crashSeen", String(this.crash.time));
     this.crash = null;
   }
 
-  async saveSettings(s: Settings) {
-    await api.saveSettings(s);
-    this.settings = s;
+  private enqueueSettings<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.settingsQueue.then(fn, fn);
+    this.settingsQueue = next.catch(() => {});
+    return next;
   }
 
-  async toggleFavorite(id: string) {
-    if (!this.settings) return;
-    const favs = new Set(this.settings.favorites);
-    if (favs.has(id)) favs.delete(id);
-    else favs.add(id);
-    try {
-      await this.saveSettings({ ...this.settings, favorites: [...favs] });
-    } catch (e) {
-      this.toast(errText(e), "err");
-    }
+  saveSettings(s: Settings): Promise<void> {
+    const plain = $state.snapshot(s);
+    return this.enqueueSettings(async () => {
+      await api.saveSettings(plain);
+      this.settings = plain;
+    });
+  }
+
+  toggleFavorite(id: string): Promise<void> {
+    return this.enqueueSettings(async () => {
+      if (!this.settings) return;
+      const cur = $state.snapshot(this.settings);
+      const favs = new Set(cur.favorites);
+      if (favs.has(id)) favs.delete(id);
+      else favs.add(id);
+      const updated: Settings = { ...cur, favorites: [...favs] };
+      try {
+        await api.saveSettings(updated);
+        this.settings = updated;
+      } catch (e) {
+        this.toast(errText(e), "err");
+      }
+    });
   }
 
   async refreshProfiles() {
+    const req = ++this.profilesReq;
     try {
       const r = await api.profilesList();
-      this.profiles = r.profiles;
-      this.activeProfile = r.active ?? null;
+      if (req === this.profilesReq) {
+        this.profiles = r.profiles;
+        this.activeProfile = r.active ?? null;
+      }
     } catch {
       /* no profiles yet */
     }
   }
 
-  async switchProfile(name: string) {
+  async switchProfile(name: string): Promise<boolean> {
+    if (this.busy["profile"]) return false;
     this.busy["profile"] = true;
     try {
       const off = await api.profileSwitch(name);
       this.toast(`switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}. your saves were backed up first.`);
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
     } finally {
       delete this.busy["profile"];
       await Promise.all([this.refreshProfiles(), this.refreshInstalled()]);
     }
   }
 
-  async createProfile(name: string) {
+  async createProfile(name: string): Promise<boolean> {
+    if (this.busy["profile"]) return false;
+    this.busy["profile"] = true;
     try {
       await api.profileCreate(name);
       this.toast(`made profile ${name} from your current mods and saves`);
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
+    } finally {
+      delete this.busy["profile"];
+      await this.refreshProfiles();
     }
-    await this.refreshProfiles();
   }
 
   packReport(name: string, r: PackReport) {
@@ -174,7 +255,10 @@ class App {
       const s = await api.installLovely();
       if (this.status) this.status.lovely = s;
       this.toast(`lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}. mods will load next time you start the game.`);
-      if (s.launch_option) localStorage.removeItem("lovelyLaunchDone");
+      if (s.launch_option) {
+        writeStorage("lovelyLaunchDone", null);
+        this.launchDone = false;
+      }
     } catch (e) {
       this.toast(errText(e), "err");
     } finally {
@@ -183,6 +267,7 @@ class App {
   }
 
   async uninstallLovely() {
+    if (this.lovelyBusy) return;
     this.lovelyBusy = true;
     try {
       const s = await api.uninstallLovely();
@@ -201,13 +286,15 @@ class App {
     return i.marker!.version !== m.version ? "update" : "installed";
   }
 
-  async install(id: string) {
-    if (this.busy[id]) return;
+  async install(id: string): Promise<boolean> {
+    if (this.busy[id]) return false;
     this.busy[id] = true;
     try {
       this.report(await api.installMod(id));
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
     } finally {
       delete this.busy[id];
       await this.refreshInstalled();
@@ -223,6 +310,7 @@ class App {
   }
 
   async installFromUrl(url: string): Promise<boolean> {
+    if (this.busy[url]) return false;
     this.busy[url] = true;
     try {
       this.report(await api.installFromUrl(url));
@@ -236,31 +324,44 @@ class App {
     }
   }
 
-  /** Index entry for a Steamodded dependency name, like the backend does it. */
+  /** Index entry for a Steamodded dependency name, matching crates/mm-core/src/manifest.rs. */
   findByModId(id: string): ModEntry | undefined {
     const n = norm(id);
     if (n === "steamodded" || n === "smods") return this.byId.get("bmi:Steamodded@smods");
-    if (n === "talisman") return this.byId.get("builtin:talisman");
+    if (n === "talisman" || n === "amulet" || n === "cdataman") return this.byId.get("builtin:talisman");
     const mods = this.index?.mods ?? [];
-    return mods.find((m) => m.mod_ids?.some((i) => norm(i) === n)) ?? mods.find((m) => norm(m.title) === n);
+    const pickBest = (list: ModEntry[]) =>
+      list.reduce<ModEntry | undefined>((best, m) => (!best || sourceRank(m.source) < sourceRank(best.source) ? m : best), undefined);
+    const byModId = pickBest(mods.filter((m) => m.mod_ids?.some((i) => norm(i) === n)));
+    if (byModId) return byModId;
+    return pickBest(mods.filter((m) => norm(m.title) === n || (m.folder_name ? norm(m.folder_name) === n : false)));
   }
 
-  async setEnabled(folder: string, enabled: boolean) {
+  async setEnabled(folder: string, enabled: boolean): Promise<boolean> {
+    if (this.busy[folder]) return false;
+    this.busy[folder] = true;
     try {
       await api.setEnabled(folder, enabled);
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
+    } finally {
+      delete this.busy[folder];
+      await this.refreshInstalled();
     }
-    await this.refreshInstalled();
   }
 
-  async uninstall(folder: string) {
+  async uninstall(folder: string): Promise<boolean> {
+    if (this.busy[folder]) return false;
     this.busy[folder] = true;
     try {
       await api.uninstall(folder);
       this.toast(`removed ${folder}`);
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
     } finally {
       delete this.busy[folder];
       await this.refreshInstalled();
@@ -268,7 +369,19 @@ class App {
   }
 
   async updateAll() {
-    for (const i of this.updates) await this.install(i.marker!.id);
+    if (this.updatingAll) return;
+    this.updatingAll = true;
+    try {
+      const ids = this.updates.map((i) => i.marker!.id);
+      for (const id of ids) {
+        const cur = this.installedById.get(id);
+        const entry = this.byId.get(id);
+        if (!cur || !entry || cur.marker!.version === entry.version) continue;
+        await this.install(id);
+      }
+    } finally {
+      this.updatingAll = false;
+    }
   }
 }
 
