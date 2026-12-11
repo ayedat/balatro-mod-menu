@@ -2,6 +2,7 @@
 //! `main_file`, `dependencies`...) and turning their dependencies into things
 //! we can install.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -33,8 +34,9 @@ pub struct Manifest {
 impl Manifest {
     /// Every id other mods can depend on to mean this mod.
     pub fn ids(&self) -> Vec<String> {
-        std::iter::once(self.id.clone())
+        std::iter::once(self.id.trim().to_string())
             .chain(self.provides.iter().map(|p| dep_name(p)))
+            .filter(|s| !s.is_empty())
             .collect()
     }
 }
@@ -57,6 +59,7 @@ pub fn skip_json(name: &str) -> bool {
                 | "tsconfig.json"
                 | "jsconfig.json"
                 | ".luarc.json"
+                | ".mm.json"
         )
 }
 
@@ -74,21 +77,53 @@ pub fn find_manifest(dir: &Path) -> Option<Manifest> {
         })
     };
     scan(dir).or_else(|| {
-        std::fs::read_dir(dir)
+        let mut subdirs: Vec<_> = std::fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .find_map(|e| scan(&e.path()))
+            .filter(|e| {
+                !e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir()
+            })
+            .collect();
+        subdirs.sort_by_key(|e| e.file_name());
+        subdirs.iter().find_map(|e| scan(&e.path()))
     })
 }
 
 /// `"Talisman (>=2.0.0)"` -> `"Talisman"`
 pub fn dep_name(dep: &str) -> String {
-    dep.split(['(', '<', '>', '='])
+    dep.split(['(', '<', '>', '=', '!', '~', '^', '*'])
         .next()
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+/// `"Cryptid | Talisman (>=2)"` -> `[("Cryptid", None), ("Talisman", Some(">=2"))]`.
+pub fn dep_specs(dep: &str) -> Vec<(String, Option<String>)> {
+    dep.split('|')
+        .filter_map(|part| {
+            let part = part.trim();
+            if part.is_empty() {
+                return None;
+            }
+            let idx = part.find(['(', '<', '>', '=', '!', '~', '^', '*']);
+            let (name, constraint) = match idx {
+                Some(i) => {
+                    let n = part[..i].trim();
+                    let raw_c = part[i..].trim();
+                    let c = raw_c
+                        .strip_prefix('(')
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or(raw_c)
+                        .trim();
+                    let c = (!c.is_empty()).then(|| c.to_string());
+                    (n, c)
+                }
+                None => (part, None),
+            };
+            (!name.is_empty()).then(|| (name.to_string(), constraint))
+        })
+        .collect()
 }
 
 /// `"Cryptid | Talisman (>=2)"` -> `["Cryptid", "Talisman"]`: any one of them is enough.
@@ -97,6 +132,219 @@ pub fn dep_alternatives(dep: &str) -> Vec<String> {
         .map(dep_name)
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    core: Vec<u128>,
+    prerelease: Vec<String>,
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Strip optional leading 'v'/'V' only when followed by a digit.
+    let s = s
+        .strip_prefix(['v', 'V'])
+        .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        .unwrap_or(s);
+    // Build metadata (+...) is ignored for precedence per SemVer 2.0.0.
+    let s = s.split('+').next().unwrap_or(s).trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Split core from pre-release at first '-' or '~' (Steamodded uses `~BETA-...`).
+    let (core_str, pre_str) = match s.find(['-', '~']) {
+        Some(i) => (&s[..i], Some(&s[i + 1..])),
+        None => (s, None),
+    };
+    let mut core = Vec::new();
+    let mut inline_suffix: Option<String> = None;
+    let parts: Vec<&str> = core_str.split('.').collect();
+    if parts.is_empty() {
+        return None;
+    }
+    for (idx, seg) in parts.iter().enumerate() {
+        if seg.is_empty() {
+            return None;
+        }
+        let digit_end = seg
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digit_end == 0 {
+            return None;
+        }
+        let num = seg[..digit_end].parse::<u128>().ok()?;
+        core.push(num);
+        if digit_end < seg.len() {
+            // Allow a trailing non-numeric suffix (e.g. `1.0.0a` or `1.0.0beta`) only on the last core segment.
+            if idx + 1 != parts.len() {
+                return None;
+            }
+            inline_suffix = Some(seg[digit_end..].to_string());
+        }
+    }
+    let mut prerelease = Vec::new();
+    if let Some(suf) = inline_suffix {
+        prerelease.push(suf);
+    }
+    if let Some(pre) = pre_str {
+        for p in pre.split(['.', '-', '~']).filter(|p| !p.is_empty()) {
+            prerelease.push(p.to_string());
+        }
+    }
+    Some(ParsedVersion { core, prerelease })
+}
+
+fn cmp_pre_ident(a: &str, b: &str) -> Ordering {
+    let a_num = a.bytes().all(|c| c.is_ascii_digit()).then(|| a.parse::<u128>().ok()).flatten();
+    let b_num = b.bytes().all(|c| c.is_ascii_digit()).then(|| b.parse::<u128>().ok()).flatten();
+    match (a_num, b_num) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        // Per SemVer 2.0.0, numeric identifiers always have lower precedence than non-numeric.
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
+    }
+}
+
+fn cmp_parsed(a: &ParsedVersion, b: &ParsedVersion) -> Ordering {
+    let len = a.core.len().max(b.core.len());
+    for i in 0..len {
+        let x = a.core.get(i).copied().unwrap_or(0);
+        let y = b.core.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            Ordering::Equal => {}
+            ord => return ord,
+        }
+    }
+    match (a.prerelease.is_empty(), b.prerelease.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            for (x, y) in a.prerelease.iter().zip(b.prerelease.iter()) {
+                match cmp_pre_ident(x, y) {
+                    Ordering::Equal => {}
+                    ord => return ord,
+                }
+            }
+            a.prerelease.len().cmp(&b.prerelease.len())
+        }
+    }
+}
+
+/// Compare two version strings (SemVer + leading `v` + Steamodded `~BETA` + build metadata).
+/// Returns `None` if either string isn't a recognizable version (e.g. a branch name or commit SHA).
+pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    Some(cmp_parsed(&parse_version(a)?, &parse_version(b)?))
+}
+
+/// Check if `version` satisfies a Steamodded/SemVer constraint string like
+/// `">=1.0.0~BETA-0827c"`, `"<=2.0"`, `"~1.2.3"`, `"^1.2"`, `"*"`, `">=1.0, <<2.0"`.
+/// Returns `None` if `version` or a clause cannot be parsed as a version.
+pub fn version_matches(version: &str, constraint: &str) -> Option<bool> {
+    let v = parse_version(version)?;
+    let constraint = constraint.trim();
+    if constraint.is_empty() || matches!(constraint, "*" | "x" | "X") {
+        return Some(true);
+    }
+    for raw_clause in constraint.split(',') {
+        let clause = raw_clause.trim();
+        if clause.is_empty() || matches!(clause, "*" | "x" | "X") {
+            continue;
+        }
+        let ok = if let Some(rest) = clause.strip_prefix(">=") {
+            cmp_parsed(&v, &parse_version(rest)?) != Ordering::Less
+        } else if let Some(rest) = clause.strip_prefix("<=") {
+            cmp_parsed(&v, &parse_version(rest)?) != Ordering::Greater
+        } else if let Some(rest) = clause.strip_prefix(">>") {
+            cmp_parsed(&v, &parse_version(rest)?) == Ordering::Greater
+        } else if let Some(rest) = clause.strip_prefix("<<") {
+            cmp_parsed(&v, &parse_version(rest)?) == Ordering::Less
+        } else if let Some(rest) = clause.strip_prefix("!=") {
+            cmp_parsed(&v, &parse_version(rest)?) != Ordering::Equal
+        } else if let Some(rest) = clause.strip_prefix("==") {
+            cmp_parsed(&v, &parse_version(rest)?) == Ordering::Equal
+        } else if let Some(rest) = clause.strip_prefix('>') {
+            cmp_parsed(&v, &parse_version(rest)?) == Ordering::Greater
+        } else if let Some(rest) = clause.strip_prefix('<') {
+            cmp_parsed(&v, &parse_version(rest)?) == Ordering::Less
+        } else if let Some(rest) = clause.strip_prefix('=') {
+            cmp_parsed(&v, &parse_version(rest)?) == Ordering::Equal
+        } else if let Some(rest) = clause.strip_prefix('~') {
+            let base = parse_version(rest)?;
+            if cmp_parsed(&v, &base) == Ordering::Less {
+                false
+            } else if base.core.len() == 1 {
+                match base.core[0].checked_add(1) {
+                    Some(next) => {
+                        let upper = ParsedVersion {
+                            core: vec![next, 0, 0],
+                            prerelease: vec![],
+                        };
+                        cmp_parsed(&v, &upper) == Ordering::Less
+                    }
+                    None => true,
+                }
+            } else {
+                let maj = base.core[0];
+                let min = base.core.get(1).copied().unwrap_or(0);
+                match min.checked_add(1) {
+                    Some(next_min) => {
+                        let upper = ParsedVersion {
+                            core: vec![maj, next_min, 0],
+                            prerelease: vec![],
+                        };
+                        cmp_parsed(&v, &upper) == Ordering::Less
+                    }
+                    None => true,
+                }
+            }
+        } else if let Some(rest) = clause.strip_prefix('^') {
+            let base = parse_version(rest)?;
+            if cmp_parsed(&v, &base) == Ordering::Less {
+                false
+            } else {
+                let maj = base.core.first().copied().unwrap_or(0);
+                let min = base.core.get(1).copied().unwrap_or(0);
+                let pat = base.core.get(2).copied().unwrap_or(0);
+                let upper = if maj > 0 {
+                    maj.checked_add(1).map(|n| vec![n, 0, 0])
+                } else if min > 0 || base.core.len() <= 2 {
+                    min.checked_add(1).map(|n| vec![0, n, 0])
+                } else {
+                    pat.checked_add(1).map(|n| vec![0, 0, n])
+                };
+                match upper {
+                    Some(core) => {
+                        let upper = ParsedVersion {
+                            core,
+                            prerelease: vec![],
+                        };
+                        cmp_parsed(&v, &upper) == Ordering::Less
+                    }
+                    None => true,
+                }
+            }
+        } else if clause.ends_with(".*") || clause.ends_with(".x") || clause.ends_with(".X") {
+            let prefix = &clause[..clause.len() - 2];
+            let base = parse_version(prefix)?;
+            base.core
+                .iter()
+                .enumerate()
+                .all(|(i, &seg)| v.core.get(i).copied().unwrap_or(0) == seg)
+        } else {
+            cmp_parsed(&v, &parse_version(clause)?) == Ordering::Equal
+        };
+        if !ok {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// Dependencies the manager doesn't install as mods.
@@ -117,6 +365,9 @@ fn norm(s: &str) -> String {
 /// The index entry that best matches a Steamodded mod id.
 pub fn find_by_mod_id<'a>(index: &'a ModIndex, id: &str) -> Option<&'a ModEntry> {
     let key = norm(id);
+    if key.is_empty() {
+        return None;
+    }
     match key.as_str() {
         "steamodded" | "smods" => return index.get(STEAMODDED_ID),
         "talisman" | "amulet" | "cdataman" => return index.get(TALISMAN_ID),
@@ -124,9 +375,10 @@ pub fn find_by_mod_id<'a>(index: &'a ModIndex, id: &str) -> Option<&'a ModEntry>
     }
     let rank = |m: &ModEntry| match m.source {
         Source::Bmi => 0,
-        Source::Github => 1,
-        Source::Thunderstore => 2,
-        _ => 3,
+        Source::Builtin => 1,
+        Source::Github => 2,
+        Source::Thunderstore => 3,
+        Source::Url => 4,
     };
     let by_id = index
         .mods
@@ -144,24 +396,30 @@ pub fn find_by_mod_id<'a>(index: &'a ModIndex, id: &str) -> Option<&'a ModEntry>
     })
 }
 
-/// Everything already in the Mods folder, as normalized names/ids that
-/// dependencies can match against.
+/// Everything already enabled in the Mods folder, as normalized names/ids that
+/// dependencies can match against. Disabled mods (`.lovelyignore`) don't count.
 pub fn installed_names(installed: &[InstalledMod]) -> HashSet<String> {
     let mut out = HashSet::new();
-    for m in installed {
-        out.insert(norm(&m.folder));
+    let mut insert = |s: &str| {
+        let k = norm(s);
+        if !k.is_empty() {
+            out.insert(k);
+        }
+    };
+    for m in installed.iter().filter(|m| m.enabled) {
+        insert(&m.folder);
         if let Some(mk) = &m.marker {
-            out.insert(norm(&mk.title));
+            insert(&mk.title);
         }
         if let Some(man) = find_manifest(&m.path) {
             for id in man.ids() {
-                out.insert(norm(&id));
+                insert(&id);
             }
         }
         // smods ships without a manifest of its own
         let f = m.folder.to_lowercase();
         if f.starts_with("smods") || f.starts_with("steamodded") {
-            out.insert("steamodded".into());
+            insert("steamodded");
         }
     }
     out
@@ -278,5 +536,113 @@ mod tests {
         .unwrap();
         let m = find_manifest(tmp.path()).unwrap();
         assert_eq!(m.ids(), vec!["Real", "Alias"]);
+    }
+
+    #[test]
+    fn dep_name_strips_all_constraint_operators_and_empty_ids_ignored() {
+        assert_eq!(dep_name("Talisman!=2.0"), "Talisman");
+        assert_eq!(dep_name("Talisman~2.0"), "Talisman");
+        assert_eq!(dep_name("Talisman^2.0"), "Talisman");
+        assert_eq!(dep_name("Talisman*"), "Talisman");
+        assert_eq!(dep_name("Talisman (<<3.0.0)"), "Talisman");
+
+        let m = parse_manifest(r#"{"id":"MyMod","main_file":"m.lua","provides":["", "(>=1.0)", "Alias"]}"#).unwrap();
+        assert_eq!(m.ids(), vec!["MyMod", "Alias"]);
+    }
+
+    #[test]
+    fn find_by_mod_id_ranks_builtin_above_thunderstore_and_rejects_empty_key() {
+        let index = ModIndex {
+            generated_at: 0,
+            mods: vec![
+                entry("ts:random-Cryptid", "Cryptid", Source::Thunderstore, &["Cryptid"]),
+                entry("builtin:cryptid", "Cryptid", Source::Builtin, &["Cryptid"]),
+                entry("gh:x/sym", "---", Source::Github, &["---"]),
+            ],
+        };
+        assert_eq!(
+            find_by_mod_id(&index, "Cryptid").map(|m| m.id.as_str()),
+            Some("builtin:cryptid")
+        );
+        assert!(find_by_mod_id(&index, "---").is_none());
+        assert!(find_by_mod_id(&index, "").is_none());
+    }
+
+    #[test]
+    fn installed_names_ignores_disabled_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("OffMod")).unwrap();
+        std::fs::write(
+            tmp.path().join("OffMod/m.json"),
+            r#"{"id":"OffDep","main_file":"m.lua"}"#,
+        )
+        .unwrap();
+        let installed = vec![InstalledMod {
+            folder: "OffMod".into(),
+            path: tmp.path().join("OffMod"),
+            enabled: false,
+            marker: None,
+        }];
+        let have = installed_names(&installed);
+        assert!(!have.contains("offdep"));
+        assert!(!have.contains("offmod"));
+    }
+
+    #[test]
+    fn compares_versions_with_semver_v_prefix_prerelease_build_and_non_numeric() {
+        assert_eq!(compare_versions("v1.2.3", "1.2.3"), Some(Ordering::Equal));
+        assert_eq!(compare_versions("V1.2", "1.2.0"), Some(Ordering::Equal));
+        assert_eq!(
+            compare_versions("1.2.3+build.1", "1.2.3+build.99"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha.1", "1.0.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha.2", "1.0.0-alpha.10"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-1", "1.0.0-alpha"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0~BETA-0827c", "1.0.0~BETA-0827d"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0~BETA-0827c", "1.0.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(compare_versions("1.0.0a", "1.0.0b"), Some(Ordering::Less));
+        assert_eq!(compare_versions("1.0.0a", "1.0.0"), Some(Ordering::Less));
+        assert_eq!(compare_versions("main", "1.0.0"), None);
+        assert_eq!(compare_versions("vortex", "1.0.0"), None);
+    }
+
+    #[test]
+    fn evaluates_version_constraints() {
+        assert_eq!(version_matches("1.5.0", ">=1.0.0, <<2.0.0"), Some(true));
+        assert_eq!(version_matches("2.0.0", ">=1.0.0, <<2.0.0"), Some(false));
+        assert_eq!(version_matches("1.2.5", "~1.2.3"), Some(true));
+        assert_eq!(version_matches("1.3.0", "~1.2.3"), Some(false));
+        assert_eq!(version_matches("1.9.9", "^1.2.3"), Some(true));
+        assert_eq!(version_matches("2.0.0", "^1.2.3"), Some(false));
+        assert_eq!(version_matches("0.2.9", "^0.2.3"), Some(true));
+        assert_eq!(version_matches("0.3.0", "^0.2.3"), Some(false));
+        assert_eq!(version_matches("0.0.3", "^0.0.3"), Some(true));
+        assert_eq!(version_matches("0.0.4", "^0.0.3"), Some(false));
+        assert_eq!(version_matches("1.2.3", "*"), Some(true));
+        assert_eq!(version_matches("1.2.9", "1.2.*"), Some(true));
+        assert_eq!(version_matches("1.3.0", "1.2.*"), Some(false));
+        assert_eq!(version_matches("1.0.0", "!=1.0.0"), Some(false));
+        assert_eq!(version_matches("1.0.1", "!=1.0.0"), Some(true));
+        assert_eq!(
+            version_matches("1.0.0~BETA-0900a", ">=1.0.0~BETA-0827c"),
+            Some(true)
+        );
+        assert_eq!(version_matches("main", ">=1.0.0"), None);
     }
 }

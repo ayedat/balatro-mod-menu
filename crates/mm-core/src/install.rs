@@ -394,24 +394,49 @@ pub fn uninstall(mods_dir: &Path, folder: &str) -> Result<()> {
     Ok(())
 }
 
-/// Is something that satisfies this dependency already there? Handles hand-installed
+fn norm_id(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn mod_matches_entry(m: &InstalledMod, names: &HashSet<String>, dep: &ModEntry) -> bool {
+    if dep.id == crate::index::TALISMAN_ID {
+        return names.contains("amulet");
+    }
+    if m.id() == Some(dep.id.as_str()) {
+        return true;
+    }
+    let fn_key = norm_id(&folder_name_for(dep));
+    let title_key = norm_id(&dep.title);
+    (!fn_key.is_empty() && names.contains(&fn_key))
+        || (!title_key.is_empty() && names.contains(&title_key))
+        || dep.mod_ids.iter().any(|i| {
+            let k = norm_id(i);
+            !k.is_empty() && names.contains(&k)
+        })
+}
+
+/// Is something enabled that satisfies this dependency already there? Handles hand-installed
 /// copies too: `have` is [`crate::manifest::installed_names`] of the Mods folder.
 pub fn is_satisfied(installed: &[InstalledMod], have: &HashSet<String>, dep: &ModEntry) -> bool {
-    let norm = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
-    };
     // old Talisman is deprecated and mods like Cryptid now need Amulet, its
     // fork, so only Amulet counts for the Talisman entry
     if dep.id == crate::index::TALISMAN_ID {
         return have.contains("amulet");
     }
-    installed.iter().any(|m| m.id() == Some(dep.id.as_str()))
-        || have.contains(&norm(&folder_name_for(dep)))
-        || have.contains(&norm(&dep.title))
-        || dep.mod_ids.iter().any(|i| have.contains(&norm(i)))
+    let fn_key = norm_id(&folder_name_for(dep));
+    let title_key = norm_id(&dep.title);
+    installed
+        .iter()
+        .any(|m| m.enabled && m.id() == Some(dep.id.as_str()))
+        || (!fn_key.is_empty() && have.contains(&fn_key))
+        || (!title_key.is_empty() && have.contains(&title_key))
+        || dep.mod_ids.iter().any(|i| {
+            let k = norm_id(i);
+            !k.is_empty() && have.contains(&k)
+        })
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -429,31 +454,39 @@ pub struct InstallReport {
 }
 
 /// Turn off other installed mods that are the same mod as the one just put in
-/// `folder` (same id, or one provides the other's id). Returns their folders.
+/// `folder` (same id, or overlapping provided ids). Returns their folders.
 pub fn disable_duplicates(mods_dir: &Path, folder: &str) -> Result<Vec<String>> {
-    let norm = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
-    };
     let installed = list_installed(mods_dir)?;
-    let Some(new) = installed
-        .iter()
-        .find(|m| m.folder == folder)
-        .and_then(|m| manifest::find_manifest(&m.path))
-    else {
+    let Some(new_mod) = installed.iter().find(|m| m.folder == folder) else {
         return Ok(vec![]);
     };
-    let new_id = norm(&new.id);
-    let new_ids: HashSet<String> = new.ids().iter().map(|i| norm(i)).collect();
+    if !new_mod.enabled {
+        return Ok(vec![]);
+    }
+    let Some(new) = manifest::find_manifest(&new_mod.path) else {
+        return Ok(vec![]);
+    };
+    let new_ids: HashSet<String> = new
+        .ids()
+        .iter()
+        .map(|i| norm_id(i))
+        .filter(|i| !i.is_empty())
+        .collect();
+    if new_ids.is_empty() {
+        return Ok(vec![]);
+    }
     let mut out = Vec::new();
     for m in installed.iter().filter(|m| m.folder != folder && m.enabled) {
         let Some(other) = manifest::find_manifest(&m.path) else {
             continue;
         };
-        let other_ids: HashSet<String> = other.ids().iter().map(|i| norm(i)).collect();
-        if new_ids.contains(&norm(&other.id)) || other_ids.contains(&new_id) {
+        let other_ids: HashSet<String> = other
+            .ids()
+            .iter()
+            .map(|i| norm_id(i))
+            .filter(|i| !i.is_empty())
+            .collect();
+        if !new_ids.is_disjoint(&other_ids) {
             set_enabled(mods_dir, &m.folder, false)?;
             out.push(m.folder.clone());
         }
@@ -492,6 +525,39 @@ pub async fn install_with_deps(
         let is_target = m.id == target.id;
         if !is_target && is_satisfied(&installed, &have, &m) {
             done.insert(m.id.clone());
+            continue;
+        }
+        // If a required dependency is already on disk but disabled, re-enable it
+        // instead of leaving it off or re-downloading it into a disabled folder.
+        if !is_target
+            && let Some(disabled) = installed
+                .iter()
+                .find(|inst| !inst.enabled && mod_matches_entry(inst, &names_of(inst), &m))
+        {
+            set_enabled(mods_dir, &disabled.folder, true)?;
+            done.insert(m.id.clone());
+            for f in disable_duplicates(mods_dir, &disabled.folder)? {
+                if !report.replaced.contains(&f) {
+                    report.replaced.push(f);
+                }
+            }
+            for c in conflicts_for(&list_installed(mods_dir)?, &m.title, &disabled.path) {
+                if !report.conflicts.contains(&c) {
+                    report.conflicts.push(c);
+                }
+            }
+            if let Some(man) = manifest::find_manifest(&disabled.path) {
+                let have = manifest::installed_names(&list_installed(mods_dir)?);
+                let chk = manifest::check_deps(&man.dependencies, &have, index);
+                add_missing(&mut report, chk.missing);
+                for id in chk.install {
+                    if !done.contains(&id)
+                        && let Some(e) = index.get(&id)
+                    {
+                        stack.push((e.clone(), false));
+                    }
+                }
+            }
             continue;
         }
         if !ready {
@@ -553,41 +619,74 @@ pub async fn install_with_deps(
     Ok(report)
 }
 
+fn mod_version(m: &InstalledMod, man: Option<&manifest::Manifest>) -> Option<String> {
+    man.map(|x| x.version.trim())
+        .filter(|v| !v.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            m.marker
+                .as_ref()
+                .map(|mk| mk.version.trim())
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        })
+}
+
+fn conflicts_match(
+    specs: &[(String, Option<String>)],
+    target_names: &HashSet<String>,
+    target_version: Option<&str>,
+) -> bool {
+    specs.iter().any(|(name, constraint)| {
+        let key = norm_id(name);
+        if key.is_empty() || !target_names.contains(&key) {
+            return false;
+        }
+        match (constraint.as_deref(), target_version) {
+            (Some(c), Some(v)) => manifest::version_matches(v, c).unwrap_or(true),
+            _ => true,
+        }
+    })
+}
+
 /// Conflicts between the mod just installed at `path` and the other turned-on mods,
 /// in both directions (either side's manifest can declare it).
 pub fn conflicts_for(installed: &[InstalledMod], title: &str, path: &Path) -> Vec<String> {
-    let norm = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
-    };
     let Some(me) = installed.iter().find(|m| m.path == path) else {
         return vec![];
     };
+    if !me.enabled {
+        return vec![];
+    }
+    let my_man = manifest::find_manifest(path);
     let my_names = names_of(me);
-    let my_conflicts: HashSet<String> = manifest::find_manifest(path)
+    let my_version = mod_version(me, my_man.as_ref());
+    let my_conflicts: Vec<(String, Option<String>)> = my_man
+        .as_ref()
         .map(|m| {
             m.conflicts
                 .iter()
-                .flat_map(|c| manifest::dep_alternatives(c))
-                .map(|c| norm(&c))
+                .flat_map(|c| manifest::dep_specs(c))
                 .collect()
         })
         .unwrap_or_default();
     let mut out = Vec::new();
     for other in installed.iter().filter(|m| m.enabled && m.path != path) {
+        let other_man = manifest::find_manifest(&other.path);
         let their_names = names_of(other);
-        let theirs: HashSet<String> = manifest::find_manifest(&other.path)
+        let their_version = mod_version(other, other_man.as_ref());
+        let theirs: Vec<(String, Option<String>)> = other_man
+            .as_ref()
             .map(|m| {
                 m.conflicts
                     .iter()
-                    .flat_map(|c| manifest::dep_alternatives(c))
-                    .map(|c| norm(&c))
+                    .flat_map(|c| manifest::dep_specs(c))
                     .collect()
             })
             .unwrap_or_default();
-        if !their_names.is_disjoint(&my_conflicts) || !my_names.is_disjoint(&theirs) {
+        if conflicts_match(&my_conflicts, &their_names, their_version.as_deref())
+            || conflicts_match(&theirs, &my_names, my_version.as_deref())
+        {
             let other_title = other
                 .marker
                 .as_ref()
@@ -601,58 +700,82 @@ pub fn conflicts_for(installed: &[InstalledMod], title: &str, path: &Path) -> Ve
 
 /// Normalized names a mod folder answers to: folder, title, manifest ids.
 fn names_of(m: &InstalledMod) -> HashSet<String> {
-    let norm = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
+    let mut out = HashSet::new();
+    let mut insert = |s: &str| {
+        let k = norm_id(s);
+        if !k.is_empty() {
+            out.insert(k);
+        }
     };
-    let mut out: HashSet<String> = [norm(&m.folder)].into();
+    insert(&m.folder);
     if let Some(mk) = &m.marker {
-        out.insert(norm(&mk.title));
+        insert(&mk.title);
     }
     if let Some(man) = manifest::find_manifest(&m.path) {
-        out.extend(man.ids().iter().map(|i| norm(i)));
+        for id in man.ids() {
+            insert(&id);
+        }
     }
     let f = m.folder.to_lowercase();
     if f.starts_with("smods") || f.starts_with("steamodded") {
-        out.insert("steamodded".into());
+        insert("steamodded");
     }
     out
 }
 
 /// `keep` plus every installed mod they depend on (and what those depend on).
 pub fn with_dependencies(installed: &[InstalledMod], keep: &HashSet<String>) -> HashSet<String> {
-    let norm = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
-    };
-    let names: Vec<(String, HashSet<String>)> = installed
+    let meta: Vec<(&InstalledMod, HashSet<String>, Option<manifest::Manifest>)> = installed
         .iter()
-        .map(|m| (m.folder.clone(), names_of(m)))
+        .map(|m| (m, names_of(m), manifest::find_manifest(&m.path)))
         .collect();
+    let pick_provider = |alts: &[String], out: &HashSet<String>| -> Option<String> {
+        if alts.is_empty() {
+            return None;
+        }
+        // Already satisfied by something in `out`.
+        if meta
+            .iter()
+            .any(|(m, n, _)| out.contains(&m.folder) && alts.iter().any(|a| n.contains(a)))
+        {
+            return None;
+        }
+        let prefers_amulet = alts.iter().any(|a| a == "talisman" || a == "amulet");
+        meta.iter()
+            .filter(|(_, n, _)| alts.iter().any(|a| n.contains(a)))
+            .min_by_key(|(m, n, _)| {
+                let is_amulet = prefers_amulet && n.contains("amulet");
+                (!m.enabled, !is_amulet)
+            })
+            .map(|(m, _, _)| m.folder.clone())
+    };
     let mut out = keep.clone();
     loop {
-        let mut wanted: HashSet<String> = HashSet::new();
-        for m in installed.iter().filter(|m| out.contains(&m.folder)) {
-            if let Some(man) = manifest::find_manifest(&m.path) {
-                for d in &man.dependencies {
-                    wanted.extend(manifest::dep_alternatives(d).iter().map(|a| norm(a)));
+        let mut to_add: Vec<String> = Vec::new();
+        for (m, _, man) in &meta {
+            if !out.contains(&m.folder) {
+                continue;
+            }
+            let Some(man) = man else {
+                continue;
+            };
+            for d in &man.dependencies {
+                let alts: Vec<String> = manifest::dep_alternatives(d)
+                    .into_iter()
+                    .map(|a| norm_id(&a))
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                if let Some(folder) = pick_provider(&alts, &out) {
+                    to_add.push(folder);
                 }
             }
             // index-level requirements are recorded on the marker-less side; smods is always needed by smods mods
-            if manifest::find_manifest(&m.path).is_some() {
-                wanted.insert("steamodded".into());
+            if let Some(folder) = pick_provider(&["steamodded".to_string()], &out) {
+                to_add.push(folder);
             }
         }
         let before = out.len();
-        for (folder, n) in &names {
-            if !n.is_disjoint(&wanted) {
-                out.insert(folder.clone());
-            }
-        }
+        out.extend(to_add);
         if out.len() == before {
             return out;
         }
@@ -697,15 +820,26 @@ pub async fn install_pack(
     exclusive: bool,
 ) -> Result<PackReport> {
     let mut report = PackReport::default();
+    let mut resolved_ids: HashSet<String> = pack.mods.iter().map(|m| m.id.clone()).collect();
     for pm in &pack.mods {
         let Some(entry) = crate::modpack::resolve(index, pm) else {
             report.not_found.push(pm.title.clone());
             continue;
         };
+        resolved_ids.insert(entry.id.clone());
         let installed = list_installed(mods_dir)?;
         if let Some(have) = installed.iter().find(|m| m.id() == Some(entry.id.as_str())) {
             if !have.enabled {
                 set_enabled(mods_dir, &have.folder, true)?;
+            }
+            // Ensure any disabled installed dependencies of this pack mod are also turned on.
+            if !exclusive {
+                let needed = with_dependencies(&installed, &[have.folder.clone()].into());
+                for m in &installed {
+                    if !m.enabled && needed.contains(&m.folder) {
+                        set_enabled(mods_dir, &m.folder, true)?;
+                    }
+                }
             }
             continue;
         }
@@ -719,10 +853,9 @@ pub async fn install_pack(
     }
     if exclusive {
         let installed = list_installed(mods_dir)?;
-        let ids: HashSet<&str> = pack.mods.iter().map(|m| m.id.as_str()).collect();
         let keep: HashSet<String> = installed
             .iter()
-            .filter(|m| m.id().is_some_and(|id| ids.contains(id)))
+            .filter(|m| m.id().is_some_and(|id| resolved_ids.contains(id)))
             .map(|m| m.folder.clone())
             .collect();
         report.turned_off = enable_only(mods_dir, &keep)?;
@@ -1121,5 +1254,123 @@ mod tests {
             assert!(p.join(MARKER).exists());
         }
         assert!(!mods.join(".mm-tmp").exists());
+    }
+
+    #[test]
+    fn disable_duplicates_catches_shared_provides_and_ignores_disabled_new_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        for (folder, json) in [
+            ("ForkA", r#"{"id":"ForkA","main_file":"a.lua","provides":["SharedLib"]}"#),
+            ("ForkB", r#"{"id":"ForkB","main_file":"b.lua","provides":["SharedLib"]}"#),
+        ] {
+            std::fs::create_dir_all(mods.join(folder)).unwrap();
+            std::fs::write(mods.join(folder).join("m.json"), json).unwrap();
+        }
+        // Disabled newly-installed ForkB must not disable active ForkA
+        set_enabled(mods, "ForkB", false).unwrap();
+        assert!(disable_duplicates(mods, "ForkB").unwrap().is_empty());
+        assert!(!mods.join("ForkA").join(IGNORE).exists());
+
+        // Enabled ForkB disables ForkA because both provide SharedLib
+        set_enabled(mods, "ForkB", true).unwrap();
+        assert_eq!(disable_duplicates(mods, "ForkB").unwrap(), vec!["ForkA"]);
+        assert!(mods.join("ForkA").join(IGNORE).exists());
+    }
+
+    #[test]
+    fn enable_only_does_not_reenable_disabled_old_talisman_when_amulet_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        for (folder, json) in [
+            ("OldTalisman", r#"{"id":"Talisman","main_file":"t.lua"}"#),
+            ("Amulet", r#"{"id":"Amulet","main_file":"a.lua","provides":["Talisman"]}"#),
+            ("Cryptid", r#"{"id":"Cryptid","main_file":"c.lua","dependencies":["Talisman (>=2)"]}"#),
+        ] {
+            std::fs::create_dir_all(mods.join(folder)).unwrap();
+            std::fs::write(mods.join(folder).join("m.json"), json).unwrap();
+        }
+        set_enabled(mods, "OldTalisman", false).unwrap();
+        enable_only(mods, &["Cryptid".to_string()].into()).unwrap();
+        assert!(mods.join("OldTalisman").join(IGNORE).exists(), "OldTalisman must stay disabled");
+        assert!(!mods.join("Amulet").join(IGNORE).exists(), "Amulet must remain enabled");
+    }
+
+    #[test]
+    fn versioned_conflicts_respect_installed_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        std::fs::create_dir_all(mods.join("ModA")).unwrap();
+        std::fs::write(
+            mods.join("ModA/m.json"),
+            r#"{"id":"ModA","main_file":"a.lua","version":"1.0.0","conflicts":["ModB (<=1.5.0)"]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(mods.join("ModB")).unwrap();
+        std::fs::write(
+            mods.join("ModB/m.json"),
+            r#"{"id":"ModB","main_file":"b.lua","version":"2.0.0"}"#,
+        )
+        .unwrap();
+        let all = list_installed(mods).unwrap();
+        assert!(
+            conflicts_for(&all, "ModA", &mods.join("ModA")).is_empty(),
+            "ModB 2.0.0 should not trigger conflict <=1.5.0"
+        );
+        // When ModB matches the conflict constraint, it MUST warn
+        std::fs::write(
+            mods.join("ModB/m.json"),
+            r#"{"id":"ModB","main_file":"b.lua","version":"1.2.0"}"#,
+        )
+        .unwrap();
+        let all = list_installed(mods).unwrap();
+        assert_eq!(
+            conflicts_for(&all, "ModA", &mods.join("ModA")),
+            vec!["ModA doesn't work with ModB"]
+        );
+    }
+
+    #[test]
+    fn with_dependencies_handles_cycles_and_or_alternatives_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        for (folder, json) in [
+            ("ModA", r#"{"id":"ModA","main_file":"a.lua","dependencies":["ModB","Opt1 | Opt2"]}"#),
+            ("ModB", r#"{"id":"ModB","main_file":"b.lua","dependencies":["ModA"]}"#),
+            ("Opt1", r#"{"id":"Opt1","main_file":"1.lua"}"#),
+            ("Opt2", r#"{"id":"Opt2","main_file":"2.lua"}"#),
+        ] {
+            std::fs::create_dir_all(mods.join(folder)).unwrap();
+            std::fs::write(mods.join(folder).join("m.json"), json).unwrap();
+        }
+        // Opt2 is enabled, Opt1 is disabled: OR-dep must keep Opt2 and NOT re-enable Opt1
+        set_enabled(mods, "Opt1", false).unwrap();
+        let installed = list_installed(mods).unwrap();
+        let kept = with_dependencies(&installed, &["ModA".to_string()].into());
+        assert!(kept.contains("ModA"));
+        assert!(kept.contains("ModB"));
+        assert!(kept.contains("Opt2"));
+        assert!(!kept.contains("Opt1"), "should not turn on disabled OR-alternative");
+    }
+
+    #[test]
+    fn is_satisfied_ignores_disabled_mod_by_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        let z = zip_with(&[("m/main.lua", "x")]);
+        install_zip(mods, "Dep", &z, &marker()).unwrap();
+        set_enabled(mods, "Dep", false).unwrap();
+        let installed = list_installed(mods).unwrap();
+        let have = manifest::installed_names(&installed);
+        let dep = ModEntry {
+            id: "bmi:a@b".into(),
+            title: "B".into(),
+            ..Default::default()
+        };
+        assert!(!is_satisfied(&installed, &have, &dep));
+        set_enabled(mods, "Dep", true).unwrap();
+        let installed = list_installed(mods).unwrap();
+        let have = manifest::installed_names(&installed);
+        assert!(is_satisfied(&installed, &have, &dep));
     }
 }
