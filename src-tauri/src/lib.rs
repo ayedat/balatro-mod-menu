@@ -707,8 +707,13 @@ fn validate_backup_file(file: &str) -> Result<()> {
 
 fn validate_mod_id(mod_id: &str) -> Result<()> {
     if mod_id.is_empty()
-        || mod_id.contains(['/', '\\', '.', ':', '\0'])
+        || mod_id.trim() != mod_id
+        || mod_id.starts_with('.')
+        || mod_id.ends_with('.')
+        || mod_id.contains("..")
+        || mod_id.contains(['/', '\\', ':', '\0'])
         || mod_id.chars().any(|c| c.is_ascii_control())
+        || is_windows_reserved_name(mod_id)
         || !is_single_normal_component(mod_id)
     {
         return Err(Error::msg("bad mod id"));
@@ -1292,6 +1297,13 @@ mod tests {
         // Mod IDs for config write
         assert!(validate_mod_id("Cryptid").is_ok());
         assert!(validate_mod_id("my_mod-1").is_ok());
+        assert!(validate_mod_id("author.mod").is_ok());
+        assert!(validate_mod_id(".hidden").is_err());
+        assert!(validate_mod_id("trail.").is_err());
+        assert!(validate_mod_id("a..b").is_err());
+        assert!(validate_mod_id(" lead").is_err());
+        assert!(validate_mod_id("trail ").is_err());
+        assert!(validate_mod_id("CON").is_err());
         assert!(validate_mod_id("C:evil").is_err());
         assert!(validate_mod_id("foo:bar").is_err());
         assert!(validate_mod_id("../evil").is_err());
