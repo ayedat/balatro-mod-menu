@@ -65,12 +65,10 @@ struct CachedIndex {
 
 impl CachedIndex {
     fn new(index: ModIndex) -> Self {
-        let by_id = index
-            .mods
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.id.clone(), i))
-            .collect();
+        let mut by_id = HashMap::with_capacity(index.mods.len());
+        for (i, m) in index.mods.iter().enumerate() {
+            by_id.entry(m.id.clone()).or_insert(i);
+        }
         Self {
             index: Arc::new(index),
             by_id,
@@ -96,6 +94,9 @@ struct AppState {
 struct StateInner {
     client: reqwest::Client,
     settings: Mutex<Arc<Settings>>,
+    /// Serializes `save_settings` disk writes + in-memory updates so rapid
+    /// concurrent saves (e.g. toggling favorites) never race on disk or order.
+    settings_save_lock: Mutex<()>,
     /// Incremented whenever `game_dir` or `mods_dir` overrides change so
     /// in-flight path detections don't overwrite newer settings.
     paths_gen: AtomicU64,
@@ -122,6 +123,7 @@ impl AppState {
             inner: Arc::new(StateInner {
                 client: mm_core::http_client(),
                 settings: Mutex::new(Arc::new(settings)),
+                settings_save_lock: Mutex::new(()),
                 paths_gen: AtomicU64::new(0),
                 paths_cache: Mutex::new(None),
                 paths_detect_lock: Mutex::new(()),
@@ -456,6 +458,11 @@ fn get_settings(state: State<'_, AppState>) -> Arc<Settings> {
 async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
     let st = state.inner().clone();
     run_blocking_result(move || {
+        let _save_guard = st
+            .inner
+            .settings_save_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         settings.save()?;
         st.apply_saved_settings(settings);
         Ok(())
@@ -1093,7 +1100,11 @@ mod tests {
 
     #[test]
     fn cached_index_o1_lookup_matches_linear() {
-        let idx = synthetic_index(1000, now_unix());
+        let mut idx = synthetic_index(1000, now_unix());
+        // Duplicate ID with different title must preserve first-match semantics.
+        let mut dup = idx.mods[0].clone();
+        dup.title = "Duplicate Later Entry".into();
+        idx.mods.push(dup);
         let cached = CachedIndex::new(idx.clone());
 
         for probe in [
@@ -1104,6 +1115,7 @@ mod tests {
         ] {
             assert_eq!(cached.get(probe), idx.get(probe));
         }
+        assert_eq!(cached.get("bmi:Author0@Mod0").unwrap().title, "Mod 0");
     }
 
     #[test]
