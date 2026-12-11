@@ -20,10 +20,77 @@ use tauri_plugin_opener::OpenerExt;
 /// Refetch the mod list after this long.
 const INDEX_MAX_AGE_SECS: i64 = 60 * 60;
 
+/// Allow a small amount of clock skew (5 minutes) for cached index timestamps.
+const INDEX_MAX_FUTURE_SKEW_SECS: i64 = 300;
+
+fn is_index_fresh(generated_at: i64, now: i64) -> bool {
+    let age = now.saturating_sub(generated_at);
+    (-INDEX_MAX_FUTURE_SKEW_SECS..INDEX_MAX_AGE_SECS).contains(&age)
+}
+
+fn is_backup_recent(created_at: i64, now: i64) -> bool {
+    let age = now.saturating_sub(created_at);
+    (0..600).contains(&age)
+}
+
+fn normalize_opt_path(path: Option<PathBuf>) -> Option<PathBuf> {
+    path.and_then(|p| match p.to_str() {
+        Some(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        }
+        None => Some(p),
+    })
+}
+
+fn is_valid_github_slug(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    if name.contains('/') {
+        return false;
+    }
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    valid_part(owner) && valid_part(name)
+}
+
+fn normalize_and_validate_settings(mut settings: Settings) -> Result<Settings> {
+    settings.game_dir = normalize_opt_path(settings.game_dir);
+    settings.mods_dir = normalize_opt_path(settings.mods_dir);
+    let index_url = settings.index_url.trim().to_string();
+    if !index_url.is_empty() {
+        settings.index_url = validate_external_url(&index_url)
+            .map_err(|_| Error::msg("index URL must be a valid https:// link"))?;
+    } else {
+        settings.index_url = index_url;
+    }
+    let bmi_repo = settings.bmi_repo.trim().to_string();
+    if !bmi_repo.is_empty() && !is_valid_github_slug(&bmi_repo) {
+        return Err(Error::msg(
+            "mod index repo must look like owner/repository",
+        ));
+    }
+    settings.bmi_repo = bmi_repo;
+    Ok(settings)
+}
+
+fn index_sources_changed(old: &Settings, new: &Settings) -> bool {
+    old.index_url != new.index_url
+        || old.bmi_repo != new.bmi_repo
+        || old.use_thunderstore != new.use_thunderstore
+}
+
 struct AppState {
     client: reqwest::Client,
     settings: Mutex<Settings>,
     index: Mutex<Option<Arc<ModIndex>>>,
+    index_lock: tauri::async_runtime::Mutex<()>,
 }
 
 impl AppState {
@@ -43,15 +110,13 @@ impl AppState {
             .ok_or_else(|| Error::msg("can't find your Mods folder. set it in settings."))
     }
     /// Quietly back up saves before something risky, at most every 10 minutes.
-    fn auto_backup(&self, label: &str) {
-        let Ok(mods_dir) = self.mods_dir() else {
-            return;
-        };
+    fn auto_backup(mods_dir: &Path, label: &str) {
+        let now = now_unix();
         let recent = saves::list_backups()
             .first()
-            .is_some_and(|b| now_unix() - b.created_at < 600);
+            .is_some_and(|b| is_backup_recent(b.created_at, now));
         if !recent {
-            let _ = saves::backup(&mods_dir, label);
+            let _ = saves::backup(mods_dir, label);
         }
     }
     fn installed_folder(mods_dir: &Path, folder: &str) -> Result<InstalledMod> {
@@ -64,10 +129,67 @@ impl AppState {
     fn cached_index(&self) -> Option<Arc<ModIndex>> {
         self.index.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    fn index_or_disk_cache(&self) -> Arc<ModIndex> {
+        if let Some(idx) = self.cached_index() {
+            return idx;
+        }
+        if let Some(disk) = index::load_cache() {
+            return self.set_index(disk);
+        }
+        Arc::new(ModIndex::default())
+    }
     fn set_index(&self, idx: ModIndex) -> Arc<ModIndex> {
         let idx = Arc::new(idx);
         *self.index.lock().unwrap_or_else(|e| e.into_inner()) = Some(idx.clone());
         idx
+    }
+    fn clear_index(&self) {
+        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    async fn load_index_with<F, Fut, C, S>(
+        &self,
+        force: bool,
+        load_cache: C,
+        save_cache: S,
+        fetch: F,
+    ) -> Result<Arc<ModIndex>>
+    where
+        C: Fn() -> Option<ModIndex>,
+        S: Fn(&ModIndex),
+        F: FnOnce(Settings) -> Fut,
+        Fut: std::future::Future<Output = Result<ModIndex>>,
+    {
+        let _guard = self.index_lock.lock().await;
+        let fresh = |i: &ModIndex| is_index_fresh(i.generated_at, now_unix());
+        if !force {
+            if let Some(i) = self.cached_index().filter(|i| fresh(i)) {
+                return Ok(i);
+            }
+            if let Some(i) = load_cache().filter(fresh) {
+                return Ok(self.set_index(i));
+            }
+        }
+        let snapshot = self.settings();
+        match fetch(snapshot.clone()).await {
+            Ok(i) => {
+                // Only update cache if index source settings didn't change mid-fetch
+                if !index_sources_changed(&snapshot, &self.settings()) {
+                    save_cache(&i);
+                    Ok(self.set_index(i))
+                } else {
+                    Ok(Arc::new(i))
+                }
+            }
+            Err(e) => {
+                if let Some(stale) = self.cached_index() {
+                    Ok(stale)
+                } else if let Some(stale) = load_cache() {
+                    Ok(self.set_index(stale))
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 }
 
@@ -106,8 +228,17 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
-    settings.save()?;
-    *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    let settings = normalize_and_validate_settings(settings)?;
+    let clear_index = {
+        let mut guard = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        settings.save()?;
+        let changed = index_sources_changed(&guard, &settings);
+        *guard = settings;
+        changed
+    };
+    if clear_index {
+        state.clear_index();
+    }
     Ok(())
 }
 
@@ -115,28 +246,17 @@ fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
 /// If the network fails we still hand back a stale copy when there is one.
 #[tauri::command]
 async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIndex>> {
-    let fresh = |i: &ModIndex| now_unix() - i.generated_at < INDEX_MAX_AGE_SECS;
-    if !force {
-        if let Some(i) = state.cached_index().filter(|i| fresh(i)) {
-            return Ok(i);
-        }
-        if let Some(i) = index::load_cache().filter(fresh) {
-            return Ok(state.set_index(i));
-        }
-    }
-    match index::fetch_all(&state.client, &state.settings()).await {
-        Ok(i) => {
-            let _ = index::save_cache(&i);
-            Ok(state.set_index(i))
-        }
-        Err(e) => match state
-            .cached_index()
-            .or_else(|| index::load_cache().map(Arc::new))
-        {
-            Some(stale) => Ok(stale),
-            None => Err(e),
-        },
-    }
+    let client = state.client.clone();
+    state
+        .load_index_with(
+            force,
+            index::load_cache,
+            |i| {
+                let _ = index::save_cache(i);
+            },
+            |settings| async move { index::fetch_all(&client, &settings).await },
+        )
+        .await
 }
 
 #[tauri::command]
@@ -166,7 +286,7 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
     let m = idx
         .get(&id)
         .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
-    state.auto_backup(&format!("before installing {}", m.title));
+    AppState::auto_backup(&mods_dir, &format!("before installing {}", m.title));
     install::install_with_deps(&state.client, &mods_dir, &idx, m).await
 }
 
@@ -176,8 +296,8 @@ async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<Ins
     let url = validate_external_url(&url)?;
     let m = install::entry_from_url(&url)?;
     let mods_dir = state.mods_dir()?;
-    state.auto_backup("before installing from a link");
-    let idx = state.cached_index().unwrap_or_default();
+    AppState::auto_backup(&mods_dir, "before installing from a link");
+    let idx = state.index_or_disk_cache();
     install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
 }
 
@@ -496,7 +616,7 @@ async fn pack_install(
     exclusive: bool,
 ) -> Result<PackReport> {
     let mods_dir = state.mods_dir()?;
-    let idx = state.cached_index().unwrap_or_default();
+    let idx = state.index_or_disk_cache();
     let _ = saves::backup(
         &mods_dir,
         &format!("before installing modpack {}", pack.name),
@@ -597,6 +717,7 @@ pub fn run() {
         client: mm_core::http_client(),
         settings: Mutex::new(Settings::load()),
         index: Mutex::new(None),
+        index_lock: tauri::async_runtime::Mutex::new(()),
     };
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
@@ -856,5 +977,162 @@ mod tests {
         };
         std::fs::write(tmp.path().join(exe_name), b"").unwrap();
         assert_eq!(require_game_dir(&empty).unwrap(), tmp.path());
+    }
+
+    #[test]
+    fn freshness_and_backup_recency_handle_skew_and_overflow() {
+        let now = 1_700_000_000;
+        assert!(is_index_fresh(now - 10, now));
+        assert!(!is_index_fresh(now - INDEX_MAX_AGE_SECS, now));
+        // Extreme negative timestamp must not overflow/panic
+        assert!(!is_index_fresh(i64::MIN, now));
+        // Wildly future corrupt timestamp must not pin stale cache forever
+        assert!(!is_index_fresh(now + 10_000, now));
+
+        assert!(is_backup_recent(now - 60, now));
+        assert!(!is_backup_recent(now - 600, now));
+        assert!(!is_backup_recent(i64::MIN, now));
+        // Future backup timestamp must not suppress backups forever
+        assert!(!is_backup_recent(now + 10_000, now));
+    }
+
+    #[test]
+    fn settings_validation_normalizes_paths_and_rejects_bad_sources() {
+        let s = Settings {
+            game_dir: Some(PathBuf::from("   ")),
+            mods_dir: Some(PathBuf::from("  /tmp/Mods  ")),
+            index_url: "https://raw.githubusercontent.com/ayedat/balatro-mod-menu/index/index.json"
+                .into(),
+            bmi_repo: "skyline69/balatro-mod-index".into(),
+            ..Default::default()
+        };
+        let clean = normalize_and_validate_settings(s).unwrap();
+        assert!(clean.game_dir.is_none());
+        assert_eq!(clean.mods_dir, Some(PathBuf::from("/tmp/Mods")));
+
+        let bad_url = Settings {
+            index_url: "http://insecure.example.com/index.json".into(),
+            ..Default::default()
+        };
+        assert!(normalize_and_validate_settings(bad_url).is_err());
+
+        let bad_repo = Settings {
+            bmi_repo: "../../etc/passwd".into(),
+            ..Default::default()
+        };
+        assert!(normalize_and_validate_settings(bad_repo).is_err());
+
+        let old = Settings::default();
+        let changed = Settings {
+            use_thunderstore: !old.use_thunderstore,
+            ..Default::default()
+        };
+        assert!(index_sources_changed(&old, &changed));
+    }
+
+    #[test]
+    fn load_index_stale_disk_fallback_populates_memory_state() {
+        let state = AppState {
+            client: mm_core::http_client(),
+            settings: Mutex::new(Settings::default()),
+            index: Mutex::new(None),
+            index_lock: tauri::async_runtime::Mutex::new(()),
+        };
+        let stale = ModIndex {
+            generated_at: 1, // stale (> 1h old)
+            mods: vec![],
+        };
+        let got = tauri::async_runtime::block_on(state.load_index_with(
+            false,
+            || Some(stale.clone()),
+            |_| {},
+            |_| async { Err(Error::msg("offline")) },
+        ))
+        .unwrap();
+        assert_eq!(got.generated_at, 1);
+        // Must populate state.index so get_description / install_mod work offline!
+        assert!(state.cached_index().is_some());
+    }
+
+    #[test]
+    fn load_index_coalesces_concurrent_fetches_and_respects_settings_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = Arc::new(AppState {
+            client: mm_core::http_client(),
+            settings: Mutex::new(Settings::default()),
+            index: Mutex::new(None),
+            index_lock: tauri::async_runtime::Mutex::new(()),
+        });
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let s1 = state.clone();
+        let s2 = state.clone();
+        let f1 = fetches.clone();
+        let f2 = fetches.clone();
+
+        tauri::async_runtime::block_on(async move {
+            let h1 = tauri::async_runtime::spawn(async move {
+                s1.load_index_with(
+                    false,
+                    || None,
+                    |_| {},
+                    move |_| async move {
+                        f1.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        Ok(ModIndex {
+                            generated_at: now_unix(),
+                            mods: vec![],
+                        })
+                    },
+                )
+                .await
+            });
+            let h2 = tauri::async_runtime::spawn(async move {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                s2.load_index_with(
+                    false,
+                    || None,
+                    |_| {},
+                    move |_| async move {
+                        f2.fetch_add(1, Ordering::SeqCst);
+                        Ok(ModIndex {
+                            generated_at: now_unix(),
+                            mods: vec![],
+                        })
+                    },
+                )
+                .await
+            });
+            h1.await.unwrap().unwrap();
+            h2.await.unwrap().unwrap();
+        });
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // If index source settings change while fetch is in flight, do not poison cache
+        state.clear_index();
+        let saved = Arc::new(AtomicUsize::new(0));
+        let saved_c = saved.clone();
+        let state_ref = state.clone();
+        tauri::async_runtime::block_on(state.load_index_with(
+            true,
+            || None,
+            move |_| {
+                saved_c.fetch_add(1, Ordering::SeqCst);
+            },
+            move |_| async move {
+                state_ref
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .use_thunderstore = false;
+                Ok(ModIndex {
+                    generated_at: now_unix(),
+                    mods: vec![],
+                })
+            },
+        ))
+        .unwrap();
+        assert_eq!(saved.load(Ordering::SeqCst), 0);
+        assert!(state.cached_index().is_none());
     }
 }
