@@ -1,6 +1,10 @@
 <script lang="ts">
   let { src, title, big = false }: { src?: string; title: string; big?: boolean } = $props();
   let failed = $state(false);
+  $effect(() => {
+    void src;
+    failed = false;
+  });
   // stable color per mod so the fallback tiles don't all look the same
   const hue = $derived([...title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7));
 </script>
