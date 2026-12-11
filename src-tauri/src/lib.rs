@@ -33,6 +33,26 @@ const AUTO_BACKUP_COOLDOWN_SECS: i64 = 600;
 /// Cap on cached mod descriptions in memory.
 const MAX_CACHED_DESCRIPTIONS: usize = 256;
 
+/// Run a blocking filesystem/CPU closure on Tauri's blocking thread pool so
+/// neither the WebView main thread nor Tokio async worker threads stall.
+async fn run_blocking<F, T>(f: F) -> Result<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::msg(format!("background task failed: {e}")))
+}
+
+async fn run_blocking_result<F, T>(f: F) -> Result<T>
+where
+    F: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    run_blocking(f).await?
+}
+
 fn is_index_fresh(i: &ModIndex) -> bool {
     now_unix() - i.generated_at < INDEX_MAX_AGE_SECS
 }
@@ -83,6 +103,10 @@ struct StateInner {
     /// Serializes cold Steam path detection so concurrent callers share one scan.
     paths_detect_lock: Mutex<()>,
     index: Mutex<Option<Arc<CachedIndex>>>,
+    /// Serializes disk cache reads/writes for `index.json` (blocking pool only).
+    index_disk_lock: Mutex<()>,
+    /// Deduplicates concurrent `load_index` refreshes.
+    index_fetch_lock: tauri::async_runtime::Mutex<()>,
     /// In-memory cache for remote mod descriptions keyed by `(mod_id, version)`.
     descriptions: Mutex<HashMap<(String, String), String>>,
     /// Cached latest lovely release tag + fetch timestamp.
@@ -102,6 +126,8 @@ impl AppState {
                 paths_cache: Mutex::new(None),
                 paths_detect_lock: Mutex::new(()),
                 index: Mutex::new(None),
+                index_disk_lock: Mutex::new(()),
+                index_fetch_lock: tauri::async_runtime::Mutex::new(()),
                 descriptions: Mutex::new(HashMap::new()),
                 lovely_latest: Mutex::new(None),
                 last_backup_at: Mutex::new(None),
@@ -273,6 +299,45 @@ impl AppState {
         cached
     }
 
+    fn is_current_index(&self, arc: &Arc<ModIndex>) -> bool {
+        self.cached_index_entry()
+            .is_some_and(|c| Arc::ptr_eq(&c.index, arc))
+    }
+
+    /// Load the disk-cached mod index into memory if nothing is loaded yet.
+    /// Serialized via `index_disk_lock` so startup pre-warm and `load_index`
+    /// never read/parse `index.json` twice.
+    fn load_disk_cache_blocking(&self) -> Option<Arc<CachedIndex>> {
+        if let Some(cached) = self.cached_index_entry() {
+            return Some(cached);
+        }
+        let _guard = self
+            .inner
+            .index_disk_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = self.cached_index_entry() {
+            return Some(cached);
+        }
+        index::load_cache().map(|i| self.set_index(i))
+    }
+
+    /// Persist a newly fetched index to disk on the blocking pool so `load_index`
+    /// returns to the UI immediately. Skips superseded writes via `Arc::ptr_eq`.
+    fn save_index_cache_background(&self, arc: Arc<ModIndex>) {
+        let st = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = st
+                .inner
+                .index_disk_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if st.is_current_index(&arc) {
+                let _ = index::save_cache(&arc);
+            }
+        });
+    }
+
     fn get_cached_description(&self, key: &(String, String)) -> Option<String> {
         self.inner
             .descriptions
@@ -349,6 +414,19 @@ impl AppState {
             self.clear_descriptions();
         }
     }
+
+    /// Pre-warm slow startup caches (Steam path detection and on-disk mod index)
+    /// on the blocking pool while the WebView finishes initializing.
+    fn prewarm(&self) {
+        let s1 = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = s1.paths();
+        });
+        let s2 = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = s2.load_disk_cache_blocking();
+        });
+    }
 }
 
 #[derive(Serialize)]
@@ -360,9 +438,13 @@ struct Status {
 }
 
 #[tauri::command]
-fn status(state: State<'_, AppState>) -> Status {
-    let paths = state.paths();
-    state.compute_status(paths)
+async fn status(state: State<'_, AppState>) -> Result<Status> {
+    let st = state.inner().clone();
+    run_blocking(move || {
+        let paths = st.paths();
+        st.compute_status(paths)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -371,40 +453,62 @@ fn get_settings(state: State<'_, AppState>) -> Arc<Settings> {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
-    settings.save()?;
-    state.apply_saved_settings(settings);
-    Ok(())
+async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        settings.save()?;
+        st.apply_saved_settings(settings);
+        Ok(())
+    })
+    .await
 }
 
 /// The mod list. Uses memory, then the disk cache, then the network.
 /// If the network fails we still hand back a stale copy when there is one.
 #[tauri::command]
 async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIndex>> {
+    let st = state.inner().clone();
+    // Fast path: warm fresh index in memory without touching the async fetch lock.
+    if !force
+        && let Some(i) = st.cached_index().filter(|i| is_index_fresh(i))
+    {
+        return Ok(i);
+    }
+
+    // Deduplicate concurrent cold/stale/forced fetches.
+    let _fetch_guard = st.inner.index_fetch_lock.lock().await;
     if !force {
-        if let Some(i) = state.cached_index().filter(|i| is_index_fresh(i)) {
+        if let Some(i) = st.cached_index().filter(|i| is_index_fresh(i)) {
             return Ok(i);
         }
-        if let Some(i) = index::load_cache().filter(is_index_fresh) {
-            return Ok(state.set_index(i).index.clone());
+        let st_disk = st.clone();
+        if let Some(cached) = run_blocking(move || st_disk.load_disk_cache_blocking()).await?
+            && is_index_fresh(&cached.index)
+        {
+            return Ok(cached.index.clone());
         }
     }
-    let settings = state.settings();
-    match index::fetch_all(&state.inner.client, &settings).await {
+
+    let settings = st.settings();
+    match index::fetch_all(&st.inner.client, &settings).await {
         Ok(i) => {
             if force {
-                state.clear_descriptions();
+                st.clear_descriptions();
             }
-            let _ = index::save_cache(&i);
-            Ok(state.set_index(i).index.clone())
+            let cached = st.set_index(i);
+            st.save_index_cache_background(cached.index.clone());
+            Ok(cached.index.clone())
         }
-        Err(e) => match state
-            .cached_index()
-            .or_else(|| index::load_cache().map(Arc::new))
-        {
-            Some(stale) => Ok(stale),
-            None => Err(e),
-        },
+        Err(e) => {
+            if let Some(stale) = st.cached_index() {
+                return Ok(stale);
+            }
+            let st_disk = st.clone();
+            match run_blocking(move || st_disk.load_disk_cache_blocking()).await? {
+                Some(stale) => Ok(stale.index.clone()),
+                None => Err(e),
+            }
+        }
     }
 }
 
@@ -428,54 +532,80 @@ async fn get_description(state: State<'_, AppState>, id: String) -> Result<Strin
 }
 
 #[tauri::command]
-fn list_installed(state: State<'_, AppState>) -> Result<Vec<InstalledMod>> {
-    match state.paths().mods_dir {
+async fn list_installed(state: State<'_, AppState>) -> Result<Vec<InstalledMod>> {
+    let st = state.inner().clone();
+    run_blocking_result(move || match st.paths().mods_dir {
         Some(d) => install::list_installed(&d),
         None => Ok(vec![]),
-    }
+    })
+    .await
 }
 
 /// Install (or update) a mod plus everything it depends on that isn't there yet.
 #[tauri::command]
 async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallReport> {
-    let mods_dir = state.mods_dir()?;
-    let cached = state
+    let st = state.inner().clone();
+    let cached = st
         .cached_index_entry()
         .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let m = cached
+    let mod_pos = cached
+        .by_id
         .get(&id)
+        .copied()
         .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
-    state.auto_backup_in(&mods_dir, &format!("before installing {}", m.title));
-    install::install_with_deps(&state.inner.client, &mods_dir, &cached.index, m).await
+    let title = cached.index.mods[mod_pos].title.clone();
+    let st_bg = st.clone();
+    let mods_dir = run_blocking_result(move || {
+        let mods_dir = st_bg.mods_dir()?;
+        st_bg.auto_backup_in(&mods_dir, &format!("before installing {title}"));
+        Ok(mods_dir)
+    })
+    .await?;
+    let m = &cached.index.mods[mod_pos];
+    install::install_with_deps(&st.inner.client, &mods_dir, &cached.index, m).await
 }
 
 /// Install from a github repo link or a direct .zip link.
 #[tauri::command]
 async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
-    let mods_dir = state.mods_dir()?;
-    state.auto_backup_in(&mods_dir, "before installing from a link");
-    let idx = state.cached_index().unwrap_or_default();
-    let m = install::entry_from_url(&url)?;
-    install::install_with_deps(&state.inner.client, &mods_dir, &idx, &m).await
+    let st = state.inner().clone();
+    let st_bg = st.clone();
+    let (mods_dir, m) = run_blocking_result(move || {
+        let mods_dir = st_bg.mods_dir()?;
+        let m = install::entry_from_url(&url)?;
+        st_bg.auto_backup_in(&mods_dir, "before installing from a link");
+        Ok((mods_dir, m))
+    })
+    .await?;
+    let idx = st.cached_index().unwrap_or_default();
+    install::install_with_deps(&st.inner.client, &mods_dir, &idx, &m).await
 }
 
 #[tauri::command]
-fn set_enabled(state: State<'_, AppState>, folder: String, enabled: bool) -> Result<()> {
-    install::set_enabled(&state.mods_dir()?, &folder, enabled)
+async fn set_enabled(state: State<'_, AppState>, folder: String, enabled: bool) -> Result<()> {
+    let st = state.inner().clone();
+    run_blocking_result(move || install::set_enabled(&st.mods_dir()?, &folder, enabled)).await
 }
 
 #[tauri::command]
-fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
-    install::uninstall(&state.mods_dir()?, &folder)
+async fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
+    let st = state.inner().clone();
+    run_blocking_result(move || install::uninstall(&st.mods_dir()?, &folder)).await
 }
 
 #[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
-    let paths = state.paths();
-    let dir = paths
-        .game_dir
-        .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
-    lovely::install(&state.inner.client, paths.platform, &dir).await
+    let st = state.inner().clone();
+    let st_bg = st.clone();
+    let (platform, dir) = run_blocking_result(move || {
+        let paths = st_bg.paths();
+        let dir = paths
+            .game_dir
+            .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
+        Ok((paths.platform, dir))
+    })
+    .await?;
+    lovely::install(&st.inner.client, platform, &dir).await
 }
 
 /// Newest lovely version on github (None when offline).
@@ -492,60 +622,71 @@ async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
 }
 
 #[tauri::command]
-fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
-    let paths = state.paths();
-    let dir = paths
-        .game_dir
-        .ok_or_else(|| Error::msg("can't find the game."))?;
-    lovely::uninstall(paths.platform, &dir)
+async fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let paths = st.paths();
+        let dir = paths
+            .game_dir
+            .ok_or_else(|| Error::msg("can't find the game."))?;
+        lovely::uninstall(paths.platform, &dir)
+    })
+    .await
 }
 
 #[tauri::command]
-fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
-    let dir = state.mods_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    app.opener()
-        .open_path(dir.to_string_lossy(), None::<&str>)
-        .map_err(|e| Error::msg(e.to_string()))
+async fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let dir = st.mods_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        app.opener()
+            .open_path(dir.to_string_lossy(), None::<&str>)
+            .map_err(|e| Error::msg(e.to_string()))
+    })
+    .await
 }
 
 #[tauri::command]
-fn open_url(app: AppHandle, url: String) -> Result<()> {
+async fn open_url(app: AppHandle, url: String) -> Result<()> {
     if !(url.starts_with("https://") || url.starts_with("steam://")) {
         return Err(Error::msg("refusing to open that link"));
     }
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| Error::msg(e.to_string()))
+    run_blocking_result(move || {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| Error::msg(e.to_string()))
+    })
+    .await
 }
 
 /// Start the game through steam. `vanilla` tells lovely to skip all mods for
 /// this run without changing anything on disk.
 #[tauri::command]
-fn launch_game(app: AppHandle, vanilla: Option<bool>) -> Result<()> {
+async fn launch_game(app: AppHandle, vanilla: Option<bool>) -> Result<()> {
     let url = if vanilla.unwrap_or(false) {
         format!("steam://run/{}//--disable-mods/", game::STEAM_APP_ID)
     } else {
         format!("steam://rungameid/{}", game::STEAM_APP_ID)
     };
-    open_url(app, url)
+    open_url(app, url).await
 }
 
 // ----- modpacks -----
 
 #[tauri::command]
-fn packs_list() -> Vec<Modpack> {
-    modpack::list_in(&modpack::packs_dir())
+async fn packs_list() -> Result<Vec<Modpack>> {
+    run_blocking(|| modpack::list_in(&modpack::packs_dir())).await
 }
 
 #[tauri::command]
-fn pack_save(pack: Modpack) -> Result<()> {
-    modpack::save_in(&modpack::packs_dir(), &pack).map(|_| ())
+async fn pack_save(pack: Modpack) -> Result<()> {
+    run_blocking_result(move || modpack::save_in(&modpack::packs_dir(), &pack).map(|_| ())).await
 }
 
 #[tauri::command]
-fn pack_delete(name: String) -> Result<()> {
-    modpack::delete_in(&modpack::packs_dir(), &name)
+async fn pack_delete(name: String) -> Result<()> {
+    run_blocking_result(move || modpack::delete_in(&modpack::packs_dir(), &name)).await
 }
 
 #[derive(Serialize)]
@@ -556,24 +697,28 @@ struct DraftPack {
 }
 
 #[tauri::command]
-fn pack_from_installed(
+async fn pack_from_installed(
     state: State<'_, AppState>,
     name: String,
     only_enabled: bool,
 ) -> Result<DraftPack> {
-    let installed = install::list_installed(&state.mods_dir()?)?;
-    let (pack, skipped) = modpack::from_installed(&name, &installed, only_enabled);
-    Ok(DraftPack { pack, skipped })
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let installed = install::list_installed(&st.mods_dir()?)?;
+        let (pack, skipped) = modpack::from_installed(&name, &installed, only_enabled);
+        Ok(DraftPack { pack, skipped })
+    })
+    .await
 }
 
 #[tauri::command]
-fn pack_code(pack: Modpack) -> Result<String> {
-    modpack::to_code(&pack)
+async fn pack_code(pack: Modpack) -> Result<String> {
+    run_blocking_result(move || modpack::to_code(&pack)).await
 }
 
 #[tauri::command]
-fn pack_parse(text: String) -> Result<Modpack> {
-    modpack::parse(&text)
+async fn pack_parse(text: String) -> Result<Modpack> {
+    run_blocking_result(move || modpack::parse(&text)).await
 }
 
 #[tauri::command]
@@ -582,41 +727,58 @@ async fn pack_install(
     pack: Modpack,
     exclusive: bool,
 ) -> Result<PackReport> {
-    let mods_dir = state.mods_dir()?;
-    let idx = state.cached_index().unwrap_or_default();
-    if let Ok(b) = saves::backup(
-        &mods_dir,
-        &format!("before installing modpack {}", pack.name),
-    ) {
-        state.record_backup_at(b.created_at);
-    }
-    install::install_pack(&state.inner.client, &mods_dir, &idx, &pack, exclusive).await
+    let st = state.inner().clone();
+    let st_bg = st.clone();
+    let pack_name = pack.name.clone();
+    let mods_dir = run_blocking_result(move || {
+        let mods_dir = st_bg.mods_dir()?;
+        if let Ok(b) = saves::backup(&mods_dir, &format!("before installing modpack {pack_name}")) {
+            st_bg.record_backup_at(b.created_at);
+        }
+        Ok(mods_dir)
+    })
+    .await?;
+    let idx = st.cached_index().unwrap_or_default();
+    install::install_pack(&st.inner.client, &mods_dir, &idx, &pack, exclusive).await
 }
 
 #[tauri::command]
-fn pack_export_file(app: AppHandle, pack: Modpack) -> Result<String> {
-    let p = modpack::export_file(&pack)?;
-    let _ = app.opener().reveal_item_in_dir(&p);
-    Ok(p.to_string_lossy().into_owned())
+async fn pack_export_file(app: AppHandle, pack: Modpack) -> Result<String> {
+    run_blocking_result(move || {
+        let p = modpack::export_file(&pack)?;
+        let _ = app.opener().reveal_item_in_dir(&p);
+        Ok(p.to_string_lossy().into_owned())
+    })
+    .await
 }
 
 // ----- backups -----
 
 #[tauri::command]
-fn backups_list() -> Vec<Backup> {
-    saves::list_backups()
+async fn backups_list() -> Result<Vec<Backup>> {
+    run_blocking(saves::list_backups).await
 }
 
 #[tauri::command]
-fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
-    let b = saves::backup(&state.mods_dir()?, "made by hand")?;
-    state.record_backup_at(b.created_at);
-    Ok(b)
+async fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let b = saves::backup(&st.mods_dir()?, "made by hand")?;
+        st.record_backup_at(b.created_at);
+        Ok(b)
+    })
+    .await
 }
 
 #[tauri::command]
-fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
-    saves::restore(&state.mods_dir()?, &file)
+async fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        saves::restore(&st.mods_dir()?, &file)?;
+        st.record_backup_at(now_unix());
+        Ok(())
+    })
+    .await
 }
 
 // ----- profiles -----
@@ -627,8 +789,7 @@ struct ProfilesInfo {
     active: Option<String>,
 }
 
-#[tauri::command]
-fn profiles_list() -> ProfilesInfo {
+fn read_profiles_info() -> ProfilesInfo {
     let p = Profiles::default();
     ProfilesInfo {
         profiles: p.list(),
@@ -637,52 +798,167 @@ fn profiles_list() -> ProfilesInfo {
 }
 
 #[tauri::command]
-fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
-    let mods_dir = state.mods_dir()?;
-    let p = Profiles::default();
-    // stash the one we're leaving first so nothing is lost
-    p.save_current(&mods_dir)?;
-    p.create(&mods_dir, &name)
+async fn profiles_list() -> Result<ProfilesInfo> {
+    run_blocking(read_profiles_info).await
 }
 
 #[tauri::command]
-fn profile_switch(state: State<'_, AppState>, name: String) -> Result<Vec<String>> {
-    Profiles::default().switch(&state.mods_dir()?, &name)
+async fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let mods_dir = st.mods_dir()?;
+        let p = Profiles::default();
+        // stash the one we're leaving first so nothing is lost
+        p.save_current(&mods_dir)?;
+        p.create(&mods_dir, &name)
+    })
+    .await
 }
 
 #[tauri::command]
-fn profile_delete(name: String) -> Result<()> {
-    Profiles::default().delete(&name)
+async fn profile_switch(state: State<'_, AppState>, name: String) -> Result<Vec<String>> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let res = Profiles::default().switch(&st.mods_dir()?, &name)?;
+        st.record_backup_at(now_unix());
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn profile_delete(name: String) -> Result<()> {
+    run_blocking_result(move || Profiles::default().delete(&name)).await
 }
 
 // ----- mod settings + crashes -----
 
 #[tauri::command]
-fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<ModConfig> {
-    let mods_dir = state.mods_dir()?;
-    let m = install::list_installed(&mods_dir)?
-        .into_iter()
-        .find(|m| m.folder == folder)
-        .ok_or_else(|| Error::msg("that mod isn't installed"))?;
-    saves::read_config(&mods_dir, &m)
+async fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<ModConfig> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let mods_dir = st.mods_dir()?;
+        let m = install::list_installed(&mods_dir)?
+            .into_iter()
+            .find(|m| m.folder == folder)
+            .ok_or_else(|| Error::msg("that mod isn't installed"))?;
+        saves::read_config(&mods_dir, &m)
+    })
+    .await
 }
 
 #[tauri::command]
-fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Result<()> {
-    saves::write_config(&state.mods_dir()?, &mod_id, &value)
+async fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Result<()> {
+    let st = state.inner().clone();
+    run_blocking_result(move || saves::write_config(&st.mods_dir()?, &mod_id, &value)).await
 }
 
 #[tauri::command]
-fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
-    match state.mods_dir() {
+async fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
+    let st = state.inner().clone();
+    run_blocking_result(move || match st.mods_dir() {
         Ok(d) => saves::last_crash(&d),
         Err(_) => Ok(None),
-    }
+    })
+    .await
+}
+
+// ----- batched startup -----
+
+/// Everything the UI needs to paint its first frame, in one IPC round trip.
+/// Local I/O only: never touches the network.
+#[derive(Serialize)]
+struct BootstrapData {
+    status: Status,
+    settings: Arc<Settings>,
+    installed: Vec<InstalledMod>,
+    profiles: ProfilesInfo,
+    crash: Option<Crash>,
+    /// In-memory or on-disk cached mod list (possibly stale).
+    cached_index: Option<Arc<ModIndex>>,
+    /// True when `cached_index` is young enough that no refetch is needed.
+    index_fresh: bool,
+}
+
+async fn bootstrap_inner(st: AppState) -> Result<BootstrapData> {
+    use tauri::async_runtime::spawn_blocking;
+    let join_err = |e: tauri::Error| Error::msg(format!("background task failed: {e}"));
+
+    // Everything that doesn't need game paths starts immediately in parallel.
+    let h_index = {
+        let st = st.clone();
+        spawn_blocking(move || st.load_disk_cache_blocking())
+    };
+    let h_profiles = spawn_blocking(read_profiles_info);
+
+    // If startup pre-warming already resolved paths, skip the extra hop so
+    // status, installed-mod scanning, and crash lookup all start at t = 0 too.
+    let paths = match st.try_cached_paths() {
+        Some(p) => p,
+        None => {
+            let st_paths = st.clone();
+            spawn_blocking(move || st_paths.paths())
+                .await
+                .map_err(join_err)?
+        }
+    };
+
+    let h_status = {
+        let st = st.clone();
+        let paths = paths.clone();
+        spawn_blocking(move || st.compute_status(paths))
+    };
+    let h_installed = {
+        let mods_dir = paths.mods_dir.clone();
+        spawn_blocking(move || match mods_dir {
+            Some(d) => install::list_installed(&d).unwrap_or_default(),
+            None => vec![],
+        })
+    };
+    let h_crash = {
+        let mods_dir = paths.mods_dir.clone();
+        spawn_blocking(move || {
+            mods_dir
+                .and_then(|d| saves::last_crash(&d).ok())
+                .flatten()
+        })
+    };
+
+    let status = h_status.await.map_err(join_err)?;
+    let installed = h_installed.await.map_err(join_err)?;
+    let crash = h_crash.await.map_err(join_err)?;
+    let profiles = h_profiles.await.map_err(join_err)?;
+    let cached = h_index.await.map_err(join_err)?;
+    Ok(BootstrapData {
+        status,
+        settings: st.settings(),
+        installed,
+        profiles,
+        crash,
+        index_fresh: cached.as_ref().is_some_and(|c| is_index_fresh(&c.index)),
+        cached_index: cached.map(|c| c.index.clone()),
+    })
+}
+
+/// Batched startup state. Runs every local read in parallel on the blocking
+/// pool. Individual failures degrade to empty values (like the frontend's
+/// own `catch` fallbacks did) so one broken folder can't block the first paint.
+#[tauri::command]
+async fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapData> {
+    bootstrap_inner(state.inner().clone()).await
+}
+
+/// The mod list from memory or the disk cache, even if stale. No network.
+#[tauri::command]
+async fn load_cached_index(state: State<'_, AppState>) -> Result<Option<Arc<ModIndex>>> {
+    let st = state.inner().clone();
+    run_blocking(move || st.load_disk_cache_blocking().map(|c| c.index.clone())).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new(Settings::load());
+    let prewarm_state = state.clone();
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
@@ -700,17 +976,20 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|_app| {
+        .setup(move |_app| {
             // linux and windows dev builds need the link scheme registered at runtime
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let _ = _app.deep_link().register_all();
             }
+            prewarm_state.prewarm();
             Ok(())
         })
         .manage(state)
         .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            load_cached_index,
             status,
             get_settings,
             save_settings,
