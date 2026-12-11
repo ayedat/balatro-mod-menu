@@ -61,6 +61,7 @@
 
   // links inside descriptions open in the real browser, not inside the app
   function onLinkClick(e: MouseEvent) {
+    if (e.type === "auxclick" && e.button !== 1) return;
     const a = e.target instanceof Element ? e.target.closest("a") : null;
     if (!a) return;
     e.preventDefault();

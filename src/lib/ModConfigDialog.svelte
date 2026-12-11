@@ -65,7 +65,7 @@
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && !saving && onclose()} />
 
-<div class="backdrop" onclick={onclose} role="presentation">
+<div class="backdrop" onclick={() => !saving && onclose()} role="presentation">
   <div class="sheet" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key !== "Escape" && e.stopPropagation()} role="dialog" aria-modal="true" aria-label="{title} settings" tabindex="-1">
     <h2>{title} settings</h2>
     {#if err}
@@ -80,7 +80,7 @@
       <div class="fields"><LuaField bind:value={cfg.config} label="" /></div>
     {/if}
     <div class="row">
-      <button class="btn ghost" onclick={onclose}>close</button>
+      <button class="btn ghost" disabled={saving} onclick={onclose}>close</button>
       {#if cfg?.config}<button class="btn red" disabled={saving} onclick={save}>{saving ? "saving..." : "save"}</button>{/if}
     </div>
   </div>
