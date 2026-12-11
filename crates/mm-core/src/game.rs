@@ -367,7 +367,7 @@ mod tests {
         );
         std::fs::write(main_lib.join("config").join("libraryfolders.vdf"), vdf).unwrap();
 
-        let libs = steam_libraries_from_roots(&[main_lib.clone()]);
+        let libs = steam_libraries_from_roots(std::slice::from_ref(&main_lib));
         assert_eq!(libs.len(), 2);
 
         let ext_game = ext_lib.join("steamapps").join("common").join("Balatro");

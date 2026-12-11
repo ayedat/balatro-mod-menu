@@ -356,6 +356,21 @@ pub fn parse(src: &str) -> Result<Lua> {
     Ok(v)
 }
 
+/// Check that a Lua value can be safely serialized as plain Steamodded config data.
+pub(crate) fn validate_serializable(v: &Lua) -> Result<()> {
+    match v {
+        Lua::Bool(_) | Lua::String(_) => Ok(()),
+        Lua::Number(n) if n.is_finite() => Ok(()),
+        Lua::Number(_) => Err(Error::msg("settings contain a non-finite number")),
+        Lua::Table(entries) => {
+            for e in entries {
+                validate_serializable(&e.value)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -464,7 +479,7 @@ mod tests {
         let v = Lua::Table(vec![
             Entry {
                 key: Some(Key::Name("nul_digit".into())),
-                value: Lua::String("\01\09\t\x07".into()),
+                value: Lua::String("\x001\x009\t\x07".into()),
             },
             Entry {
                 key: Some(Key::Name("unicode".into())),
