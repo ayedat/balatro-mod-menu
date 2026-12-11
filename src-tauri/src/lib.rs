@@ -1,7 +1,7 @@
 //! Tauri commands. All the real work lives in `mm-core`; this file just wires it
 //! up to the UI and keeps a bit of state (settings, the loaded mod list).
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use mm_core::config::Settings;
@@ -54,8 +54,9 @@ impl AppState {
             let _ = saves::backup(&mods_dir, label);
         }
     }
-    fn installed_folder(&self, folder: &str) -> Result<InstalledMod> {
-        install::list_installed(&self.mods_dir()?)?
+    fn installed_folder(mods_dir: &Path, folder: &str) -> Result<InstalledMod> {
+        validate_mod_folder(mods_dir, folder)?;
+        install::list_installed(mods_dir)?
             .into_iter()
             .find(|m| m.folder == folder)
             .ok_or_else(|| Error::msg("that mod isn't installed"))
@@ -180,22 +181,195 @@ async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<Ins
     install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
 }
 
+fn is_single_normal_component(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.trim().split('.').next().unwrap_or("");
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn validate_mod_folder(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
+    if folder.is_empty()
+        || folder.starts_with('.')
+        || folder.eq_ignore_ascii_case("lovely")
+        || folder.contains(['/', '\\', ':', '\0'])
+        || folder.chars().any(|c| c.is_ascii_control())
+        || !is_single_normal_component(folder)
+    {
+        return Err(Error::msg(format!("{folder} isn't a mod folder")));
+    }
+    let p = mods_dir.join(folder);
+    if p.parent() == Some(mods_dir) && p.is_dir() {
+        Ok(p)
+    } else {
+        Err(Error::msg(format!("{folder} isn't a mod folder")))
+    }
+}
+
+fn remove_ignore_entry(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    if meta.file_type().is_dir() {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else if meta.file_type().is_symlink() {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            #[cfg(windows)]
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                match std::fs::remove_dir(path) {
+                    Ok(()) => Ok(()),
+                    Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e2) => Err(e2),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn toggle_lovelyignore(mod_dir: &Path, enabled: bool) -> Result<()> {
+    let ignore = mod_dir.join(install::IGNORE);
+    match std::fs::symlink_metadata(&ignore) {
+        Ok(meta) => {
+            if enabled {
+                remove_ignore_entry(&ignore, &meta)?;
+            } else if !meta.file_type().is_file() {
+                // Never follow a symlink or leave a directory as .lovelyignore
+                remove_ignore_entry(&ignore, &meta)?;
+                std::fs::write(&ignore, b"")?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !enabled {
+                std::fs::write(&ignore, b"")?;
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn validate_backup_file(file: &str) -> Result<()> {
+    if file.is_empty()
+        || !file.ends_with(".zip")
+        || file.contains(['/', '\\', ':', '\0'])
+        || file.chars().any(|c| c.is_ascii_control())
+        || !is_single_normal_component(file)
+    {
+        return Err(Error::msg("bad backup name"));
+    }
+    Ok(())
+}
+
+fn validate_mod_id(mod_id: &str) -> Result<()> {
+    if mod_id.is_empty()
+        || mod_id.contains(['/', '\\', '.', ':', '\0'])
+        || mod_id.chars().any(|c| c.is_ascii_control())
+        || !is_single_normal_component(mod_id)
+    {
+        return Err(Error::msg("bad mod id"));
+    }
+    Ok(())
+}
+
+fn validate_pack_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', '\0'])
+        || trimmed.chars().any(|c| c.is_ascii_control())
+    {
+        return Err(Error::msg("give the modpack a valid name"));
+    }
+    Ok(())
+}
+
+fn validate_profile_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', ':', '\0'])
+        || trimmed.chars().any(|c| c.is_ascii_control())
+        || is_windows_reserved_name(trimmed)
+    {
+        return Err(Error::msg("give the profile a valid name"));
+    }
+    Ok(())
+}
+
+fn require_game_dir(paths: &GamePaths) -> Result<PathBuf> {
+    let dir = paths
+        .game_dir
+        .clone()
+        .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
+    if !game::looks_like_game_dir(&dir) {
+        return Err(Error::msg(
+            "that folder doesn't look like Balatro. check your game folder in settings.",
+        ));
+    }
+    Ok(dir)
+}
+
 #[tauri::command]
 fn set_enabled(state: State<'_, AppState>, folder: String, enabled: bool) -> Result<()> {
-    install::set_enabled(&state.mods_dir()?, &folder, enabled)
+    let mods_dir = state.mods_dir()?;
+    let mod_dir = validate_mod_folder(&mods_dir, &folder)?;
+    toggle_lovelyignore(&mod_dir, enabled)
 }
 
 #[tauri::command]
 fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
-    install::uninstall(&state.mods_dir()?, &folder)
+    let mods_dir = state.mods_dir()?;
+    validate_mod_folder(&mods_dir, &folder)?;
+    install::uninstall(&mods_dir, &folder)
 }
 
 #[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let paths = state.paths();
-    let dir = paths
-        .game_dir
-        .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
+    let dir = require_game_dir(&paths)?;
     lovely::install(&state.client, paths.platform, &dir).await
 }
 
@@ -208,9 +382,7 @@ async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
 #[tauri::command]
 fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let paths = state.paths();
-    let dir = paths
-        .game_dir
-        .ok_or_else(|| Error::msg("can't find the game."))?;
+    let dir = require_game_dir(&paths)?;
     lovely::uninstall(paths.platform, &dir)
 }
 
@@ -279,11 +451,13 @@ fn packs_list() -> Vec<Modpack> {
 
 #[tauri::command]
 fn pack_save(pack: Modpack) -> Result<()> {
+    validate_pack_name(&pack.name)?;
     modpack::save_in(&modpack::packs_dir(), &pack).map(|_| ())
 }
 
 #[tauri::command]
 fn pack_delete(name: String) -> Result<()> {
+    validate_pack_name(&name)?;
     modpack::delete_in(&modpack::packs_dir(), &name)
 }
 
@@ -351,6 +525,7 @@ fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
 
 #[tauri::command]
 fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
+    validate_backup_file(&file)?;
     saves::restore(&state.mods_dir()?, &file)
 }
 
@@ -373,6 +548,7 @@ fn profiles_list() -> ProfilesInfo {
 
 #[tauri::command]
 fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
+    validate_profile_name(&name)?;
     let mods_dir = state.mods_dir()?;
     let p = Profiles::default();
     // stash the one we're leaving first so nothing is lost
@@ -382,11 +558,13 @@ fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
 
 #[tauri::command]
 fn profile_switch(state: State<'_, AppState>, name: String) -> Result<Vec<String>> {
+    validate_profile_name(&name)?;
     Profiles::default().switch(&state.mods_dir()?, &name)
 }
 
 #[tauri::command]
 fn profile_delete(name: String) -> Result<()> {
+    validate_profile_name(&name)?;
     Profiles::default().delete(&name)
 }
 
@@ -394,12 +572,14 @@ fn profile_delete(name: String) -> Result<()> {
 
 #[tauri::command]
 fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<ModConfig> {
-    let m = state.installed_folder(&folder)?;
-    saves::read_config(&state.mods_dir()?, &m)
+    let mods_dir = state.mods_dir()?;
+    let m = AppState::installed_folder(&mods_dir, &folder)?;
+    saves::read_config(&mods_dir, &m)
 }
 
 #[tauri::command]
 fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Result<()> {
+    validate_mod_id(&mod_id)?;
     saves::write_config(&state.mods_dir()?, &mod_id, &value)
 }
 
@@ -521,5 +701,160 @@ mod tests {
             launch_game_url(true),
             "steam://run/2379780//--disable-mods/"
         );
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static N: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "bmm-tauri-test-{}-{}-{}",
+                label,
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn mod_folder_validation_blocks_reserved_hidden_and_traversal() {
+        let tmp = TestDir::new("mod-folder");
+        let mods = tmp.path();
+        for dir in ["Cryptid", "lovely", "Lovely", ".mm-tmp", ".git", "Space Mod 日本語"] {
+            std::fs::create_dir_all(mods.join(dir)).unwrap();
+        }
+        assert!(validate_mod_folder(mods, "Cryptid").is_ok());
+        assert!(validate_mod_folder(mods, "Space Mod 日本語").is_ok());
+        // Must reject lovely, hidden dot folders, traversal, drive prefixes, and control chars
+        assert!(validate_mod_folder(mods, "lovely").is_err());
+        assert!(validate_mod_folder(mods, "Lovely").is_err());
+        assert!(validate_mod_folder(mods, ".mm-tmp").is_err());
+        assert!(validate_mod_folder(mods, ".git").is_err());
+        assert!(validate_mod_folder(mods, "..").is_err());
+        assert!(validate_mod_folder(mods, ".").is_err());
+        assert!(validate_mod_folder(mods, "Cryptid/../lovely").is_err());
+        assert!(validate_mod_folder(mods, "C:Cryptid").is_err());
+        assert!(validate_mod_folder(mods, "Cryptid\0").is_err());
+    }
+
+    #[test]
+    fn lovelyignore_handles_dir_and_file_edge_cases() {
+        let tmp = TestDir::new("lovelyignore");
+        let mod_dir = tmp.path().join("MyMod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+
+        // Standard disable -> enable -> idempotent enable
+        toggle_lovelyignore(&mod_dir, false).unwrap();
+        assert!(mod_dir.join(install::IGNORE).is_file());
+        toggle_lovelyignore(&mod_dir, true).unwrap();
+        assert!(!mod_dir.join(install::IGNORE).exists());
+        toggle_lovelyignore(&mod_dir, true).unwrap();
+
+        // .lovelyignore as a directory: both enable and disable must succeed
+        std::fs::create_dir_all(mod_dir.join(install::IGNORE).join("nested")).unwrap();
+        toggle_lovelyignore(&mod_dir, true).unwrap();
+        assert!(!mod_dir.join(install::IGNORE).exists());
+
+        std::fs::create_dir_all(mod_dir.join(install::IGNORE)).unwrap();
+        toggle_lovelyignore(&mod_dir, false).unwrap();
+        assert!(mod_dir.join(install::IGNORE).is_file());
+
+        // Symlink edge cases: disabling must NOT follow/truncate symlink target; enabling must remove dangling symlink
+        let victim = tmp.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let ignore = mod_dir.join(install::IGNORE);
+        std::fs::remove_file(&ignore).unwrap();
+        #[cfg(unix)]
+        let sym_res = std::os::unix::fs::symlink(&victim, &ignore);
+        #[cfg(windows)]
+        let sym_res = std::os::windows::fs::symlink_file(&victim, &ignore);
+        if sym_res.is_ok() {
+            toggle_lovelyignore(&mod_dir, false).unwrap();
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+            assert!(!std::fs::symlink_metadata(&ignore)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+
+            // Dangling symlink must be removed on enable
+            std::fs::remove_file(&ignore).unwrap();
+            let missing = tmp.path().join("does-not-exist");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&missing, &ignore).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(&missing, &ignore).unwrap();
+            toggle_lovelyignore(&mod_dir, true).unwrap();
+            assert!(std::fs::symlink_metadata(&ignore).is_err());
+        }
+    }
+
+    #[test]
+    fn command_parameter_validators_block_traversal_and_reserved_names() {
+        // Backup filenames
+        assert!(validate_backup_file("1700000000_manual.zip").is_ok());
+        assert!(validate_backup_file("C:evil.zip").is_err());
+        assert!(validate_backup_file("../evil.zip").is_err());
+        assert!(validate_backup_file("foo\0.zip").is_err());
+        assert!(validate_backup_file("notazip.txt").is_err());
+
+        // Mod IDs for config write
+        assert!(validate_mod_id("Cryptid").is_ok());
+        assert!(validate_mod_id("my_mod-1").is_ok());
+        assert!(validate_mod_id("C:evil").is_err());
+        assert!(validate_mod_id("foo:bar").is_err());
+        assert!(validate_mod_id("../evil").is_err());
+        assert!(validate_mod_id("a\0b").is_err());
+
+        // Modpack names
+        assert!(validate_pack_name("Cryptid Run").is_ok());
+        assert!(validate_pack_name("").is_err());
+        assert!(validate_pack_name("   ").is_err());
+        assert!(validate_pack_name("../escape").is_err());
+        assert!(validate_pack_name("a/b").is_err());
+
+        // Profile names
+        assert!(validate_profile_name("Modded Run").is_ok());
+        assert!(validate_profile_name("").is_err());
+        assert!(validate_profile_name("   ").is_err());
+        assert!(validate_profile_name("..").is_err());
+        assert!(validate_profile_name("a/b").is_err());
+        assert!(validate_profile_name("C:evil").is_err());
+        assert!(validate_profile_name("CON").is_err());
+        assert!(validate_profile_name("nul").is_err());
+    }
+
+    #[test]
+    fn require_game_dir_rejects_non_game_directory() {
+        let tmp = TestDir::new("gamedir");
+        let empty = GamePaths {
+            platform: game::Platform::current(),
+            game_dir: Some(tmp.path().to_path_buf()),
+            mods_dir: None,
+            proton: false,
+        };
+        // Must reject a folder that doesn't contain Balatro.exe / Balatro.app
+        assert!(require_game_dir(&empty).is_err());
+
+        let exe_name = if cfg!(target_os = "macos") {
+            "Balatro.app"
+        } else {
+            "Balatro.exe"
+        };
+        std::fs::write(tmp.path().join(exe_name), b"").unwrap();
+        assert_eq!(require_game_dir(&empty).unwrap(), tmp.path());
     }
 }
