@@ -349,23 +349,28 @@ pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry
 pub fn builtin_entries() -> Vec<ModEntry> {
     let mut out = vec![
         ModEntry {
+            // Talisman is deprecated; Amulet is its maintained fork and
+            // provides "Talisman", so mods that need either one get Amulet.
+            // installed into the old Talisman folder so it replaces it.
             id: TALISMAN_ID.into(),
             source: Source::Builtin,
-            title: "Talisman".into(),
-            author: "SpectralPack".into(),
-            summary: "Lets Balatro handle huge numbers. Lots of mods need it.".into(),
+            title: "Amulet (Talisman)".into(),
+            author: "frostice482".into(),
+            summary: "Lets Balatro handle huge numbers. The maintained replacement for \
+                      Talisman, which lots of mods (like Cryptid) need."
+                .into(),
             description: None,
             categories: vec!["API".into(), "Technical".into()],
             version: "main".into(),
-            download_url: "https://github.com/SpectralPack/Talisman/archive/refs/heads/main.zip"
+            download_url: "https://github.com/frostice482/amulet/archive/refs/heads/main.zip"
                 .into(),
-            repo: Some("https://github.com/SpectralPack/Talisman".into()),
+            repo: Some("https://github.com/frostice482/amulet".into()),
             thumbnail_url: None,
             folder_name: Some("Talisman".into()),
             updated_at: None,
             downloads: None,
-            requires: vec![],
-            mod_ids: vec!["Talisman".into()],
+            requires: vec![STEAMODDED_ID.into()],
+            mod_ids: vec!["Amulet".into(), "Talisman".into(), "cdataman".into()],
             ..Default::default()
         },
         ModEntry {

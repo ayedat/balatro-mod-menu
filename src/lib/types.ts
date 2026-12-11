@@ -26,6 +26,7 @@ export interface InstallReport {
   installed: string[];
   missing: string[];
   conflicts?: string[];
+  replaced?: string[];
 }
 
 export interface PackMod {

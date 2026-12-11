@@ -251,6 +251,11 @@ pub fn is_satisfied(installed: &[InstalledMod], have: &HashSet<String>, dep: &Mo
             .collect::<String>()
             .to_lowercase()
     };
+    // old Talisman is deprecated and mods like Cryptid now need Amulet, its
+    // fork, so only Amulet counts for the Talisman entry
+    if dep.id == crate::index::TALISMAN_ID {
+        return have.contains("amulet");
+    }
     installed.iter().any(|m| m.id() == Some(dep.id.as_str()))
         || have.contains(&norm(&folder_name_for(dep)))
         || have.contains(&norm(&dep.title))
@@ -265,6 +270,43 @@ pub struct InstallReport {
     pub missing: Vec<String>,
     /// "A doesn't work with B" warnings for what's installed now.
     pub conflicts: Vec<String>,
+    /// Other copies of a mod we just installed, turned off so they don't clash
+    /// (like an old Talisman once Amulet is in).
+    #[serde(default)]
+    pub replaced: Vec<String>,
+}
+
+/// Turn off other installed mods that are the same mod as the one just put in
+/// `folder` (same id, or one provides the other's id). Returns their folders.
+pub fn disable_duplicates(mods_dir: &Path, folder: &str) -> Result<Vec<String>> {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let installed = list_installed(mods_dir)?;
+    let Some(new) = installed
+        .iter()
+        .find(|m| m.folder == folder)
+        .and_then(|m| manifest::find_manifest(&m.path))
+    else {
+        return Ok(vec![]);
+    };
+    let new_id = norm(&new.id);
+    let new_ids: HashSet<String> = new.ids().iter().map(|i| norm(i)).collect();
+    let mut out = Vec::new();
+    for m in installed.iter().filter(|m| m.folder != folder && m.enabled) {
+        let Some(other) = manifest::find_manifest(&m.path) else {
+            continue;
+        };
+        let other_ids: HashSet<String> = other.ids().iter().map(|i| norm(i)).collect();
+        if new_ids.contains(&norm(&other.id)) || other_ids.contains(&new_id) {
+            set_enabled(mods_dir, &m.folder, false)?;
+            out.push(m.folder.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// Install a mod and everything it needs. Dependencies come from three places:
@@ -330,6 +372,13 @@ pub async fn install_with_deps(
             .map_err(|e| Error::msg(format!("{}: {e}", m.title)))?;
         done.insert(m.id.clone());
         report.installed.push(m.title.clone());
+        if let Some(folder) = path.file_name().and_then(|f| f.to_str()) {
+            for f in disable_duplicates(mods_dir, folder)? {
+                if !report.replaced.contains(&f) {
+                    report.replaced.push(f);
+                }
+            }
+        }
 
         for c in conflicts_for(&list_installed(mods_dir)?, &m.title, &path) {
             if !report.conflicts.contains(&c) {
@@ -725,5 +774,40 @@ mod tests {
         let p = install_zip(&tmp.path().join("Mods"), "Ok", &z, &marker()).unwrap();
         assert!(p.join("main.lua").exists());
         assert!(!tmp.path().join("evil.lua").exists());
+    }
+
+    #[test]
+    fn amulet_replaces_old_talisman() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        for (folder, json) in [
+            ("OldTalisman", r#"{"id":"Talisman","main_file":"t.lua"}"#),
+            (
+                "Amulet",
+                r#"{"id":"Amulet","main_file":"a.lua","provides":["Talisman","cdataman"]}"#,
+            ),
+            ("Other", r#"{"id":"Other","main_file":"o.lua"}"#),
+        ] {
+            std::fs::create_dir_all(mods.join(folder)).unwrap();
+            std::fs::write(mods.join(folder).join("m.json"), json).unwrap();
+        }
+        assert_eq!(
+            disable_duplicates(mods, "Amulet").unwrap(),
+            vec!["OldTalisman"]
+        );
+        assert!(mods.join("OldTalisman").join(IGNORE).exists());
+        assert!(!mods.join("Other").join(IGNORE).exists());
+
+        // old Talisman alone doesn't count as having Talisman anymore
+        let installed = list_installed(mods).unwrap();
+        let talisman = crate::index::builtin_entries()
+            .into_iter()
+            .find(|m| m.id == crate::index::TALISMAN_ID)
+            .unwrap();
+        let mut have = HashSet::new();
+        have.insert("talisman".to_string());
+        assert!(!is_satisfied(&installed, &have, &talisman));
+        have.insert("amulet".to_string());
+        assert!(is_satisfied(&installed, &have, &talisman));
     }
 }

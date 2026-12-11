@@ -119,7 +119,7 @@ pub fn find_by_mod_id<'a>(index: &'a ModIndex, id: &str) -> Option<&'a ModEntry>
     let key = norm(id);
     match key.as_str() {
         "steamodded" | "smods" => return index.get(STEAMODDED_ID),
-        "talisman" => return index.get(TALISMAN_ID),
+        "talisman" | "amulet" | "cdataman" => return index.get(TALISMAN_ID),
         _ => {}
     }
     let rank = |m: &ModEntry| match m.source {
