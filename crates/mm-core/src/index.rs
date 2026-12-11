@@ -419,6 +419,28 @@ pub fn builtin_entries() -> Vec<ModEntry> {
             mod_ids: vec!["entr".into()],
             ..Default::default()
         },
+        ModEntry {
+            id: "builtin:galaxia".into(),
+            source: Source::Builtin,
+            title: "Galaxia".into(),
+            author: "SageSeraph".into(),
+            summary: "A Cryptid addon that adds new jokers and an enhancement. Made for \
+                      Cryptid 0.5.5, so newer Cryptid versions may break it."
+                .into(),
+            categories: vec!["Content".into(), "Joker".into()],
+            version: "main".into(),
+            download_url: "https://github.com/SageSeraph/Galaxia/archive/refs/heads/main.zip"
+                .into(),
+            repo: Some("https://github.com/SageSeraph/Galaxia".into()),
+            folder_name: Some("Galaxia".into()),
+            requires: vec![
+                STEAMODDED_ID.into(),
+                TALISMAN_ID.into(),
+                "builtin:cryptid".into(),
+            ],
+            mod_ids: vec!["Galaxia".into()],
+            ..Default::default()
+        },
     ]
 }
 
