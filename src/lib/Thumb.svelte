@@ -13,13 +13,23 @@
 
   let loaded = $state(false);
   let failed = $state(false);
+  let pixelated = $state(false);
   let imgEl = $state<HTMLImageElement | null>(null);
+
+  function syncImageMetrics(el: HTMLImageElement | null) {
+    if (!el || !el.complete || el.naturalWidth <= 0) return false;
+    pixelated = el.naturalWidth <= 256 || el.naturalHeight <= 256;
+    loaded = true;
+    return true;
+  }
 
   // Reset image loading state whenever the mod / src changes (e.g. navigating deps in ModDetail)
   $effect(() => {
     void src;
     failed = false;
-    loaded = Boolean(imgEl?.complete && imgEl.naturalWidth > 0);
+    pixelated = false;
+    loaded = false;
+    syncImageMetrics(imgEl);
   });
 
   const SUITS: IconName[] = ["spade", "heart", "diamond", "club"];
@@ -71,10 +81,12 @@
       loading="lazy"
       decoding="async"
       class:loaded
-      onload={() => (loaded = true)}
+      class:pixelated
+      onload={(e) => syncImageMetrics(e.currentTarget as HTMLImageElement)}
       onerror={() => {
         failed = true;
         loaded = false;
+        pixelated = false;
       }}
     />
   {:else}
@@ -110,9 +122,13 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    image-rendering: pixelated;
+    image-rendering: auto;
     opacity: 0;
     transition: opacity var(--dur-med) var(--ease-out);
+  }
+
+  img.pixelated {
+    image-rendering: pixelated;
   }
 
   img.loaded {
