@@ -1,9 +1,20 @@
 <script module lang="ts">
+  import type { ModIndex } from "./types";
+
   const MAX_DESC_CACHE = 64;
   const descHtmlCache = new Map<string, string>();
+  let cachedIndexRef: ModIndex | null = null;
   const IGNORED_DEPS = new Set(["lovely", "balatro"]);
 
-  function getCachedHtml(id: string): string | undefined {
+  function syncCacheEpoch(index: ModIndex | null) {
+    if (index !== cachedIndexRef) {
+      descHtmlCache.clear();
+      cachedIndexRef = index;
+    }
+  }
+
+  function getCachedHtml(index: ModIndex | null, id: string): string | undefined {
+    syncCacheEpoch(index);
     const hit = descHtmlCache.get(id);
     if (hit !== undefined) {
       descHtmlCache.delete(id);
@@ -12,7 +23,8 @@
     return hit;
   }
 
-  function setCachedHtml(id: string, html: string) {
+  function setCachedHtml(index: ModIndex | null, id: string, html: string) {
+    syncCacheEpoch(index);
     descHtmlCache.delete(id);
     descHtmlCache.set(id, html);
     if (descHtmlCache.size > MAX_DESC_CACHE) {
@@ -41,9 +53,10 @@
 
   $effect(() => {
     const id = mod.id;
+    const indexRef = app.index;
     const cacheKey = `${id}\0${mod.version}`;
     const summary = mod.summary;
-    const cached = getCachedHtml(cacheKey);
+    const cached = getCachedHtml(indexRef, cacheKey);
     if (cached !== undefined) {
       html = cached;
       descError = null;
@@ -57,7 +70,7 @@
       .getDescription(id)
       .then((md) => Promise.resolve(renderMarkdown(md || summary)))
       .then((rendered) => {
-        setCachedHtml(cacheKey, rendered);
+        if (indexRef === app.index) setCachedHtml(indexRef, cacheKey, rendered);
         if (!cancelled) html = rendered;
       })
       .catch((e) => {

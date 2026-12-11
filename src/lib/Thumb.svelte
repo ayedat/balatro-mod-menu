@@ -148,25 +148,29 @@
 <div class="thumb" class:big style="--h: {hue}" bind:this={el}>
   {#if src && !failed}
     {#if shouldLoad}
-      <img
-        {src}
-        alt=""
-        decoding="async"
-        fetchpriority={big ? "high" : "low"}
-        onload={() => {
-          if (src) {
-            rememberStatus(src, "ok");
-            releaseSlot(src);
-          }
-        }}
-        onerror={() => {
-          if (src) {
-            rememberStatus(src, "fail");
-            failedUrl = src;
-            releaseSlot(src);
-          }
-        }}
-      />
+      {#key src}
+        <img
+          {src}
+          alt=""
+          decoding="async"
+          fetchpriority={big ? "high" : "low"}
+          onload={(e) => {
+            const loadedUrl = e.currentTarget.getAttribute("src");
+            if (loadedUrl) {
+              rememberStatus(loadedUrl, "ok");
+              releaseSlot(loadedUrl);
+            }
+          }}
+          onerror={(e) => {
+            const errUrl = e.currentTarget.getAttribute("src");
+            if (errUrl) {
+              rememberStatus(errUrl, "fail");
+              if (errUrl === src) failedUrl = errUrl;
+              releaseSlot(errUrl);
+            }
+          }}
+        />
+      {/key}
     {/if}
   {:else}
     <span>{title.slice(0, 1).toUpperCase()}</span>

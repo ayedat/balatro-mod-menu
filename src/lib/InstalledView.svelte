@@ -52,13 +52,21 @@
   let rowHeight = $state(DEFAULT_ROW_HEIGHT);
 
   const stride = $derived(rowHeight + ROW_GAP);
-  const startIdx = $derived(
-    virtualized ? Math.max(0, Math.floor(viewTop / stride) - OVERSCAN) : 0,
+  const viewportH = $derived(Math.max(1, viewBottom - viewTop));
+  const clampedTop = $derived(
+    Math.min(viewTop, Math.max(0, rows.length * stride - viewportH)),
   );
   const endIdx = $derived(
-    virtualized
-      ? Math.min(rows.length - 1, Math.ceil(viewBottom / stride) + OVERSCAN)
-      : rows.length - 1,
+    rows.length === 0
+      ? -1
+      : virtualized
+        ? Math.min(rows.length - 1, Math.ceil((clampedTop + viewportH) / stride) + OVERSCAN)
+        : rows.length - 1,
+  );
+  const startIdx = $derived(
+    !virtualized || endIdx < 0
+      ? 0
+      : Math.min(endIdx, Math.max(0, Math.floor(clampedTop / stride) - OVERSCAN)),
   );
   const visibleRows = $derived(
     virtualized ? rows.slice(startIdx, endIdx + 1) : rows,
