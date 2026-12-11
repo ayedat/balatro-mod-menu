@@ -1,6 +1,7 @@
 //! Loading the mod list from the community index and Thunderstore.
 
 use std::path::Path;
+use std::time::Duration;
 
 use futures::{StreamExt, stream};
 use serde::Deserialize;
@@ -12,6 +13,7 @@ pub const STEAMODDED_ID: &str = "bmi:Steamodded@smods";
 pub const TALISMAN_ID: &str = "builtin:talisman";
 pub const SPECTRALLIB_ID: &str = "builtin:spectrallib";
 const THUNDERSTORE_URL: &str = "https://thunderstore.io/c/balatro/api/v1/package/";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // Balatro Mod Index (BMI)
@@ -40,9 +42,10 @@ struct BmiMeta {
     last_updated: Option<i64>,
 }
 
-/// Some index entries have stray control characters or trailing commas.
+/// Some index entries have a UTF-8 BOM, stray control characters, or trailing commas.
 /// Clean up what's easy to clean up; anything worse gets skipped.
 pub fn lenient_json(raw: &str) -> String {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut out = String::with_capacity(raw.len());
     let mut in_str = false;
     let mut escaped = false;
@@ -103,8 +106,23 @@ pub fn summarize(md: &str) -> String {
     }
 }
 
+fn encode_url_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn bmi_raw_base(repo: &str, dir: &str) -> String {
-    format!("https://raw.githubusercontent.com/{repo}/main/mods/{dir}")
+    let encoded = encode_url_segment(dir);
+    format!("https://raw.githubusercontent.com/{repo}/main/mods/{encoded}")
 }
 
 /// Turn one `mods/<dir>/meta.json` into an entry.
@@ -187,6 +205,8 @@ pub async fn build_from_bmi_live(client: &reqwest::Client, repo: &str) -> Result
     let url = format!("https://api.github.com/repos/{repo}/contents/mods");
     let items: Vec<Item> = client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
+        .header("Accept", "application/vnd.github+json")
         .send()
         .await?
         .error_for_status()?
@@ -203,6 +223,7 @@ pub async fn build_from_bmi_live(client: &reqwest::Client, repo: &str) -> Result
             let url = format!("{}/meta.json", bmi_raw_base(repo, &dir));
             let meta = client
                 .get(url)
+                .timeout(REQUEST_TIMEOUT)
                 .send()
                 .await
                 .ok()?
@@ -269,13 +290,61 @@ fn is_lovely(name: &str) -> bool {
     name.to_ascii_lowercase().contains("lovely")
 }
 
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
+}
+
 /// Rough RFC3339 -> unix seconds, good enough for sorting.
 pub fn parse_date(s: &str) -> Option<i64> {
-    let (date, time) = s.split_once('T')?;
+    let s = s.trim();
+    let (date, time) = s.split_once(['T', 't'])?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.get(..8)?.split(':').map(|x| x.parse::<i64>().ok());
+    if d.next().is_some()
+        || !(1..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=days_in_month(y, m)).contains(&day)
+    {
+        return None;
+    }
+    let hms = time.get(..8)?;
+    let mut t = hms.split(':').map(|x| x.parse::<i64>().ok());
     let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
+    if t.next().is_some() || !(0..=23).contains(&hh) || !(0..=59).contains(&mm) || !(0..=60).contains(&ss) {
+        return None;
+    }
+    // Parse optional fractional seconds and timezone offset (`Z` or `±HH:MM`).
+    let mut rest = &time[8..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &after_dot[digits..];
+    }
+    let tz_offset_secs: i64 = if rest.is_empty() || rest.eq_ignore_ascii_case("z") {
+        0
+    } else {
+        let sign = rest
+            .as_bytes()
+            .first()
+            .copied()
+            .filter(|&b| b == b'+' || b == b'-')?;
+        let off = &rest[1..];
+        let (oh, om) = off.split_once(':')?;
+        let oh: i64 = oh.parse().ok()?;
+        let om: i64 = om.parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        let secs = oh * 3600 + om * 60;
+        if sign == b'+' { secs } else { -secs }
+    };
     // days from civil (Howard Hinnant)
     let y2 = if m <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
@@ -283,8 +352,10 @@ pub fn parse_date(s: &str) -> Option<i64> {
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    Some(days * 86400 + hh * 3600 + mm * 60 + ss)
+    let days = era.checked_mul(146097)?.checked_add(doe)?.checked_sub(719468)?;
+    days.checked_mul(86400)?
+        .checked_add(hh * 3600 + mm * 60 + ss)?
+        .checked_sub(tz_offset_secs)
 }
 
 pub fn parse_thunderstore(json: &str) -> Result<Vec<ModEntry>> {
@@ -322,7 +393,11 @@ pub fn parse_thunderstore(json: &str) -> Result<Vec<ModEntry>> {
             thumbnail_url: v.icon.clone(),
             folder_name: Some(p.full_name.clone()),
             updated_at: parse_date(&p.date_updated),
-            downloads: Some(p.versions.iter().map(|v| v.downloads).sum()),
+            downloads: Some(
+                p.versions
+                    .iter()
+                    .fold(0u64, |acc, v| acc.saturating_add(v.downloads)),
+            ),
             requires,
             ..Default::default()
         });
@@ -333,6 +408,7 @@ pub fn parse_thunderstore(json: &str) -> Result<Vec<ModEntry>> {
 pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry>> {
     let text = client
         .get(THUNDERSTORE_URL)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
@@ -609,6 +685,7 @@ pub async fn fetch_all(
     let prebuilt = async {
         let r = client
             .get(&settings.index_url)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?
             .error_for_status()?;
@@ -655,15 +732,24 @@ pub async fn fetch_description(
         return Ok(d.clone());
     }
     let url = match m.source {
-        Source::Bmi => format!(
-            "{}/description.md",
-            bmi_raw_base(&settings.bmi_repo, m.id.trim_start_matches("bmi:"))
-        ),
+        Source::Bmi => {
+            let dir = m.id.strip_prefix("bmi:").unwrap_or(&m.id);
+            if dir.is_empty() || dir.contains(['/', '\\']) || dir == "." || dir == ".." {
+                return Err(Error::msg("bad bmi mod id"));
+            }
+            format!("{}/description.md", bmi_raw_base(&settings.bmi_repo, dir))
+        }
         Source::Thunderstore => {
-            let full = m.id.trim_start_matches("ts:");
+            let full = m.id.strip_prefix("ts:").unwrap_or(&m.id);
             let (owner, name) = full
                 .split_once('-')
                 .ok_or_else(|| Error::msg("bad thunderstore id"))?;
+            let valid = |s: &str| {
+                !s.is_empty() && !s.contains(['/', '\\', '?', '#']) && s != "." && s != ".."
+            };
+            if !valid(owner) || !valid(name) || !valid(&m.version) {
+                return Err(Error::msg("bad thunderstore id"));
+            }
             let url = format!(
                 "https://thunderstore.io/api/experimental/package/{owner}/{name}/{}/readme/",
                 m.version
@@ -674,6 +760,7 @@ pub async fn fetch_description(
             }
             let r: Readme = client
                 .get(url)
+                .timeout(REQUEST_TIMEOUT)
                 .send()
                 .await?
                 .error_for_status()?
@@ -690,6 +777,7 @@ pub async fn fetch_description(
     };
     Ok(client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
@@ -709,7 +797,18 @@ pub fn load_cache() -> Option<ModIndex> {
 pub fn save_cache(index: &ModIndex) -> Result<()> {
     let dir = crate::config::cache_dir();
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("index.json"), serde_json::to_vec(index)?)?;
+    let data = serde_json::to_vec(index)?;
+    let target = dir.join("index.json");
+    let tmp = dir.join(format!("index.json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, &data)?;
+    if std::fs::rename(&tmp, &target).is_err() {
+        // On Windows rename fails if the target already exists in some cases.
+        let _ = std::fs::remove_file(&target);
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
     Ok(())
 }
 
@@ -864,5 +963,64 @@ mod tests {
         let ids: std::collections::HashSet<_> =
             builtin_entries().into_iter().map(|m| m.id).collect();
         assert_eq!(ids.len(), builtin_entries().len(), "duplicate builtin ids");
+    }
+
+    #[test]
+    fn lenient_json_strips_utf8_bom() {
+        let raw = "\u{feff}{\"id\":\"Mod\",\"main_file\":\"m.lua\"}";
+        let v: serde_json::Value = serde_json::from_str(&lenient_json(raw)).unwrap();
+        assert_eq!(v["id"], "Mod");
+    }
+
+    #[test]
+    fn parse_date_validates_bounds_prevents_overflow_and_handles_tz_offset() {
+        assert_eq!(parse_date("2026-01-02T03:04:05Z"), Some(1767323045));
+        assert_eq!(parse_date("2026-01-02T05:04:05+02:00"), Some(1767323045));
+        assert_eq!(parse_date("2026-01-01T22:04:05-05:00"), Some(1767323045));
+        assert_eq!(parse_date("999999999999999999-01-01T00:00:00Z"), None);
+        assert_eq!(parse_date("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_date("2026-02-30T00:00:00Z"), None);
+        assert_eq!(parse_date("2026-01-01T25:00:00Z"), None);
+    }
+
+    #[test]
+    fn thunderstore_saturates_download_sum_and_bmi_base_encodes_special_chars() {
+        let json = format!(
+            r#"[{{"name":"Big","full_name":"A-Big","owner":"A","versions":[
+                {{"version_number":"1.0.1","download_url":"https://x/1","downloads":{}}},
+                {{"version_number":"1.0.0","download_url":"https://x/0","downloads":5}}
+            ]}}]"#,
+            u64::MAX
+        );
+        let mods = parse_thunderstore(&json).unwrap();
+        assert_eq!(mods[0].downloads, Some(u64::MAX));
+        assert_eq!(
+            bmi_raw_base("o/r", "Author@Mod #1?"),
+            "https://raw.githubusercontent.com/o/r/main/mods/Author@Mod%20%231%3F"
+        );
+    }
+
+    #[test]
+    fn install_plan_handles_self_dep_and_diamond_deps() {
+        let mk = |id: &str, req: &[&str]| ModEntry {
+            id: id.into(),
+            requires: req.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let idx = ModIndex {
+            generated_at: 0,
+            mods: vec![
+                mk("a", &["a", "b", "c"]),
+                mk("b", &["d"]),
+                mk("c", &["d"]),
+                mk("d", &[]),
+            ],
+        };
+        let plan: Vec<_> = install_plan(&idx, "a")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(plan, vec!["d", "b", "c", "a"]);
     }
 }
