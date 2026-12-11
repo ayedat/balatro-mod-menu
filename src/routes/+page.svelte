@@ -16,7 +16,7 @@
   import ModDetail from "$lib/ModDetail.svelte";
   import SettingsView from "$lib/SettingsView.svelte";
   import Toasts from "$lib/Toasts.svelte";
-  import { app } from "$lib/state.svelte";
+  import { app, batchFraction } from "$lib/state.svelte";
   import type { ModEntry } from "$lib/types";
 
   type Tab = "browse" | "installed" | "modpacks" | "settings";
@@ -55,9 +55,7 @@
   const lovelyCardVisible = $derived(showLovelyCard && tab === "browse");
 
   // determinate progress for batches (Update all), indeterminate for everything else
-  const taskProgress = $derived(
-    app.batch && app.batch.total > 0 ? Math.max(0.04, (app.batch.current - 1) / app.batch.total) : null,
-  );
+  const taskProgress = $derived(app.batch && app.batch.total > 0 ? batchFraction(app.batch) : null);
 
   function badgeFor(id: Tab): { text: string; tone: "" | "red" } | null {
     if (id === "installed" && app.updates.length) return { text: String(app.updates.length), tone: "" };
@@ -131,7 +129,7 @@
       aria-label={app.loadingIndex ? "Refreshing mod list" : "Refresh mod list"}
       aria-busy={app.loadingIndex}
       disabled={app.loadingIndex}
-      onclick={() => app.loadIndex(true)}
+      onclick={() => app.loadIndex(true, { toast: tab !== "browse" })}
     >
       <Icon name="refresh" size={16} />
     </button>
@@ -226,7 +224,7 @@
     z-index: calc(var(--z-toast) + 10);
     padding: 0.5rem 0.9rem;
     border-radius: var(--radius-sm);
-    background: var(--blue);
+    background: var(--fill-blue);
     color: #fff;
     font-weight: 700;
     text-decoration: none;

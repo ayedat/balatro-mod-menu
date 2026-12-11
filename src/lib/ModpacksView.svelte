@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { api } from "./api";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
@@ -164,11 +165,31 @@
     }
   }
 
+  function confirmFocus(node: HTMLElement) {
+    const root = node.closest("article");
+    node.focus();
+    return {
+      destroy() {
+        tick().then(() => root?.querySelector<HTMLElement>("[data-confirm-return]")?.focus());
+      },
+    };
+  }
+
+  function onConfirmKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    confirmingDelete = null;
+  }
+
   async function install(p: Modpack) {
     if (busy) return;
     busy = p.name;
     try {
-      app.packReport(p.name, await api.packInstall($state.snapshot(p), exclusive));
+      const report = await app.track(`pack:${p.name}`, `Installing ${p.name}...`, () =>
+        api.packInstall($state.snapshot(p), exclusive),
+      );
+      app.packReport(p.name, report);
       mode = "list";
       preview = null;
     } catch (e) {
@@ -332,15 +353,15 @@
 
           <div class="pack-footer">
             {#if confirmingDelete === p.name}
-              <div class="confirm-bar" role="alertdialog" aria-label="Confirm deleting {p.name}">
+              <div class="confirm-bar" role="alertdialog" aria-label="Confirm deleting {p.name}" tabindex="-1" onkeydown={onConfirmKeydown}>
                 <span class="confirm-q">
                   <Icon name="alert-triangle" size={14} />Delete this modpack?
                 </span>
                 <div class="confirm-btns">
-                  <button class="btn danger sm" disabled={isDeleting} onclick={() => remove(p)}>
+                  <button type="button" class="btn danger sm" disabled={isDeleting} onclick={() => remove(p)}>
                     {#if isDeleting}<span class="spinner" aria-hidden="true"></span>Deleting…{:else}<Icon name="trash" size={13} />Confirm delete{/if}
                   </button>
-                  <button class="btn ghost sm" onclick={() => (confirmingDelete = null)}>Cancel</button>
+                  <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirmingDelete = null)}>Cancel</button>
                 </div>
               </div>
             {:else}
@@ -372,7 +393,9 @@
                     <Icon name="sliders" size={14} />Edit
                   </button>
                   <button
+                    type="button"
                     class="btn ghost sm"
+                    data-confirm-return
                     disabled={isDeleting || isInstalling}
                     aria-label="Delete {p.name}"
                     onclick={() => (confirmingDelete = p.name)}

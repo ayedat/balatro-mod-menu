@@ -25,9 +25,16 @@ export interface ToastOptions {
 
 export interface BatchProgress {
   label: string;
+  /** 1-based index of the item currently running. */
   current: number;
   total: number;
   currentItem?: string;
+}
+
+/** Share of a batch that should fill a progress bar (0–1). */
+export function batchFraction(batch: BatchProgress): number {
+  if (batch.total <= 0) return 0;
+  return Math.min(1, Math.max(0, batch.current / batch.total));
 }
 
 const DEFAULT_DURATIONS: Record<ToastTone, number> = {
@@ -113,6 +120,7 @@ class App {
 
   #toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   #toastSeq = 0;
+  #indexSeq = 0;
 
   /** what the lovely button should say */
   lovely = $derived.by((): "nogame" | "missing" | "update" | "ok" => {
@@ -261,15 +269,40 @@ class App {
     }
   }
 
-  async loadIndex(force = false) {
+  async loadIndex(force = false, opts?: { toast?: boolean }) {
+    const seq = ++this.#indexSeq;
+    const hadIndex = this.index !== null;
     this.loadingIndex = true;
     this.indexError = null;
     try {
-      this.index = await api.loadIndex(force);
+      const next = await api.loadIndex(force);
+      if (seq !== this.#indexSeq) return;
+      this.index = next;
+      this.indexError = null;
     } catch (e) {
-      this.indexError = formatError(e).message;
+      if (seq !== this.#indexSeq) return;
+      const { message, detail } = formatError(e);
+      this.indexError = message;
+      // Browse shows this failure itself. Other tabs only have the toast.
+      const toast = opts?.toast ?? (hadIndex || force);
+      if (toast) {
+        this.toast(message, {
+          tone: "err",
+          detail: hadIndex ? (detail ?? "Showing the last loaded mod list.") : detail,
+        });
+      }
     } finally {
-      this.loadingIndex = false;
+      if (seq === this.#indexSeq) this.loadingIndex = false;
+    }
+  }
+
+  /** Run work while the header task line shows `label`. */
+  async track<T>(key: string, label: string, work: () => Promise<T>): Promise<T> {
+    this.#setBusy(key, label);
+    try {
+      return await work();
+    } finally {
+      this.#clearBusy(key);
     }
   }
 
@@ -419,31 +452,34 @@ class App {
     return i.marker!.version !== m.version ? "update" : "installed";
   }
 
-  async install(id: string) {
-    if (this.busy[id]) return;
+  async install(id: string, opts?: { quiet?: boolean }): Promise<boolean> {
+    if (this.busy[id]) return false;
     const isUpdate = this.installedById.has(id);
     const label = isUpdate ? "Updating..." : "Installing...";
     this.#setBusy(id, label);
     try {
-      this.report(await api.installMod(id));
+      this.report(await api.installMod(id), { quiet: opts?.quiet, updated: isUpdate });
+      return true;
     } catch (e) {
       this.toastError(e);
+      return false;
     } finally {
       this.#clearBusy(id);
       await this.refreshInstalled();
     }
   }
 
-  report(r: InstallReport) {
+  report(r: InstallReport, opts?: { quiet?: boolean; updated?: boolean }) {
     const [main, ...extra] = r.installed;
-    if (main) {
+    if (main && !opts?.quiet) {
+      const verb = opts?.updated ? "Updated" : "Installed";
       if (extra.length) {
-        this.toast(`Installed ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"}`, {
+        this.toast(`${verb} ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"}`, {
           tone: "ok",
           detail: extra.join(", "),
         });
       } else {
-        this.toast(`Installed ${main}`, "ok");
+        this.toast(`${verb} ${main}`, "ok");
       }
     }
     if (r.replaced?.length) {
@@ -516,9 +552,18 @@ class App {
 
   async updateAll() {
     if (this.batch) return;
-    const queue = [...this.updates];
+    const queue = this.updates.filter((item) => item.marker && !this.busy[item.marker.id]);
     if (!queue.length) return;
-    this.batch = { label: "Updating mods", current: 0, total: queue.length };
+    const total = queue.length;
+    let updated = 0;
+    let failed = 0;
+    const first = queue[0];
+    this.batch = {
+      label: "Updating mods",
+      current: 1,
+      total,
+      currentItem: first.marker?.title ?? first.folder,
+    };
     try {
       for (let idx = 0; idx < queue.length; idx++) {
         const item = queue[idx];
@@ -527,13 +572,25 @@ class App {
         this.batch = {
           label: "Updating mods",
           current: idx + 1,
-          total: queue.length,
+          total,
           currentItem: title,
         };
-        await this.install(modId);
+        const ok = await this.install(modId, { quiet: true });
+        if (ok) updated += 1;
+        else failed += 1;
       }
     } finally {
       this.batch = null;
+    }
+    if (updated > 0 && failed === 0) {
+      this.toast(`Updated ${updated} mod${updated === 1 ? "" : "s"}`, "ok");
+    } else if (updated > 0) {
+      this.toast(`Updated ${updated} of ${total} mods`, {
+        tone: "warn",
+        detail: `${failed} could not be updated.`,
+      });
+    } else if (failed > 0) {
+      this.toast(`Couldn't update ${failed} mod${failed === 1 ? "" : "s"}`, "err");
     }
   }
 }

@@ -382,6 +382,7 @@
       </div>
       {#if updater.update}
         <button
+          type="button"
           class="btn gold sm"
           disabled={updater.installing}
           aria-busy={updater.installing}
@@ -395,6 +396,7 @@
         </button>
       {:else}
         <button
+          type="button"
           class="btn ghost sm"
           disabled={updater.checking}
           aria-busy={updater.checking}
@@ -410,7 +412,14 @@
     </div>
 
     {#if updater.installing}
-      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(updater.progress * 100)}>
+      <div
+        class="progress-track"
+        role="progressbar"
+        aria-label="App update progress"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={Math.round(updater.progress * 100)}
+      >
         <div
           class="progress-fill gold"
           class:indeterminate={updater.progress <= 0}
@@ -459,6 +468,7 @@
         <Icon name="save" size={14} />Save backups
       </h2>
       <button
+        type="button"
         class="btn ghost sm"
         disabled={!st?.paths.mods_dir || backingUp}
         aria-busy={backingUp}

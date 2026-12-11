@@ -10,7 +10,7 @@
   };
 </script>
 
-<div class="toasts" role="region" aria-label="Notifications">
+<div class="toasts" class:lifted={!!app.activeTask} role="region" aria-label="Notifications">
   {#each app.toasts as t (t.id)}
     <div
       class="toast {t.tone}"
@@ -57,6 +57,12 @@
     z-index: var(--z-toast);
     width: min(400px, calc(100vw - 24px));
     pointer-events: none;
+    transition: bottom var(--dur-med) var(--ease-out);
+  }
+
+  /* Keep notices clear of the live task pill in the opposite corner. */
+  .toasts.lifted {
+    bottom: calc(var(--space-4) + 64px);
   }
 
   .toast {

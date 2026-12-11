@@ -51,6 +51,12 @@
   --green-border: rgb(63 191 116 / 0.42);
   --green-text: #95ebba;
 
+  /* Filled controls with white text. Dark enough for 4.5:1 on #fff. */
+  --fill-red: #c43238;
+  --fill-red-top: #d13c42;
+  --fill-blue: #1a56a3;
+  --fill-blue-top: #2264b8;
+
   /* Radii */
   --radius-xs: 6px;
   --radius-sm: 8px;
@@ -332,7 +338,12 @@ input[type="radio"] {
 }
 
 .btn:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
+}
+
+.btn.red:hover:not(:disabled),
+.btn.blue:hover:not(:disabled) {
+  filter: none;
 }
 
 .btn:active:not(:disabled) {
@@ -349,12 +360,16 @@ input[type="radio"] {
 }
 
 .btn.red {
-  background: linear-gradient(180deg, #ea5055 0%, var(--red) 100%);
+  background: linear-gradient(180deg, var(--fill-red-top) 0%, var(--fill-red) 100%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.22),
     0 3px 0 var(--red-deep),
     0 4px 12px rgb(229 72 77 / 0.24);
   text-shadow: 0 1px 1px rgb(0 0 0 / 0.22);
+}
+
+.btn.red:hover:not(:disabled) {
+  background: linear-gradient(180deg, #d43f45 0%, #cc3840 100%);
 }
 
 .btn.red:active:not(:disabled) {
@@ -364,12 +379,16 @@ input[type="radio"] {
 }
 
 .btn.blue {
-  background: linear-gradient(180deg, #58a5fa 0%, #3787e5 100%);
+  background: linear-gradient(180deg, var(--fill-blue-top) 0%, var(--fill-blue) 100%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.24),
-    0 3px 0 var(--blue-deep),
+    0 3px 0 #143e78,
     0 4px 12px rgb(75 156 245 / 0.22);
   text-shadow: 0 1px 1px rgb(0 0 0 / 0.22);
+}
+
+.btn.blue:hover:not(:disabled) {
+  background: linear-gradient(180deg, #2b70c6 0%, #1e60b0 100%);
 }
 
 .btn.blue:active:not(:disabled) {
@@ -436,8 +455,8 @@ input[type="radio"] {
 }
 
 .btn.danger:hover:not(:disabled) {
-  background: var(--red);
-  border-color: var(--red);
+  background: var(--fill-red);
+  border-color: var(--fill-red);
   color: #ffffff;
   filter: none;
 }
@@ -508,10 +527,10 @@ input[type="radio"] {
 }
 
 .chip.on {
-  background: var(--blue);
-  border-color: var(--blue);
+  background: var(--fill-blue);
+  border-color: var(--fill-blue-top);
   color: #ffffff;
-  box-shadow: 0 2px 10px rgb(75 156 245 / 0.3);
+  box-shadow: 0 2px 10px rgb(26 86 163 / 0.35);
 }
 
 .pill {
@@ -596,12 +615,12 @@ input[type="radio"] {
 }
 
 .badge.red {
-  background: var(--red);
+  background: var(--fill-red);
   color: #ffffff;
 }
 
 .badge.blue {
-  background: var(--blue);
+  background: var(--fill-blue);
   color: #ffffff;
 }
 

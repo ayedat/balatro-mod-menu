@@ -257,6 +257,19 @@
   </div>
 </div>
 
+{#if app.index && app.indexError}
+  <div class="banner warn stale-index" role="alert">
+    <Icon name="alert-triangle" size={16} />
+    <span class="stale-copy">
+      <strong>Couldn't refresh the mod list.</strong>
+      Showing the last copy. {app.indexError}
+    </span>
+    <button type="button" class="btn gold sm" disabled={app.loadingIndex} onclick={() => app.loadIndex(true, { toast: false })}>
+      Try again
+    </button>
+  </div>
+{/if}
+
 {#if app.loadingIndex && !app.index}
   <div class="grid" aria-busy="true" aria-label="Loading mods">
     <Skeleton variant="card" count={12} />
@@ -269,7 +282,7 @@
     description={app.indexError}
     actionLabel="Try again"
     actionTone="red"
-    onaction={() => app.loadIndex(true)}
+    onaction={() => app.loadIndex(true, { toast: false })}
   />
 {:else if filtered.length === 0}
   {#if view === "favorites" && !app.favorites.size && !query.trim() && category === "all" && source === "all"}
@@ -322,6 +335,21 @@
     flex-direction: column;
     gap: 12px;
     margin-bottom: 14px;
+  }
+
+  .stale-index {
+    margin-bottom: 14px;
+    align-items: flex-start;
+  }
+
+  .stale-copy {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.45;
+  }
+
+  .stale-copy strong {
+    font-weight: 700;
   }
 
   .bar {

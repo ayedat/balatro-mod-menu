@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { api } from "./api";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
-  import { app } from "./state.svelte";
+  import { app, batchFraction } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { InstalledMod, ModEntry } from "./types";
 
@@ -84,11 +85,27 @@
     filter = "all";
   }
 
-  const batchPct = $derived.by(() => {
-    const b = app.batch;
-    if (!b || b.total <= 0) return 0;
-    return Math.max(4, Math.min(100, (Math.max(0, b.current - 1) / b.total) * 100));
-  });
+  const batchPct = $derived(app.batch ? Math.round(batchFraction(app.batch) * 100) : 0);
+
+  const updateBusy = $derived(app.updates.some((u) => !!u.marker && !!app.busy[u.marker.id]));
+
+  /** Focus Cancel, then return focus to the control that opened the confirm. */
+  function confirmFocus(node: HTMLElement) {
+    const root = node.closest("li");
+    node.focus();
+    return {
+      destroy() {
+        tick().then(() => root?.querySelector<HTMLElement>("[data-confirm-return]")?.focus());
+      },
+    };
+  }
+
+  function onConfirmKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    confirming = null;
+  }
 </script>
 
 <header class="summary">
@@ -108,11 +125,11 @@
   </div>
   <div class="actions">
     {#if app.updates.length}
-      <button class="btn gold" disabled={app.updatingAll} aria-busy={app.updatingAll} onclick={() => app.updateAll()}>
+      <button type="button" class="btn gold" disabled={app.updatingAll || updateBusy} aria-busy={app.updatingAll} onclick={() => app.updateAll()}>
         {#if app.updatingAll}<span class="spinner" aria-hidden="true"></span>Updating…{:else}<Icon name="download" size={15} />Update all ({app.updates.length}){/if}
       </button>
     {/if}
-    <button class="btn ghost" onclick={() => api.openModsFolder()}>
+    <button type="button" class="btn ghost" onclick={() => api.openModsFolder()}>
       <Icon name="folder-open" size={15} />Open mods folder
     </button>
   </div>
@@ -132,7 +149,7 @@
       role="progressbar"
       aria-valuemin="0"
       aria-valuemax={app.batch.total}
-      aria-valuenow={Math.max(0, app.batch.current - 1)}
+      aria-valuenow={Math.min(app.batch.current, app.batch.total)}
       aria-label="Update progress"
     >
       <div class="progress-fill gold" style="width: {batchPct}%"></div>
@@ -206,7 +223,7 @@
     </div>
     <div class="chips" role="group" aria-label="Filter installed mods">
       {#each chips as c (c.id)}
-        <button class="chip" class:on={filter === c.id} aria-pressed={filter === c.id} onclick={() => (filter = c.id)}>
+        <button type="button" class="chip" class:on={filter === c.id} aria-pressed={filter === c.id} onclick={() => (filter = c.id)}>
           {c.label}<span class="n">{c.n}</span>
         </button>
       {/each}
@@ -230,6 +247,7 @@
         {@const busyRemove = !!app.busy[r.i.folder]}
         {@const rowBusy = busyUpdate || busyRemove}
         <li class:off={!r.i.enabled} class:busy={rowBusy} aria-busy={rowBusy}>
+          <div class="row-main" inert={confirming === r.i.folder}>
           <label class="switch" title={r.i.enabled ? "Turn off" : "Turn on"}>
             <input
               type="checkbox"
@@ -250,7 +268,7 @@
           <div class="name">
             <div class="title-line">
               {#if r.entry}
-                <button class="link" onclick={() => onopen(r.entry!)}>{r.title}</button>
+                <button type="button" class="link" onclick={() => onopen(r.entry!)}>{r.title}</button>
               {:else}
                 <span class="plain">{r.title}</span>
               {/if}
@@ -273,7 +291,7 @@
 
           <div class="acts">
             {#if r.update}
-              <button class="btn gold sm" disabled={busyUpdate || app.updatingAll} aria-busy={busyUpdate} onclick={() => app.install(r.entry!.id)}>
+              <button type="button" class="btn gold sm" disabled={busyUpdate || app.updatingAll} aria-busy={busyUpdate} onclick={() => app.install(r.entry!.id)}>
                 {#if busyUpdate}
                   <span class="spinner" aria-hidden="true"></span>Updating…
                 {:else if app.updatingAll}
@@ -284,6 +302,7 @@
               </button>
             {/if}
             <button
+              type="button"
               class="btn ghost sm icon-only"
               title="Mod settings"
               aria-label="Configure {r.title}"
@@ -292,19 +311,20 @@
             >
               <Icon name="sliders" size={15} />
             </button>
-            <button class="btn ghost sm" disabled={rowBusy} aria-label="Remove {r.title}" onclick={() => (confirming = r.i.folder)}>
+            <button type="button" class="btn ghost sm" data-confirm-return disabled={rowBusy} aria-label="Remove {r.title}" onclick={() => (confirming = r.i.folder)}>
               {#if busyRemove}<span class="spinner" aria-hidden="true"></span>Removing…{:else}<Icon name="trash" size={14} />Remove{/if}
             </button>
           </div>
+          </div>
 
           {#if confirming === r.i.folder}
-            <div class="confirm" role="alertdialog" aria-label="Confirm removing {r.title}">
+            <div class="confirm" role="alertdialog" aria-label="Confirm removing {r.title}" tabindex="-1" onkeydown={onConfirmKeydown}>
               <span class="q"><Icon name="alert-triangle" size={15} />Remove <strong>{r.title}</strong>?</span>
               <span class="btns">
-                <button class="btn danger sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>
+                <button type="button" class="btn danger sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>
                   <Icon name="trash" size={14} />Confirm remove
                 </button>
-                <button class="btn ghost sm" onclick={() => (confirming = null)}>Cancel</button>
+                <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirming = null)}>Cancel</button>
               </span>
             </div>
           {/if}
@@ -531,6 +551,13 @@
   li.busy {
     border-color: var(--gold-border);
   }
+  .row-main {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex: 1;
+    min-width: 0;
+  }
 
   .thumbwrap {
     flex: none;
@@ -642,7 +669,7 @@
   }
 
   @media (max-width: 820px) {
-    li {
+    .row-main {
       flex-wrap: wrap;
     }
     .name {
