@@ -1,4 +1,13 @@
+<script module lang="ts">
+  const VIRTUAL_THRESHOLD = 60;
+  const ROW_GAP = 8;
+  const OVERSCAN = 6;
+  const DEFAULT_ROW_HEIGHT = 62;
+  const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
+</script>
+
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "./api";
   import ModConfigDialog from "./ModConfigDialog.svelte";
   import { app } from "./state.svelte";
@@ -7,15 +16,21 @@
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
   let confirming = $state<string | null>(null);
   let configFor = $state<{ folder: string; title: string } | null>(null);
-  const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
   let link = $state("");
-  const linkBusy = $derived(!!app.busy[link.trim()]);
+  const linkTrimmed = $derived(link.trim());
+  const linkBusy = $derived(!!app.busy[linkTrimmed]);
 
   async function addLink(e: SubmitEvent) {
     e.preventDefault();
-    const url = link.trim();
+    const url = linkTrimmed;
     if (url && (await app.installFromUrl(url))) link = "";
   }
+
+  const enabledCount = $derived.by(() => {
+    let n = 0;
+    for (const i of app.installed) if (i.enabled) n++;
+    return n;
+  });
 
   const rows = $derived(
     app.installed.map((i: InstalledMod) => {
@@ -28,11 +43,74 @@
       };
     }),
   );
+
+  // Virtualize large installed lists (> 60 mods) while keeping small lists zero-overhead
+  const virtualized = $derived(rows.length > VIRTUAL_THRESHOLD);
+  let listEl = $state<HTMLUListElement>();
+  let viewTop = $state(0);
+  let viewBottom = $state(typeof window !== "undefined" ? window.innerHeight : 900);
+  let rowHeight = $state(DEFAULT_ROW_HEIGHT);
+
+  const stride = $derived(rowHeight + ROW_GAP);
+  const startIdx = $derived(
+    virtualized ? Math.max(0, Math.floor(viewTop / stride) - OVERSCAN) : 0,
+  );
+  const endIdx = $derived(
+    virtualized
+      ? Math.min(rows.length - 1, Math.ceil(viewBottom / stride) + OVERSCAN)
+      : rows.length - 1,
+  );
+  const visibleRows = $derived(
+    virtualized ? rows.slice(startIdx, endIdx + 1) : rows,
+  );
+  const topPad = $derived(virtualized ? startIdx * stride : 0);
+  const bottomPad = $derived(
+    virtualized && endIdx < rows.length - 1 ? (rows.length - 1 - endIdx) * stride : 0,
+  );
+
+  $effect(() => {
+    const el = listEl;
+    if (!el || !virtualized) return;
+
+    let raf = 0;
+    const syncViewport = () => {
+      raf = 0;
+      const rect = el.getBoundingClientRect();
+      const nextTop = Math.max(0, -rect.top);
+      const nextBottom = Math.max(0, window.innerHeight - rect.top);
+      const curTop = untrack(() => viewTop);
+      const curBottom = untrack(() => viewBottom);
+      if (Math.abs(nextTop - curTop) >= 1 || Math.abs(nextBottom - curBottom) >= 1) {
+        viewTop = nextTop;
+        viewBottom = nextBottom;
+      }
+    };
+    const onScrollOrResize = () => {
+      if (!raf) raf = requestAnimationFrame(syncViewport);
+    };
+
+    const first = el.firstElementChild as HTMLElement | null;
+    if (first) {
+      const h = first.getBoundingClientRect().height;
+      if (h > 20 && Math.abs(h - untrack(() => rowHeight)) > 1) {
+        rowHeight = Math.round(h);
+      }
+    }
+    syncViewport();
+
+    window.addEventListener("scroll", onScrollOrResize, { passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize);
+      window.removeEventListener("resize", onScrollOrResize);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  });
 </script>
 
 <div class="bar">
   <p class="muted">
-    {app.installed.length} installed · {app.installed.filter((i) => i.enabled).length} on
+    {app.installed.length} installed · {enabledCount} on
   </p>
   <div class="actions">
     {#if app.updates.length}
@@ -44,7 +122,7 @@
 
 <form class="addlink" onsubmit={addLink}>
   <input placeholder="install from a link: paste a github repo or .zip url" bind:value={link} disabled={linkBusy || !app.status?.paths.mods_dir} />
-  <button class="btn blue" disabled={!link.trim() || linkBusy || !app.status?.paths.mods_dir}>{linkBusy ? "installing..." : "add"}</button>
+  <button class="btn blue" disabled={!linkTrimmed || linkBusy || !app.status?.paths.mods_dir}>{linkBusy ? "installing..." : "add"}</button>
 </form>
 
 {#if !app.status?.paths.mods_dir}
@@ -52,8 +130,12 @@
 {:else if rows.length === 0}
   <div class="empty">nothing installed yet. go grab some mods!</div>
 {:else}
-  <ul>
-    {#each rows as r (r.i.folder)}
+  <ul
+    bind:this={listEl}
+    style:padding-top={topPad ? `${topPad}px` : undefined}
+    style:padding-bottom={bottomPad ? `${bottomPad}px` : undefined}
+  >
+    {#each visibleRows as r (r.i.folder)}
       <li class:off={!r.i.enabled}>
         <label class="switch" title={r.i.enabled ? "turn off" : "turn on"}>
           <input type="checkbox" checked={r.i.enabled} onchange={(e) => app.setEnabled(r.i.folder, e.currentTarget.checked)} />
@@ -127,6 +209,7 @@
     border: 1px solid var(--line);
     border-radius: 12px;
     padding: 10px 14px;
+    contain: layout style;
   }
   li.off .name {
     opacity: 0.5;
