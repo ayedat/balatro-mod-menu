@@ -1,15 +1,18 @@
 //! Tauri commands. All the real work lives in `mm-core`; this file just wires it
 //! up to the UI and keeps a bit of state (settings, the loaded mod list).
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use mm_core::config::Settings;
 use mm_core::game::{self, GamePaths};
 use mm_core::install::{self, InstallReport, InstalledMod, PackReport};
 use mm_core::lovely::{self, LovelyStatus};
 use mm_core::luatable::Lua;
-use mm_core::model::{ModIndex, now_unix};
+use mm_core::model::{ModEntry, ModIndex, now_unix};
 use mm_core::modpack::{self, Modpack};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
 use mm_core::{Error, Result, index};
@@ -19,54 +22,332 @@ use tauri_plugin_opener::OpenerExt;
 
 /// Refetch the mod list after this long.
 const INDEX_MAX_AGE_SECS: i64 = 60 * 60;
+/// Short TTL for negative game detection (when game_dir wasn't found) so rapid
+/// startup calls don't rescan Steam libraries while still picking up newly
+/// installed games shortly afterward.
+const MISSING_GAME_CACHE_TTL: Duration = Duration::from_secs(5);
+/// Cache TTL for lovely's latest GitHub release tag.
+const LOVELY_LATEST_TTL: Duration = Duration::from_secs(15 * 60);
+/// Minimum interval between automatic save backups.
+const AUTO_BACKUP_COOLDOWN_SECS: i64 = 600;
+/// Cap on cached mod descriptions in memory.
+const MAX_CACHED_DESCRIPTIONS: usize = 256;
 
+fn is_index_fresh(i: &ModIndex) -> bool {
+    now_unix() - i.generated_at < INDEX_MAX_AGE_SECS
+}
+
+struct CachedIndex {
+    index: Arc<ModIndex>,
+    /// O(1) lookup from mod `id` to its position in `index.mods`.
+    by_id: HashMap<String, usize>,
+}
+
+impl CachedIndex {
+    fn new(index: ModIndex) -> Self {
+        let by_id = index
+            .mods
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id.clone(), i))
+            .collect();
+        Self {
+            index: Arc::new(index),
+            by_id,
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&ModEntry> {
+        self.by_id.get(id).and_then(|&i| self.index.mods.get(i))
+    }
+}
+
+struct CachedPaths {
+    paths: GamePaths,
+    checked_at: Instant,
+    settings_gen: u64,
+}
+
+#[derive(Clone)]
 struct AppState {
+    inner: Arc<StateInner>,
+}
+
+struct StateInner {
     client: reqwest::Client,
-    settings: Mutex<Settings>,
-    index: Mutex<Option<Arc<ModIndex>>>,
+    settings: Mutex<Arc<Settings>>,
+    /// Incremented whenever `game_dir` or `mods_dir` overrides change so
+    /// in-flight path detections don't overwrite newer settings.
+    paths_gen: AtomicU64,
+    paths_cache: Mutex<Option<CachedPaths>>,
+    /// Serializes cold Steam path detection so concurrent callers share one scan.
+    paths_detect_lock: Mutex<()>,
+    index: Mutex<Option<Arc<CachedIndex>>>,
+    /// In-memory cache for remote mod descriptions keyed by `(mod_id, version)`.
+    descriptions: Mutex<HashMap<(String, String), String>>,
+    /// Cached latest lovely release tag + fetch timestamp.
+    lovely_latest: Mutex<Option<(String, Instant)>>,
+    /// Timestamp of the most recent backup observed/created in this session,
+    /// avoiding directory scans inside the 10-minute auto-backup window.
+    last_backup_at: Mutex<Option<i64>>,
 }
 
 impl AppState {
-    fn settings(&self) -> Settings {
-        self.settings
+    fn new(settings: Settings) -> Self {
+        Self {
+            inner: Arc::new(StateInner {
+                client: mm_core::http_client(),
+                settings: Mutex::new(Arc::new(settings)),
+                paths_gen: AtomicU64::new(0),
+                paths_cache: Mutex::new(None),
+                paths_detect_lock: Mutex::new(()),
+                index: Mutex::new(None),
+                descriptions: Mutex::new(HashMap::new()),
+                lovely_latest: Mutex::new(None),
+                last_backup_at: Mutex::new(None),
+            }),
+        }
+    }
+
+    fn settings(&self) -> Arc<Settings> {
+        self.inner
+            .settings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn paths(&self) -> GamePaths {
-        let s = self.settings();
-        game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref())
+
+    fn try_cached_paths(&self) -> Option<GamePaths> {
+        let current_gen = self.inner.paths_gen.load(Ordering::Acquire);
+        let guard = self
+            .inner
+            .paths_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|c| {
+            let valid_gen = c.settings_gen == current_gen;
+            let fresh =
+                c.paths.game_dir.is_some() || c.checked_at.elapsed() < MISSING_GAME_CACHE_TTL;
+            (valid_gen && fresh).then(|| c.paths.clone())
+        })
     }
+
+    fn detect_and_cache_paths(&self) -> GamePaths {
+        let _detect_guard = self
+            .inner
+            .paths_detect_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let current_gen = self.inner.paths_gen.load(Ordering::Acquire);
+        let s = self.settings();
+        let paths = game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref());
+        // Only cache if settings didn't change while we were scanning disk.
+        if self.inner.paths_gen.load(Ordering::Acquire) == current_gen {
+            *self
+                .inner
+                .paths_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(CachedPaths {
+                paths: paths.clone(),
+                checked_at: Instant::now(),
+                settings_gen: current_gen,
+            });
+        }
+        paths
+    }
+
+    fn paths(&self) -> GamePaths {
+        if let Some(p) = self.try_cached_paths() {
+            return p;
+        }
+        let _detect_guard = self
+            .inner
+            .paths_detect_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = self.try_cached_paths() {
+            return p;
+        }
+        let current_gen = self.inner.paths_gen.load(Ordering::Acquire);
+        let s = self.settings();
+        let paths = game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref());
+        if self.inner.paths_gen.load(Ordering::Acquire) == current_gen {
+            *self
+                .inner
+                .paths_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(CachedPaths {
+                paths: paths.clone(),
+                checked_at: Instant::now(),
+                settings_gen: current_gen,
+            });
+        }
+        paths
+    }
+
     fn mods_dir(&self) -> Result<PathBuf> {
         self.paths()
             .mods_dir
             .ok_or_else(|| Error::msg("can't find your Mods folder. set it in settings."))
     }
-    /// Quietly back up saves before something risky, at most every 10 minutes.
-    fn auto_backup(&self, label: &str) {
-        let Ok(mods_dir) = self.mods_dir() else {
-            return;
-        };
-        let recent = saves::list_backups()
-            .first()
-            .is_some_and(|b| now_unix() - b.created_at < 600);
-        if !recent {
-            let _ = saves::backup(&mods_dir, label);
+
+    fn compute_status(&self, paths: GamePaths) -> Status {
+        let mut paths = paths;
+        let mut game_found = paths
+            .game_dir
+            .as_deref()
+            .is_some_and(game::looks_like_game_dir);
+        // If a previously cached game folder vanished (e.g. moved/uninstalled),
+        // re-detect once before reporting missing.
+        if !game_found && paths.game_dir.is_some() {
+            paths = self.detect_and_cache_paths();
+            game_found = paths
+                .game_dir
+                .as_deref()
+                .is_some_and(game::looks_like_game_dir);
+        }
+        let lovely = paths
+            .game_dir
+            .as_deref()
+            .filter(|_| game_found)
+            .map(|d| lovely::status(paths.platform, d));
+        Status {
+            paths,
+            game_found,
+            lovely,
+            version: env!("CARGO_PKG_VERSION"),
         }
     }
-    fn installed_folder(&self, folder: &str) -> Result<InstalledMod> {
-        install::list_installed(&self.mods_dir()?)?
-            .into_iter()
-            .find(|m| m.folder == folder)
-            .ok_or_else(|| Error::msg("that mod isn't installed"))
+
+    fn record_backup_at(&self, ts: i64) {
+        let mut guard = self
+            .inner
+            .last_backup_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none_or(|prev| ts > prev) {
+            *guard = Some(ts);
+        }
     }
+
+    fn has_recent_backup_cached(&self, now: i64) -> bool {
+        self.inner
+            .last_backup_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|ts| now - ts < AUTO_BACKUP_COOLDOWN_SECS)
+    }
+
+    /// Quietly back up saves before something risky, at most every 10 minutes.
+    fn auto_backup_in(&self, mods_dir: &Path, label: &str) {
+        let now = now_unix();
+        if self.has_recent_backup_cached(now) {
+            return;
+        }
+        if let Some(latest) = saves::list_backups().first() {
+            self.record_backup_at(latest.created_at);
+            if now - latest.created_at < AUTO_BACKUP_COOLDOWN_SECS {
+                return;
+            }
+        }
+        if let Ok(b) = saves::backup(mods_dir, label) {
+            self.record_backup_at(b.created_at);
+        }
+    }
+
+    fn cached_index_entry(&self) -> Option<Arc<CachedIndex>> {
+        self.inner
+            .index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn cached_index(&self) -> Option<Arc<ModIndex>> {
-        self.index.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.cached_index_entry().map(|c| c.index.clone())
     }
-    fn set_index(&self, idx: ModIndex) -> Arc<ModIndex> {
-        let idx = Arc::new(idx);
-        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = Some(idx.clone());
-        idx
+
+    fn set_index(&self, idx: ModIndex) -> Arc<CachedIndex> {
+        let cached = Arc::new(CachedIndex::new(idx));
+        *self.inner.index.lock().unwrap_or_else(|e| e.into_inner()) = Some(cached.clone());
+        cached
+    }
+
+    fn get_cached_description(&self, key: &(String, String)) -> Option<String> {
+        self.inner
+            .descriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn put_cached_description(&self, key: (String, String), value: String) {
+        let mut map = self
+            .inner
+            .descriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_CACHED_DESCRIPTIONS && !map.contains_key(&key) {
+            map.clear();
+        }
+        map.insert(key, value);
+    }
+
+    fn clear_descriptions(&self) {
+        self.inner
+            .descriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn cached_lovely_latest(&self) -> Option<String> {
+        let guard = self
+            .inner
+            .lovely_latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|(_, ts)| ts.elapsed() < LOVELY_LATEST_TTL)
+            .map(|(v, _)| v.clone())
+    }
+
+    fn set_lovely_latest(&self, tag: String) {
+        *self
+            .inner
+            .lovely_latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((tag, Instant::now()));
+    }
+
+    fn apply_saved_settings(&self, settings: Settings) {
+        let mut guard = self
+            .inner
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let paths_changed =
+            guard.game_dir != settings.game_dir || guard.mods_dir != settings.mods_dir;
+        let sources_changed = guard.index_url != settings.index_url
+            || guard.bmi_repo != settings.bmi_repo
+            || guard.use_thunderstore != settings.use_thunderstore;
+        *guard = Arc::new(settings);
+        drop(guard);
+
+        if paths_changed {
+            self.inner.paths_gen.fetch_add(1, Ordering::Release);
+            *self
+                .inner
+                .paths_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if sources_changed {
+            *self.inner.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.clear_descriptions();
+        }
     }
 }
 
@@ -81,32 +362,18 @@ struct Status {
 #[tauri::command]
 fn status(state: State<'_, AppState>) -> Status {
     let paths = state.paths();
-    let game_found = paths
-        .game_dir
-        .as_deref()
-        .is_some_and(game::looks_like_game_dir);
-    let lovely = paths
-        .game_dir
-        .as_deref()
-        .filter(|_| game_found)
-        .map(|d| lovely::status(paths.platform, d));
-    Status {
-        paths,
-        game_found,
-        lovely,
-        version: env!("CARGO_PKG_VERSION"),
-    }
+    state.compute_status(paths)
 }
 
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> Settings {
+fn get_settings(state: State<'_, AppState>) -> Arc<Settings> {
     state.settings()
 }
 
 #[tauri::command]
 fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
     settings.save()?;
-    *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    state.apply_saved_settings(settings);
     Ok(())
 }
 
@@ -114,19 +381,22 @@ fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
 /// If the network fails we still hand back a stale copy when there is one.
 #[tauri::command]
 async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIndex>> {
-    let fresh = |i: &ModIndex| now_unix() - i.generated_at < INDEX_MAX_AGE_SECS;
     if !force {
-        if let Some(i) = state.cached_index().filter(|i| fresh(i)) {
+        if let Some(i) = state.cached_index().filter(|i| is_index_fresh(i)) {
             return Ok(i);
         }
-        if let Some(i) = index::load_cache().filter(fresh) {
-            return Ok(state.set_index(i));
+        if let Some(i) = index::load_cache().filter(is_index_fresh) {
+            return Ok(state.set_index(i).index.clone());
         }
     }
-    match index::fetch_all(&state.client, &state.settings()).await {
+    let settings = state.settings();
+    match index::fetch_all(&state.inner.client, &settings).await {
         Ok(i) => {
+            if force {
+                state.clear_descriptions();
+            }
             let _ = index::save_cache(&i);
-            Ok(state.set_index(i))
+            Ok(state.set_index(i).index.clone())
         }
         Err(e) => match state
             .cached_index()
@@ -140,11 +410,21 @@ async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIn
 
 #[tauri::command]
 async fn get_description(state: State<'_, AppState>, id: String) -> Result<String> {
-    let idx = state
-        .cached_index()
+    let cached = state
+        .cached_index_entry()
         .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let m = idx.get(&id).ok_or_else(|| Error::msg("unknown mod"))?;
-    index::fetch_description(&state.client, &state.settings(), m).await
+    let m = cached.get(&id).ok_or_else(|| Error::msg("unknown mod"))?;
+    if let Some(d) = &m.description {
+        return Ok(d.clone());
+    }
+    let key = (m.id.clone(), m.version.clone());
+    if let Some(hit) = state.get_cached_description(&key) {
+        return Ok(hit);
+    }
+    let settings = state.settings();
+    let desc = index::fetch_description(&state.inner.client, &settings, m).await?;
+    state.put_cached_description(key, desc.clone());
+    Ok(desc)
 }
 
 #[tauri::command]
@@ -159,24 +439,24 @@ fn list_installed(state: State<'_, AppState>) -> Result<Vec<InstalledMod>> {
 #[tauri::command]
 async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallReport> {
     let mods_dir = state.mods_dir()?;
-    let idx = state
-        .cached_index()
+    let cached = state
+        .cached_index_entry()
         .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let m = idx
+    let m = cached
         .get(&id)
         .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
-    state.auto_backup(&format!("before installing {}", m.title));
-    install::install_with_deps(&state.client, &mods_dir, &idx, m).await
+    state.auto_backup_in(&mods_dir, &format!("before installing {}", m.title));
+    install::install_with_deps(&state.inner.client, &mods_dir, &cached.index, m).await
 }
 
 /// Install from a github repo link or a direct .zip link.
 #[tauri::command]
 async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
     let mods_dir = state.mods_dir()?;
-    state.auto_backup("before installing from a link");
+    state.auto_backup_in(&mods_dir, "before installing from a link");
     let idx = state.cached_index().unwrap_or_default();
     let m = install::entry_from_url(&url)?;
-    install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
+    install::install_with_deps(&state.inner.client, &mods_dir, &idx, &m).await
 }
 
 #[tauri::command]
@@ -195,13 +475,20 @@ async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let dir = paths
         .game_dir
         .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
-    lovely::install(&state.client, paths.platform, &dir).await
+    lovely::install(&state.inner.client, paths.platform, &dir).await
 }
 
 /// Newest lovely version on github (None when offline).
 #[tauri::command]
 async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
-    Ok(lovely::latest_version(&state.client).await.ok())
+    if let Some(tag) = state.cached_lovely_latest() {
+        return Ok(Some(tag));
+    }
+    let tag = lovely::latest_version(&state.inner.client).await.ok();
+    if let Some(ref t) = tag {
+        state.set_lovely_latest(t.clone());
+    }
+    Ok(tag)
 }
 
 #[tauri::command]
@@ -297,11 +584,13 @@ async fn pack_install(
 ) -> Result<PackReport> {
     let mods_dir = state.mods_dir()?;
     let idx = state.cached_index().unwrap_or_default();
-    let _ = saves::backup(
+    if let Ok(b) = saves::backup(
         &mods_dir,
         &format!("before installing modpack {}", pack.name),
-    );
-    install::install_pack(&state.client, &mods_dir, &idx, &pack, exclusive).await
+    ) {
+        state.record_backup_at(b.created_at);
+    }
+    install::install_pack(&state.inner.client, &mods_dir, &idx, &pack, exclusive).await
 }
 
 #[tauri::command]
@@ -320,7 +609,9 @@ fn backups_list() -> Vec<Backup> {
 
 #[tauri::command]
 fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
-    saves::backup(&state.mods_dir()?, "made by hand")
+    let b = saves::backup(&state.mods_dir()?, "made by hand")?;
+    state.record_backup_at(b.created_at);
+    Ok(b)
 }
 
 #[tauri::command]
@@ -368,8 +659,12 @@ fn profile_delete(name: String) -> Result<()> {
 
 #[tauri::command]
 fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<ModConfig> {
-    let m = state.installed_folder(&folder)?;
-    saves::read_config(&state.mods_dir()?, &m)
+    let mods_dir = state.mods_dir()?;
+    let m = install::list_installed(&mods_dir)?
+        .into_iter()
+        .find(|m| m.folder == folder)
+        .ok_or_else(|| Error::msg("that mod isn't installed"))?;
+    saves::read_config(&mods_dir, &m)
 }
 
 #[tauri::command]
@@ -387,11 +682,7 @@ fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let state = AppState {
-        client: mm_core::http_client(),
-        settings: Mutex::new(Settings::load()),
-        index: Mutex::new(None),
-    };
+    let state = AppState::new(Settings::load());
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
