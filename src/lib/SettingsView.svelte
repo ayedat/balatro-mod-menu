@@ -7,26 +7,50 @@
 
   let s = $state<Settings | null>(null);
   let saving = $state(false);
+  let togglingAutoUpdate = $state(false);
+  let backingUp = $state(false);
+  let restoringBusy = $state(false);
   let backups = $state<Backup[]>([]);
   let restoring = $state<string | null>(null);
   let showAllBackups = $state(false);
 
-  const loadBackups = () => api.backupsList().then((b) => (backups = b)).catch(() => {});
+  async function loadBackups() {
+    try {
+      backups = await api.backupsList();
+    } catch {
+      /* ignore when no backups yet */
+    }
+  }
   $effect(() => {
-    loadBackups();
+    let cancelled = false;
+    api
+      .backupsList()
+      .then((b) => {
+        if (!cancelled) backups = b;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   });
 
   async function backupNow() {
+    if (backingUp || restoringBusy) return;
+    backingUp = true;
     try {
       await api.backupNow();
       app.toast("saves backed up");
       await loadBackups();
     } catch (e) {
       app.toast(errText(e), "err");
+    } finally {
+      backingUp = false;
     }
   }
 
   async function restore(b: Backup) {
+    if (restoringBusy || backingUp) return;
+    restoringBusy = true;
     try {
       await api.backupRestore(b.file);
       app.toast("saves restored. your saves from before were backed up too, just in case.");
@@ -34,29 +58,55 @@
       await loadBackups();
     } catch (e) {
       app.toast(errText(e), "err");
+    } finally {
+      restoringBusy = false;
     }
   }
 
   async function toggleAutoUpdate(on: boolean) {
-    if (!s) return;
+    if (!s || togglingAutoUpdate) return;
+    const prev = s.auto_update_mods;
     s.auto_update_mods = on;
+    togglingAutoUpdate = true;
     try {
-      await app.saveSettings($state.snapshot(s));
+      const base = app.settings ? $state.snapshot(app.settings) : $state.snapshot(s);
+      await app.saveSettings({ ...base, auto_update_mods: on });
     } catch (e) {
+      s.auto_update_mods = prev;
       app.toast(errText(e), "err");
+    } finally {
+      togglingAutoUpdate = false;
     }
   }
 
   $effect(() => {
-    api.getSettings().then((v) => (s = v));
+    let cancelled = false;
+    api
+      .getSettings()
+      .then((v) => {
+        if (!cancelled) s = v;
+      })
+      .catch((e) => {
+        if (!cancelled) app.toast(errText(e), "err");
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   async function save() {
-    if (!s) return;
+    if (!s || saving) return;
     saving = true;
     try {
-      const clean = { ...s, game_dir: s.game_dir?.trim() || null, mods_dir: s.mods_dir?.trim() || null };
+      const snap = $state.snapshot(s);
+      const clean: Settings = {
+        ...snap,
+        favorites: app.settings ? $state.snapshot(app.settings.favorites) : snap.favorites,
+        game_dir: snap.game_dir?.trim() || null,
+        mods_dir: snap.mods_dir?.trim() || null,
+      };
       await app.saveSettings(clean);
+      s = clean;
       app.toast("saved");
       await Promise.all([app.refreshStatus(), app.refreshInstalled(), app.loadIndex(true)]);
     } catch (e) {
@@ -130,24 +180,24 @@
     {/if}
   </div>
   {#if s}
-    <label class="check"><input type="checkbox" checked={s.auto_update_mods} onchange={(e) => toggleAutoUpdate(e.currentTarget.checked)} /> update my mods automatically when the app starts</label>
+    <label class="check"><input type="checkbox" checked={s.auto_update_mods} disabled={togglingAutoUpdate} onchange={(e) => toggleAutoUpdate(e.currentTarget.checked)} /> update my mods automatically when the app starts</label>
   {/if}
 </section>
 
 <section>
   <h2>save backups</h2>
   <p class="muted small">your saves get backed up automatically before installing mods or modpacks, switching profiles, and restoring. the last 30 are kept.</p>
-  <div><button class="btn ghost sm" disabled={!st?.paths.mods_dir} onclick={backupNow}>back up now</button></div>
+  <div><button class="btn ghost sm" disabled={!st?.paths.mods_dir || backingUp || restoringBusy} onclick={backupNow}>{backingUp ? "backing up..." : "back up now"}</button></div>
   {#if backups.length}
     <ul class="backups">
       {#each showAllBackups ? backups : backups.slice(0, 5) as b (b.file)}
         <li>
           <div><span>{b.label || "backup"}</span><small>{timeAgo(b.created_at)} · {Math.max(1, Math.round(b.size / 1024))} KB</small></div>
           {#if restoring === b.file}
-            <button class="btn red sm" onclick={() => restore(b)}>replace my saves?</button>
-            <button class="btn ghost sm" onclick={() => (restoring = null)}>cancel</button>
+            <button class="btn red sm" disabled={restoringBusy || backingUp} onclick={() => restore(b)}>{restoringBusy ? "restoring..." : "replace my saves?"}</button>
+            <button class="btn ghost sm" disabled={restoringBusy} onclick={() => (restoring = null)}>cancel</button>
           {:else}
-            <button class="btn ghost sm" onclick={() => (restoring = b.file)}>restore</button>
+            <button class="btn ghost sm" disabled={restoringBusy || backingUp} onclick={() => (restoring = b.file)}>restore</button>
           {/if}
         </li>
       {/each}

@@ -72,12 +72,30 @@ fn carry_over(e: &mut ModEntry, prev: &ModEntry) {
     e.download_url = prev.download_url.clone();
     e.updated_at = prev.updated_at.or(e.updated_at);
     e.deps = prev.deps.clone();
+    e.conflicts = prev.conflicts.clone();
     e.checked_at = prev.checked_at;
     for id in &prev.mod_ids {
         if !e.mod_ids.contains(id) {
             e.mod_ids.push(id.clone());
         }
     }
+}
+
+/// Indices into `mods.chain(found)` ordered by refresh priority: Steamodded
+/// first, then never-checked / stalest first, capped at `limit`.
+fn refresh_order(mods: &[ModEntry], found: &[ModEntry], limit: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..mods.len() + found.len()).collect();
+    let checked = |i: usize| {
+        if i < mods.len() {
+            mods[i].checked_at
+        } else {
+            found[i - mods.len()].checked_at
+        }
+    };
+    let is_core = |i: usize| i < mods.len() && mods[i].id == index::STEAMODDED_ID;
+    order.sort_by_key(|&i| (!is_core(i), checked(i).unwrap_or(0)));
+    order.truncate(limit);
+    order
 }
 
 #[tokio::main]
@@ -150,7 +168,9 @@ async fn main() {
         found.len()
     );
 
-    let token = std::env::var("GITHUB_TOKEN").ok();
+    let token = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty());
     if token.is_none() && (args.refresh > 0 || args.discover > 0) {
         eprintln!("no GITHUB_TOKEN set, skipping github checks");
     }
@@ -175,23 +195,13 @@ async fn main() {
         }
 
         // refresh the ones checked longest ago (never-checked first, Steamodded always)
-        let mut order: Vec<usize> = (0..mods.len() + found.len()).collect();
-        let checked = |i: usize| {
-            if i < mods.len() {
-                mods[i].checked_at
-            } else {
-                found[i - mods.len()].checked_at
-            }
-        };
-        let is_core = |i: usize| i < mods.len() && mods[i].id == index::STEAMODDED_ID;
-        order.sort_by_key(|&i| (!is_core(i), checked(i).unwrap_or(0)));
-        let pick: HashSet<usize> = order.into_iter().take(args.refresh).collect();
-        let targets = mods
-            .iter_mut()
-            .chain(found.iter_mut())
-            .enumerate()
-            .filter(|(i, _)| pick.contains(i))
-            .map(|(_, e)| e);
+        let order = refresh_order(&mods, &found, args.refresh);
+        let mut refs: Vec<Option<&mut ModEntry>> =
+            mods.iter_mut().chain(found.iter_mut()).map(Some).collect();
+        let targets: Vec<&mut ModEntry> = order
+            .into_iter()
+            .filter_map(|i| refs.get_mut(i).and_then(Option::take))
+            .collect();
         let refreshed = futures::stream::iter(targets)
             .map(|e| {
                 let gh = &gh;
@@ -205,6 +215,69 @@ async fn main() {
     }
 
     let idx = index::combine(vec![mods, found, builtins]);
-    std::fs::write(&args.out, serde_json::to_vec(&idx).expect("serialize")).expect("write output");
+    if let Some(parent) = args.out.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("can't create output directory {}: {e}", parent.display());
+        std::process::exit(1);
+    }
+    let bytes = serde_json::to_vec(&idx).unwrap_or_else(|e| {
+        eprintln!("can't serialize index: {e}");
+        std::process::exit(1);
+    });
+    if let Err(e) = std::fs::write(&args.out, bytes) {
+        eprintln!("can't write {}: {e}", args.out.display());
+        std::process::exit(1);
+    }
     println!("wrote {} mods to {}", idx.mods.len(), args.out.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carry_over_preserves_conflicts_deps_and_mod_ids() {
+        let mut fresh = ModEntry {
+            id: "bmi:a@b".into(),
+            version: "1.0".into(),
+            download_url: "https://example.com/old.zip".into(),
+            mod_ids: vec!["Base".into()],
+            ..Default::default()
+        };
+        let prev = ModEntry {
+            id: "bmi:a@b".into(),
+            version: "2.0".into(),
+            download_url: "https://example.com/new.zip".into(),
+            updated_at: Some(1234),
+            deps: vec!["Steamodded".into()],
+            conflicts: vec!["BadMod".into()],
+            mod_ids: vec!["Base".into(), "Alias".into()],
+            checked_at: Some(9999),
+            ..Default::default()
+        };
+        carry_over(&mut fresh, &prev);
+        assert_eq!(fresh.version, "2.0");
+        assert_eq!(fresh.deps, vec!["Steamodded"]);
+        assert_eq!(fresh.conflicts, vec!["BadMod"]);
+        assert_eq!(fresh.mod_ids, vec!["Base", "Alias"]);
+        assert_eq!(fresh.checked_at, Some(9999));
+    }
+
+    #[test]
+    fn refresh_order_prioritizes_steamodded_then_stalest() {
+        let mk = |id: &str, checked_at: Option<i64>| ModEntry {
+            id: id.into(),
+            checked_at,
+            ..Default::default()
+        };
+        let mods = vec![
+            mk("bmi:a@recent", Some(500)),
+            mk("bmi:b@stale", Some(100)),
+            mk(index::STEAMODDED_ID, Some(999)),
+        ];
+        let found = vec![mk("gh:x/never", None)];
+        assert_eq!(refresh_order(&mods, &found, 3), vec![2, 3, 1]);
+    }
 }

@@ -49,7 +49,9 @@
   });
 
   function more(node: HTMLElement) {
-    const io = new IntersectionObserver((e) => e[0].isIntersecting && (shown += 60), { rootMargin: "600px" });
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) shown += 60;
+    }, { rootMargin: "600px" });
     io.observe(node);
     return { destroy: () => io.disconnect() };
   }

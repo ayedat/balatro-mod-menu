@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -14,10 +14,11 @@ const REPO: &str = "https://github.com/ethangreen-dev/lovely-injector";
 /// Dlls lovely has shipped as on windows, newest first. Older releases used
 /// `version.dll`; newer ones use `winmm.dll`.
 const WINDOWS_DLLS: &[&str] = &["winmm.dll", "version.dll"];
+const MAX_LOVELY_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Steam launch option the Proton build needs so the game loads lovely's dll.
 pub fn linux_launch_option(dll: &str) -> String {
-    let name = dll.trim_end_matches(".dll");
+    let name = dll.strip_suffix(".dll").unwrap_or(dll);
     format!("WINEDLLOVERRIDES=\"{name}=n,b\" %command%")
 }
 
@@ -39,7 +40,7 @@ fn installed_dll(game_dir: &Path) -> Option<&'static str> {
     WINDOWS_DLLS
         .iter()
         .copied()
-        .find(|d| game_dir.join(d).exists())
+        .find(|d| game_dir.join(d).is_file())
 }
 
 fn note(platform: Platform) -> Option<String> {
@@ -78,19 +79,15 @@ fn save_version(game_dir: &Path, version: Option<&str>) {
         Some(ver) => v.insert(key, ver.to_string()),
         None => v.remove(&key),
     };
-    let p = versions_path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     if let Ok(json) = serde_json::to_vec_pretty(&v) {
-        let _ = std::fs::write(p, json);
+        let _ = crate::write_atomic(&versions_path(), &json);
     }
 }
 
 pub fn status(platform: Platform, game_dir: &Path) -> LovelyStatus {
     let dll = installed_dll(game_dir);
     let installed = match platform {
-        Platform::Macos => game_dir.join(MAC_FILES[0]).exists(),
+        Platform::Macos => MAC_FILES.iter().all(|f| game_dir.join(f).is_file()),
         _ => dll.is_some(),
     };
     let version = installed
@@ -141,7 +138,9 @@ pub async fn latest_version(client: &reqwest::Client) -> Result<String> {
 }
 
 fn friendly(e: std::io::Error, what: &str) -> Error {
-    if e.kind() == std::io::ErrorKind::PermissionDenied {
+    let locked = e.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)));
+    if locked {
         Error::msg(format!(
             "can't {what} while Balatro is open. close the game and try again."
         ))
@@ -150,25 +149,45 @@ fn friendly(e: std::io::Error, what: &str) -> Error {
     }
 }
 
+fn is_safe_archive_path(p: &Path) -> bool {
+    let mut has_normal = false;
+    for c in p.components() {
+        match c {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    has_normal
+}
+
+fn read_capped(r: &mut (impl Read + ?Sized), limit: u64) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    r.take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(Error::msg("the lovely download was unexpectedly large"));
+    }
+    Ok(buf)
+}
+
 /// Pull the files we want out of a release archive into `game_dir`.
 pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()> {
     let mac = platform == Platform::Macos;
-    let wanted: &[&str] = if mac { MAC_FILES } else { WINDOWS_DLLS };
-    let mut got: Vec<String> = Vec::new();
-    let mut save = |name: &str, data: Vec<u8>| -> Result<()> {
-        let base = Path::new(name)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if wanted.contains(&base) {
-            let out = game_dir.join(base);
-            std::fs::write(&out, data).map_err(|e| friendly(e, "install lovely"))?;
-            #[cfg(unix)]
-            if base.ends_with(".sh") {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))?;
+    let wanted: &[&'static str] = if mac { MAC_FILES } else { WINDOWS_DLLS };
+    let mut staged: HashMap<&'static str, Vec<u8>> = HashMap::new();
+    let mut stage = |path: &Path, r: &mut dyn Read| -> Result<()> {
+        if !is_safe_archive_path(path) {
+            return Err(Error::msg("the lovely download contained an unsafe path"));
+        }
+        let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if let Some(&key) = wanted.iter().find(|&&w| w == base) {
+            if staged.contains_key(key) {
+                return Err(Error::msg(
+                    "the lovely download contained duplicate files",
+                ));
             }
-            got.push(base.to_string());
+            let data = read_capped(r, MAX_LOVELY_FILE_BYTES)?;
+            staged.insert(key, data);
         }
         Ok(())
     };
@@ -176,39 +195,74 @@ pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()>
         let mut z = zip::ZipArchive::new(Cursor::new(archive))?;
         for i in 0..z.len() {
             let mut f = z.by_index(i)?;
-            let name = f.name()?.to_string();
-            let mut buf = Vec::new();
-            f.read_to_end(&mut buf)?;
-            save(&name, buf)?;
+            if f.is_dir() {
+                continue;
+            }
+            let Some(rel) = f.enclosed_name() else {
+                return Err(Error::msg("the lovely download contained an unsafe path"));
+            };
+            stage(&rel, &mut f)?;
         }
     } else {
         let mut t = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(archive)));
         for e in t.entries()? {
             let mut e = e?;
-            let name = e.path()?.to_string_lossy().to_string();
-            let mut buf = Vec::new();
-            e.read_to_end(&mut buf)?;
-            save(&name, buf)?;
+            if !e.header().entry_type().is_file() {
+                continue;
+            }
+            let rel = e.path()?.into_owned();
+            stage(&rel, &mut e)?;
         }
     }
     let complete = if mac {
-        got.len() == MAC_FILES.len()
+        MAC_FILES.iter().all(|f| staged.contains_key(f))
     } else {
-        got.len() == 1
+        staged.len() == 1
     };
     if !complete {
         return Err(Error::msg(
             "the lovely download didn't have the files we expected",
         ));
     }
-    if !mac {
-        // an old lovely dll left next to the new one would load lovely twice
-        for old in WINDOWS_DLLS.iter().filter(|d| !got.iter().any(|g| g == *d)) {
-            let p = game_dir.join(old);
-            if p.exists() {
-                std::fs::remove_file(&p).map_err(|e| friendly(e, "update lovely"))?;
+
+    // Write staged files and roll back on failure so game_dir is never left half-installed.
+    let mut written: Vec<(&'static str, Option<Vec<u8>>)> = Vec::new();
+    let apply = (|| -> Result<()> {
+        for (&name, data) in &staged {
+            let out = game_dir.join(name);
+            let prev = std::fs::read(&out).ok();
+            std::fs::write(&out, data).map_err(|e| friendly(e, "install lovely"))?;
+            written.push((name, prev));
+            #[cfg(unix)]
+            if name.ends_with(".sh") {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))?;
             }
         }
+        if !mac {
+            // an old lovely dll left next to the new one would load lovely twice
+            for old in WINDOWS_DLLS.iter().filter(|d| !staged.contains_key(*d)) {
+                let p = game_dir.join(old);
+                if p.exists() {
+                    std::fs::remove_file(&p).map_err(|e| friendly(e, "update lovely"))?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = apply {
+        for (name, prev) in written {
+            let out = game_dir.join(name);
+            match prev {
+                Some(bytes) => {
+                    let _ = std::fs::write(&out, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&out);
+                }
+            }
+        }
+        return Err(err);
     }
     Ok(())
 }
@@ -322,5 +376,78 @@ mod tests {
             tag_from_url("https://github.com/ethangreen-dev/lovely-injector/releases"),
             None
         );
+    }
+
+    fn tgz_with(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut tar = tar::Builder::new(&mut gz);
+            for (name, body) in files {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(body.len() as u64);
+                h.set_mode(0o644);
+                h.set_cksum();
+                tar.append_data(&mut h, name, *body).unwrap();
+            }
+            tar.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn incomplete_and_duplicate_macos_archives_leave_no_partial_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let partial = tgz_with(&[("liblovely.dylib", b"dylib")]);
+        assert!(unpack(Platform::Macos, &partial, tmp.path()).is_err());
+        assert!(!tmp.path().join("liblovely.dylib").exists());
+        assert!(!status(Platform::Macos, tmp.path()).installed);
+
+        let dup = tgz_with(&[("a/liblovely.dylib", b"1"), ("b/liblovely.dylib", b"2")]);
+        assert!(unpack(Platform::Macos, &dup, tmp.path()).is_err());
+        assert!(!tmp.path().join("liblovely.dylib").exists());
+
+        let valid = tgz_with(&[
+            ("liblovely.dylib", b"dylib"),
+            ("run_lovely_macos.sh", b"#!/bin/sh\n"),
+        ]);
+        unpack(Platform::Macos, &valid, tmp.path()).unwrap();
+        assert!(status(Platform::Macos, tmp.path()).installed);
+        std::fs::remove_file(tmp.path().join("run_lovely_macos.sh")).unwrap();
+        assert!(!status(Platform::Macos, tmp.path()).installed);
+    }
+
+    #[test]
+    fn rejects_dir_traversal_and_dual_dll_zips_without_partial_writes() {
+        // Directory named version.dll/
+        let mut dir_zip = Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut dir_zip);
+            z.add_directory("version.dll/", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.finish().unwrap();
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(unpack(Platform::Windows, dir_zip.get_ref(), tmp.path()).is_err());
+        assert!(!tmp.path().join("version.dll").exists());
+
+        // Path traversal entry
+        let trav = zip_with("../winmm.dll");
+        assert!(unpack(Platform::Windows, &trav, tmp.path()).is_err());
+        assert!(!tmp.path().join("winmm.dll").exists());
+
+        // Archive containing both DLLs shouldn't leave partial files
+        let mut dual = Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut dual);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("version.dll", opts).unwrap();
+            z.write_all(b"old").unwrap();
+            z.start_file("winmm.dll", opts).unwrap();
+            z.write_all(b"new").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(Platform::Windows, dual.get_ref(), tmp.path()).is_err());
+        assert!(!tmp.path().join("version.dll").exists());
+        assert!(!tmp.path().join("winmm.dll").exists());
     }
 }

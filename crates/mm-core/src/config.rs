@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,20 +52,66 @@ pub fn cache_dir() -> PathBuf {
     app_dir(dirs::cache_dir())
 }
 
+fn non_empty_path(p: Option<PathBuf>) -> Option<PathBuf> {
+    p.filter(|p| !p.as_os_str().is_empty())
+}
+
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read(settings_path())
+        Self::load_from(&settings_path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let mut s: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        s.game_dir = non_empty_path(s.game_dir);
+        s.mods_dir = non_empty_path(s.mods_dir);
+        s
     }
 
     pub fn save(&self) -> Result<()> {
-        let p = settings_path();
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(p, serde_json::to_vec_pretty(self)?)?;
-        Ok(())
+        self.save_to(&settings_path())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<()> {
+        crate::write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_normalizes_empty_path_overrides_and_survives_corrupt_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("settings.json");
+
+        std::fs::write(&p, r#"{"game_dir":"","mods_dir":"","auto_update_mods":true}"#).unwrap();
+        let s = Settings::load_from(&p);
+        assert_eq!(s.game_dir, None);
+        assert_eq!(s.mods_dir, None);
+        assert!(s.auto_update_mods);
+
+        std::fs::write(&p, b"{not valid json").unwrap();
+        let fallback = Settings::load_from(&p);
+        assert_eq!(fallback.index_url, DEFAULT_INDEX_URL);
+    }
+
+    #[test]
+    fn save_round_trips_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("dir").join("settings.json");
+        let s = Settings {
+            game_dir: Some(PathBuf::from("/games/Balatro")),
+            auto_update_mods: true,
+            ..Default::default()
+        };
+        s.save_to(&p).unwrap();
+        let loaded = Settings::load_from(&p);
+        assert_eq!(loaded.game_dir, Some(PathBuf::from("/games/Balatro")));
+        assert!(loaded.auto_update_mods);
     }
 }

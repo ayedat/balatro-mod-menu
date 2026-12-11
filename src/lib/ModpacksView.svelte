@@ -12,7 +12,10 @@
   let preview = $state<Modpack | null>(null);
   let exclusive = $state(true);
   let busy = $state<string | null>(null);
+  let saving = $state(false);
   let copied = $state<string | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  let parseReq = 0;
 
   async function refresh() {
     try {
@@ -22,7 +25,19 @@
     }
   }
   $effect(() => {
-    refresh();
+    let cancelled = false;
+    api
+      .packsList()
+      .then((list) => {
+        if (!cancelled) packs = list;
+      })
+      .catch((e) => {
+        if (!cancelled) app.toast(errText(e), "err");
+      });
+    return () => {
+      cancelled = true;
+      if (copiedTimer) clearTimeout(copiedTimer);
+    };
   });
 
   async function newPack() {
@@ -43,7 +58,8 @@
   }
 
   async function save() {
-    if (!draft) return;
+    if (!draft || saving) return;
+    saving = true;
     try {
       await api.packSave($state.snapshot(draft));
       app.toast(`saved ${draft.name}`);
@@ -51,6 +67,22 @@
       await refresh();
     } catch (e) {
       app.toast(errText(e), "err");
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function savePreview() {
+    if (!preview || saving) return;
+    saving = true;
+    try {
+      await api.packSave($state.snapshot(preview));
+      await refresh();
+      app.toast("saved to your modpacks");
+    } catch (e) {
+      app.toast(errText(e), "err");
+    } finally {
+      saving = false;
     }
   }
 
@@ -72,7 +104,11 @@
       const code = await api.packCode($state.snapshot(p));
       await navigator.clipboard.writeText(code);
       copied = p.name;
-      setTimeout(() => (copied = null), 2500);
+      if (copiedTimer) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        copied = null;
+        copiedTimer = null;
+      }, 2500);
       app.toast(`copied the share code for ${p.name}. paste it anywhere (discord, etc)`);
     } catch (e) {
       app.toast(errText(e), "err");
@@ -89,6 +125,7 @@
   }
 
   async function install(p: Modpack) {
+    if (busy !== null) return;
     busy = p.name;
     try {
       app.packReport(p.name, await api.packInstall($state.snapshot(p), exclusive));
@@ -108,17 +145,28 @@
   }
 
   async function readImport(text: string) {
+    const req = ++parseReq;
     try {
-      preview = await api.packParse(text);
+      const parsed = await api.packParse(text);
+      if (req === parseReq) preview = parsed;
     } catch (e) {
-      preview = null;
-      app.toast(errText(e), "err");
+      if (req === parseReq) {
+        preview = null;
+        app.toast(errText(e), "err");
+      }
     }
   }
 
   async function onFile(e: Event) {
-    const f = (e.currentTarget as HTMLInputElement).files?.[0];
-    if (f) await readImport(await f.text());
+    const input = e.currentTarget as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = "";
+    if (!f) return;
+    try {
+      await readImport(await f.text());
+    } catch (err) {
+      app.toast(errText(err), "err");
+    }
   }
 
   const known = (m: PackMod) => app.byId.has(m.id) || m.id.startsWith("url:");
@@ -146,7 +194,7 @@
           {#if p.description}<p class="desc">{p.description}</p>{/if}
           <p class="muted small">{p.mods.length} mods · {p.mods.slice(0, 4).map((m) => m.title).join(", ")}{p.mods.length > 4 ? "…" : ""}</p>
           <div class="row">
-            <button class="btn red sm" disabled={busy === p.name || !app.status?.paths.mods_dir} onclick={() => install(p)}>
+            <button class="btn red sm" disabled={busy !== null || !app.status?.paths.mods_dir} onclick={() => install(p)}>
               {busy === p.name ? "installing..." : "install"}
             </button>
             <button class="btn blue sm" onclick={() => share(p)}>{copied === p.name ? "copied ✓" : "share code"}</button>
@@ -189,7 +237,7 @@
     </div>
     <div class="row end">
       <button class="btn ghost" onclick={() => (mode = "list")}>cancel</button>
-      <button class="btn red" disabled={!draft.name.trim() || !draft.mods.length} onclick={save}>save modpack</button>
+      <button class="btn red" disabled={saving || !draft.name.trim() || !draft.mods.length} onclick={save}>{saving ? "saving..." : "save modpack"}</button>
     </div>
   </div>
 {:else if mode === "import"}
@@ -216,7 +264,7 @@
         </ul>
         <label class="check"><input type="checkbox" bind:checked={exclusive} /> turn off mods that aren't in this pack</label>
         <div class="row end">
-          <button class="btn ghost" onclick={() => { api.packSave($state.snapshot(preview!)).then(refresh); app.toast("saved to your modpacks"); }}>just save it</button>
+          <button class="btn ghost" disabled={saving} onclick={savePreview}>{saving ? "saving..." : "just save it"}</button>
           <button class="btn red" disabled={busy !== null || !app.status?.paths.mods_dir} onclick={() => install(preview!)}>
             {busy ? "installing..." : `install ${preview.mods.length} mods`}
           </button>

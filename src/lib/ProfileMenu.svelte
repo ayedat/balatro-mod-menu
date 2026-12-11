@@ -8,11 +8,13 @@
 
   async function create(e: SubmitEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
-    await app.createProfile(name.trim());
-    name = "";
-    naming = false;
-    open = false;
+    const trimmed = name.trim();
+    if (!trimmed || app.busy["profile"]) return;
+    if (await app.createProfile(trimmed)) {
+      name = "";
+      naming = false;
+      open = false;
+    }
   }
 </script>
 
@@ -34,7 +36,7 @@
       {#if naming}
         <form onsubmit={create}>
           <input placeholder="profile name" bind:value={name} />
-          <button class="btn red sm">make</button>
+          <button class="btn red sm" disabled={!name.trim() || !!app.busy["profile"]}>make</button>
         </form>
         <p class="hint">starts as a copy of your current mods and saves.</p>
       {:else}

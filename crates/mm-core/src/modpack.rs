@@ -105,29 +105,54 @@ pub fn to_code(pack: &Modpack) -> Result<String> {
     ))
 }
 
+const MAX_PACK_BYTES: usize = 5 * 1024 * 1024;
+
 /// Read a share code or a pack file's text.
 pub fn parse(text: &str) -> Result<Modpack> {
-    let t = text.trim();
+    let t = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
+    if text.len() > MAX_PACK_BYTES * 2 {
+        return Err(Error::msg("that modpack is too large"));
+    }
     let pack: Modpack = if let Some(code) = t.strip_prefix(CODE_PREFIX) {
         let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let clean = clean.trim_end_matches('=');
+        if clean.len() > MAX_PACK_BYTES * 2 {
+            return Err(Error::msg("that modpack is too large"));
+        }
         let bytes = URL_SAFE_NO_PAD
             .decode(clean)
             .map_err(|_| Error::msg("that share code is broken or cut off"))?;
         let mut json = Vec::new();
         flate2::read::DeflateDecoder::new(&bytes[..])
-            .take(5 * 1024 * 1024)
+            .take((MAX_PACK_BYTES + 1) as u64)
             .read_to_end(&mut json)
             .map_err(|_| Error::msg("that share code is broken or cut off"))?;
-        serde_json::from_slice(&json)?
+        if json.len() > MAX_PACK_BYTES {
+            return Err(Error::msg("that modpack is too large"));
+        }
+        serde_json::from_slice(&json)
+            .map_err(|_| Error::msg("that share code is broken or cut off"))?
     } else if t.starts_with('{') {
+        if t.len() > MAX_PACK_BYTES {
+            return Err(Error::msg("that modpack is too large"));
+        }
         serde_json::from_str(t).map_err(|_| Error::msg("that file isn't a modpack"))?
     } else {
         return Err(Error::msg(
             "paste a modpack code (starts with BMM1-) or pick a modpack file",
         ));
     };
+    if pack.format != FORMAT {
+        return Err(Error::msg("that modpack uses an unsupported format"));
+    }
+    if pack.name.trim().is_empty() {
+        return Err(Error::msg("that modpack has no name"));
+    }
     if pack.mods.is_empty() {
         return Err(Error::msg("that modpack has no mods in it"));
+    }
+    if pack.mods.iter().any(|m| m.id.trim().is_empty()) {
+        return Err(Error::msg("that modpack contains an invalid mod entry"));
     }
     Ok(pack)
 }
@@ -137,9 +162,17 @@ pub fn resolve<'a>(index: &'a ModIndex, m: &PackMod) -> Option<std::borrow::Cow<
     if let Some(e) = index.get(&m.id) {
         return Some(std::borrow::Cow::Borrowed(e));
     }
-    let url = m.id.strip_prefix("url:")?;
+    let url = m.id.strip_prefix("url:")?.trim();
+    if url.is_empty()
+        || url.starts_with('/')
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
     let url = if url.starts_with("https://") {
         url.to_string()
+    } else if url.contains(':') {
+        return None;
     } else {
         format!("https://{url}")
     };
@@ -166,16 +199,17 @@ fn file_name(name: &str) -> String {
                 '_'
             }
         })
+        .take(100)
         .collect();
-    let clean = clean.trim().to_string();
-    format!(
-        "{}.json",
-        if clean.is_empty() {
-            "modpack".into()
-        } else {
-            clean
-        }
-    )
+    let clean = clean.trim();
+    let stem = if clean.is_empty() {
+        "modpack".to_string()
+    } else if crate::is_windows_reserved_name(clean) {
+        format!("_{clean}")
+    } else {
+        clean.to_string()
+    };
+    format!("{stem}.json")
 }
 
 pub fn list_in(dir: &Path) -> Vec<Modpack> {
@@ -194,9 +228,8 @@ pub fn save_in(dir: &Path, pack: &Modpack) -> Result<PathBuf> {
     if pack.name.trim().is_empty() {
         return Err(Error::msg("give the modpack a name"));
     }
-    std::fs::create_dir_all(dir)?;
     let p = dir.join(file_name(&pack.name));
-    std::fs::write(&p, serde_json::to_vec_pretty(pack)?)?;
+    crate::write_atomic(&p, &serde_json::to_vec_pretty(pack)?)?;
     Ok(p)
 }
 
@@ -213,9 +246,10 @@ pub fn export_file(pack: &Modpack) -> Result<PathBuf> {
     let dir = dirs::download_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| Error::msg("can't find your downloads folder"))?;
-    let base = file_name(&pack.name).trim_end_matches(".json").to_string();
+    let fname = file_name(&pack.name);
+    let base = fname.strip_suffix(".json").unwrap_or(&fname);
     let p = dir.join(format!("{base}.bmmpack"));
-    std::fs::write(&p, serde_json::to_vec_pretty(pack)?)?;
+    crate::write_atomic(&p, &serde_json::to_vec_pretty(pack)?)?;
     Ok(p)
 }
 
@@ -280,5 +314,87 @@ mod tests {
         let e = resolve(&idx, &pack().mods[1]).unwrap();
         assert_eq!(e.download_url, "https://github.com/a/b/archive/HEAD.zip");
         assert!(resolve(&idx, &pack().mods[0]).is_none());
+    }
+
+    #[test]
+    fn rejects_decompression_bomb_and_oversized_json() {
+        // 6 MiB of valid JSON compresses to a few KB as a BMM1- share code.
+        let mut bomb = String::with_capacity(6 * 1024 * 1024 + 128);
+        bomb.push_str(r#"{"name":"bomb","description":""#);
+        bomb.extend(std::iter::repeat_n('a', 6 * 1024 * 1024));
+        bomb.push_str(r#"","mods":[{"id":"bmi:a@b","title":"B"}]}"#);
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(bomb.as_bytes()).unwrap();
+        let code = format!("{CODE_PREFIX}{}", URL_SAFE_NO_PAD.encode(enc.finish().unwrap()));
+        let err = parse(&code).unwrap_err().to_string();
+        assert!(
+            err.contains("too large"),
+            "expected size limit error, got: {err}"
+        );
+        let json_err = parse(&bomb).unwrap_err().to_string();
+        assert!(
+            json_err.contains("too large"),
+            "expected size limit error for json, got: {json_err}"
+        );
+    }
+
+    #[test]
+    fn validates_pack_fields_format_and_accepts_bom() {
+        assert!(parse(r#"{"format":"balatro-mod-menu/modpack@99","name":"x","mods":[{"id":"a","title":"a"}]}"#).is_err());
+        assert!(parse(r#"{"name":"   ","mods":[{"id":"a","title":"a"}]}"#).is_err());
+        assert!(parse(r#"{"name":"ok","mods":[{"id":"  ","title":"a"}]}"#).is_err());
+        let bom_pack = "\u{feff}{\"name\":\"ok\",\"mods\":[{\"id\":\"bmi:a@b\",\"title\":\"B\"}]}";
+        assert_eq!(parse(bom_pack).unwrap().name, "ok");
+    }
+
+    #[test]
+    fn resolve_rejects_non_https_and_malformed_urls() {
+        let idx = ModIndex::default();
+        for bad in [
+            "url:http://evil.com/mod.zip",
+            "url:ftp://evil.com/mod.zip",
+            "url:javascript:alert(1)/a.zip",
+            "url:   ",
+            "url:/etc/passwd.zip",
+        ] {
+            let pm = PackMod {
+                id: bad.into(),
+                title: "Bad".into(),
+                version: None,
+            };
+            assert!(resolve(&idx, &pm).is_none(), "should reject {bad}");
+        }
+        let ok = PackMod {
+            id: "url:https://example.com/mod.zip".into(),
+            title: "Ok".into(),
+            version: None,
+        };
+        assert_eq!(
+            resolve(&idx, &ok).unwrap().download_url,
+            "https://example.com/mod.zip"
+        );
+    }
+
+    #[test]
+    fn saves_windows_reserved_and_long_pack_names_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reserved = Modpack::new("CON", pack().mods);
+        let saved = save_in(tmp.path(), &reserved).unwrap();
+        assert!(saved.exists());
+        assert_ne!(
+            saved.file_name().unwrap().to_string_lossy().to_ascii_uppercase(),
+            "CON.JSON"
+        );
+        assert_eq!(list_in(tmp.path()).len(), 1);
+        delete_in(tmp.path(), "CON").unwrap();
+        assert!(list_in(tmp.path()).is_empty());
+
+        let long_name = "a".repeat(300);
+        let long_pack = Modpack::new(&long_name, pack().mods);
+        let saved_long = save_in(tmp.path(), &long_pack).unwrap();
+        assert!(saved_long.exists());
+        assert!(saved_long.file_name().unwrap().len() <= 120);
+        delete_in(tmp.path(), &long_name).unwrap();
+        assert!(list_in(tmp.path()).is_empty());
     }
 }

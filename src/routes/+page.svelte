@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { inTauriApp } from "$lib/api";
+  import { api, inTauriApp } from "$lib/api";
   import CrashBanner from "$lib/CrashBanner.svelte";
   import DeepLinkDialog from "$lib/DeepLinkDialog.svelte";
   import ModpacksView from "$lib/ModpacksView.svelte";
@@ -22,28 +22,64 @@
   let tab = $state<Tab>("browse");
   let open = $state<ModEntry | null>(null);
 
-  let deepLink = $state<string | null>(null);
+  let deepLinkQueue = $state<string[]>([]);
+  const deepLink = $derived(deepLinkQueue[0] ?? null);
+
+  function enqueueDeepLinks(urls: string[] | null | undefined, dedupe = false) {
+    if (!urls?.length) return;
+    const next = [...deepLinkQueue];
+    for (const raw of urls) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (dedupe && next.includes(trimmed)) continue;
+      next.push(trimmed);
+    }
+    deepLinkQueue = next;
+  }
 
   onMount(() => {
-    app.init();
-    updater.check();
-    if (inTauriApp) {
-      // balatro-mod-menu:// links, both the one that started the app and later ones
-      import("@tauri-apps/plugin-deep-link").then(async ({ getCurrent, onOpenUrl }) => {
-        const first = await getCurrent().catch(() => null);
-        if (first?.length) deepLink = first[0];
-        await onOpenUrl((urls) => urls.length && (deepLink = urls[0]));
-      });
-    }
+    void app.init();
+    void updater.check();
+    if (!inTauriApp) return;
+
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    // Register live listener first, then drain startup/buffered links so none are missed.
+    import("@tauri-apps/plugin-deep-link")
+      .then(async ({ getCurrent, onOpenUrl }) => {
+        const stop = await onOpenUrl((urls) => {
+          if (!disposed) enqueueDeepLinks(urls);
+        });
+        if (disposed) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+
+        let pending: string[] | null = null;
+        try {
+          pending = await api.takePendingDeepLinks();
+        } catch {
+          pending = await getCurrent().catch(() => null);
+        }
+        if (!disposed) enqueueDeepLinks(pending, true);
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   const needsSetup = $derived(app.lovely === "nogame" || app.lovely === "missing");
   // keep the card on the home screen until lovely is in, and on linux until
   // they've dealt with the launch option
-  let launchDone = $state(typeof localStorage !== "undefined" && !!localStorage.getItem("lovelyLaunchDone"));
   const showLovelyCard = $derived(
-    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !launchDone),
+    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !app.launchDone),
   );
+  const openMod = $derived(open ? (app.byId.get(open.id) ?? open) : null);
 
 </script>
 
@@ -85,7 +121,7 @@
   <div class="lovely-card">
     <LovelyCard />
     {#if app.status?.lovely?.launch_option}
-      <button class="done" onclick={() => { localStorage.setItem("lovelyLaunchDone", "1"); launchDone = true; }}>done, hide this</button>
+      <button class="done" onclick={() => app.dismissLaunchOption()}>done, hide this</button>
     {/if}
   </div>
 {/if}
@@ -102,12 +138,12 @@
   {/if}
 </main>
 
-{#if open}
-  <ModDetail mod={open} onclose={() => (open = null)} onopen={(m) => (open = m)} />
+{#if openMod}
+  <ModDetail mod={openMod} onclose={() => (open = null)} onopen={(m) => (open = m)} />
 {/if}
 
 {#if deepLink}
-  <DeepLinkDialog url={deepLink} onclose={() => (deepLink = null)} />
+  <DeepLinkDialog url={deepLink} queued={deepLinkQueue.length - 1} onclose={() => (deepLinkQueue = deepLinkQueue.slice(1))} />
 {/if}
 
 <Toasts />
