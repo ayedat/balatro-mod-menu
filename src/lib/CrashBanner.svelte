@@ -1,44 +1,258 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
 
   let showLog = $state(false);
+  let disabling = $state(false);
+  let copied = $state(false);
+
   const c = $derived(app.crash);
   const titleOf = (folder: string) => {
     const m = app.installed.find((i) => i.folder === folder);
     return m?.marker?.title ?? folder;
   };
+
+  async function disableSuspect(folder: string) {
+    if (disabling) return;
+    disabling = true;
+    try {
+      await app.setEnabled(folder, false);
+      app.toast(`Turned off ${titleOf(folder)}.`, "ok");
+      app.dismissCrash();
+    } finally {
+      disabling = false;
+    }
+  }
+
+  async function copyExcerpt(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+      app.toast("Crash log copied — you can paste it to the mod author.", "ok");
+      setTimeout(() => (copied = false), 2000);
+    } catch {
+      app.toast("Couldn't copy automatically — select the log text to copy it.", "err");
+    }
+  }
 </script>
 
 {#if c}
-  <div class="crash">
+  <div class="banner err crash" role="alert">
     <div class="top">
-      <strong>💥 balatro crashed last time</strong>
-      <button class="x" onclick={() => app.dismissCrash()} aria-label="dismiss">✕</button>
-    </div>
-    {#if c.suspects.length}
-      <p>it looks like <b>{titleOf(c.suspects[0])}</b> caused it{c.suspects.length > 1 ? ` (also involved: ${c.suspects.slice(1).map(titleOf).join(", ")})` : ""}.</p>
-      <div class="row">
-        <button class="btn red sm" onclick={async () => { await app.setEnabled(c.suspects[0], false); app.toast(`turned off ${titleOf(c.suspects[0])}`); app.dismissCrash(); }}>
-          turn off {titleOf(c.suspects[0])}
-        </button>
-        <button class="btn ghost sm" onclick={() => (showLog = !showLog)}>{showLog ? "hide" : "show"} the error</button>
+      <span class="glyph" aria-hidden="true">
+        <Icon name="shield-alert" size={18} />
+      </span>
+
+      <div class="body">
+        <strong>Balatro crashed on its last run</strong>
+        {#if c.suspects.length}
+          <p>
+            Most likely caused by <span class="suspect">{titleOf(c.suspects[0])}</span>{#if c.suspects.length > 1}
+              <span class="also"> (also involved: {c.suspects.slice(1).map(titleOf).join(", ")})</span>
+            {/if}.
+          </p>
+        {:else}
+          <p>The crash log didn't identify a specific mod.</p>
+        {/if}
       </div>
-    {:else}
-      <p>couldn't tell which mod did it from the log.</p>
-      <button class="btn ghost sm" onclick={() => (showLog = !showLog)}>{showLog ? "hide" : "show"} the error</button>
-    {/if}
+
+      <button
+        type="button"
+        class="dismiss"
+        aria-label="Dismiss crash report"
+        title="Dismiss"
+        onclick={() => app.dismissCrash()}
+      >
+        <Icon name="x" size={16} />
+      </button>
+    </div>
+
+    <div class="row">
+      {#if c.suspects.length}
+        <button
+          type="button"
+          class="btn red sm"
+          class:loading={disabling}
+          disabled={disabling}
+          onclick={() => disableSuspect(c.suspects[0])}
+        >
+          {#if disabling}
+            <span class="spinner" aria-hidden="true"></span>
+            <span>Disabling...</span>
+          {:else}
+            <Icon name="minus" size={14} />
+            <span>Turn off {titleOf(c.suspects[0])}</span>
+          {/if}
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        class="btn ghost sm toggle-log"
+        class:open={showLog}
+        aria-expanded={showLog}
+        onclick={() => (showLog = !showLog)}
+      >
+        <span>{showLog ? "Hide error log" : "Show error log"}</span>
+        <Icon name="chevron-down" size={14} />
+      </button>
+    </div>
+
     {#if showLog}
-      <pre>{c.excerpt}</pre>
-      <button class="btn ghost sm" onclick={() => navigator.clipboard.writeText(c.excerpt).then(() => app.toast("copied, paste it to the mod's author"))}>copy error</button>
+      <div class="log-box">
+        <div class="log-head">
+          <span class="section-title">Lovely crash excerpt</span>
+          <button
+            type="button"
+            class="btn ghost sm"
+            onclick={() => copyExcerpt(c.excerpt)}
+          >
+            <Icon name={copied ? "check" : "copy"} size={14} />
+            <span>{copied ? "Copied" : "Copy error"}</span>
+          </button>
+        </div>
+        <pre class="mono">{c.excerpt}</pre>
+      </div>
     {/if}
   </div>
 {/if}
 
 <style>
-  .crash { margin: 14px 20px 0; background: #2d1a1a; border: 1px solid #6b2a2a; border-radius: 14px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
-  .top { display: flex; justify-content: space-between; }
-  p { margin: 0; color: var(--text-2); }
-  .row { display: flex; gap: 8px; }
-  .x { background: none; border: none; color: var(--muted); cursor: pointer; }
-  pre { background: var(--bg); border-radius: 8px; padding: 10px; max-height: 260px; overflow: auto; font-size: 0.78rem; margin: 0; white-space: pre-wrap; }
+  .crash {
+    margin: 14px 20px 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 14px 16px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .top {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .glyph {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm);
+    background: var(--red-soft);
+    border: 1px solid var(--red-border);
+    color: var(--red-text);
+    display: grid;
+    place-items: center;
+    flex: none;
+    margin-top: 1px;
+  }
+
+  .body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .body strong {
+    display: block;
+    color: var(--text);
+    font-size: 0.94rem;
+  }
+
+  .body p {
+    margin: 3px 0 0;
+    color: var(--text-2);
+    font-size: 0.87rem;
+    line-height: 1.45;
+  }
+
+  .suspect {
+    font-weight: 700;
+    color: var(--red-text);
+  }
+
+  .also {
+    color: var(--muted);
+  }
+
+  .dismiss {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    margin: -4px -4px 0 0;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .dismiss:hover {
+    background: rgb(255 255 255 / 0.08);
+    color: var(--text);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-left: 46px;
+  }
+
+  .toggle-log :global(.bmm-icon) {
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+
+  .toggle-log.open :global(.bmm-icon) {
+    transform: rotate(180deg);
+  }
+
+  .log-box {
+    margin-left: 46px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+
+  .log-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--bg-2);
+    border-bottom: 1px solid var(--line);
+  }
+
+  pre {
+    margin: 0;
+    padding: 12px;
+    max-height: 260px;
+    overflow: auto;
+    font-size: 0.78rem;
+    line-height: 1.5;
+    color: var(--text-2);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  @media (max-width: 960px) {
+    .crash {
+      margin-left: 14px;
+      margin-right: 14px;
+    }
+  }
+
+  @media (max-width: 620px) {
+    .row,
+    .log-box {
+      padding-left: 0;
+      margin-left: 0;
+    }
+  }
 </style>
