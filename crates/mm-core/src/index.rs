@@ -10,6 +10,7 @@ use crate::{Error, Result};
 
 pub const STEAMODDED_ID: &str = "bmi:Steamodded@smods";
 pub const TALISMAN_ID: &str = "builtin:talisman";
+pub const SPECTRALLIB_ID: &str = "builtin:spectrallib";
 const THUNDERSTORE_URL: &str = "https://thunderstore.io/c/balatro/api/v1/package/";
 
 // ---------------------------------------------------------------------------
@@ -384,6 +385,40 @@ pub fn builtin_entries() -> Vec<ModEntry> {
             mod_ids: vec!["Cryptid".into()],
             ..Default::default()
         },
+        ModEntry {
+            id: SPECTRALLIB_ID.into(),
+            source: Source::Builtin,
+            title: "Spectrallib".into(),
+            author: "SpectralPack".into(),
+            summary: "Shared library used by Entropy and other SpectralPack mods.".into(),
+            categories: vec!["API".into(), "Technical".into()],
+            version: "main".into(),
+            download_url: "https://github.com/SpectralPack/Spectrallib/archive/refs/heads/main.zip"
+                .into(),
+            repo: Some("https://github.com/SpectralPack/Spectrallib".into()),
+            folder_name: Some("Spectrallib".into()),
+            requires: vec![STEAMODDED_ID.into()],
+            mod_ids: vec!["Spectrallib".into()],
+            ..Default::default()
+        },
+        ModEntry {
+            // started as a Cryptid addon; now standalone on top of Spectrallib
+            id: "builtin:entropy".into(),
+            source: Source::Builtin,
+            title: "Entropy".into(),
+            author: "Ruby".into(),
+            summary: "A chaotic mod focused on inverted consumables and expanding on \
+                      vanilla mechanics."
+                .into(),
+            categories: vec!["Content".into()],
+            version: "main".into(),
+            download_url: "https://github.com/lord-ruby/Entropy/archive/refs/heads/main.zip".into(),
+            repo: Some("https://github.com/lord-ruby/Entropy".into()),
+            folder_name: Some("Entropy".into()),
+            requires: vec![STEAMODDED_ID.into(), SPECTRALLIB_ID.into()],
+            mod_ids: vec!["entr".into()],
+            ..Default::default()
+        },
     ]
 }
 
@@ -631,5 +666,22 @@ mod tests {
             .map(|m| m.id.clone())
             .collect();
         assert_eq!(plan, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn entropy_pulls_in_spectrallib_and_steamodded() {
+        let smods = ModEntry {
+            id: STEAMODDED_ID.into(),
+            ..Default::default()
+        };
+        let idx = combine(vec![vec![smods], builtin_entries()]);
+        let plan: Vec<_> = install_plan(&idx, "builtin:entropy")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(plan.contains(&STEAMODDED_ID));
+        assert!(plan.contains(&SPECTRALLIB_ID));
+        assert_eq!(plan.last(), Some(&"builtin:entropy"));
     }
 }
