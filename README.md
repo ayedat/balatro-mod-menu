@@ -56,8 +56,8 @@ Download the installer for your platform from the [latest release](https://githu
 | Platform | File |
 | --- | --- |
 | Windows 10 and 11 | `…_x64-setup.exe` (recommended) or `…_x64_en-US.msi` |
+| macOS (Intel and Apple Silicon) | `…_universal.dmg` |
 | Linux | `.AppImage`, `.deb` or `.rpm` |
-| macOS (Intel and Apple Silicon) | `.dmg` (coming soon) |
 
 Once installed, the app checks for its own updates every time it starts.
 
