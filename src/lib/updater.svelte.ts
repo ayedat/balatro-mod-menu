@@ -5,17 +5,36 @@ import { app } from "./state.svelte";
 type Update = Awaited<ReturnType<typeof import("@tauri-apps/plugin-updater").check>>;
 
 class Updater {
-  update = $state<NonNullable<Update> | null>(null);
+  // Update is a class instance with native methods; keep it raw (unproxied).
+  update = $state.raw<NonNullable<Update> | null>(null);
   checking = $state(false);
   installing = $state(false);
   progress = $state(0);
   lastError = $state<string | null>(null);
+
+  #scheduled = false;
+
+  /** Defer background update check until after first paint / idle. */
+  scheduleCheck(delayMs = 1500) {
+    if (!inTauriApp || this.#scheduled) return;
+    this.#scheduled = true;
+    if (typeof window === "undefined") return;
+    const run = () => void this.check(false);
+    const ric = (
+      window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
+    ).requestIdleCallback;
+    setTimeout(() => {
+      if (ric) ric(run, { timeout: 2000 });
+      else run();
+    }, delayMs);
+  }
 
   async check(manual = false) {
     if (!inTauriApp) {
       if (manual) app.toast("updates only work in the installed app");
       return;
     }
+    if (this.checking) return;
     this.checking = true;
     this.lastError = null;
     try {
