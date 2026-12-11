@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, errText } from "./api";
   import LovelyCard from "./LovelyCard.svelte";
+  import SetupBackupSection from "./SetupBackupSection.svelte";
   import { app, timeAgo } from "./state.svelte";
   import type { Backup, Settings } from "./types";
   import { updater } from "./updater.svelte";
@@ -12,6 +13,10 @@
   let showAllBackups = $state(false);
 
   const loadBackups = () => api.backupsList().then((b) => (backups = b)).catch(() => {});
+  const onSetupRestored = () => {
+    loadBackups();
+    api.getSettings().then((v) => (s = v)).catch(() => {});
+  };
   $effect(() => {
     loadBackups();
   });
@@ -155,6 +160,8 @@
     {#if backups.length > 5}<button class="linkish" onclick={() => (showAllBackups = !showAllBackups)}>{showAllBackups ? "show fewer" : `show all ${backups.length}`}</button>{/if}
   {/if}
 </section>
+
+<SetupBackupSection onrestored={onSetupRestored} />
 
 <p class="muted foot">version {st?.version} · mod list from the community Balatro Mod Index and Thunderstore</p>
 

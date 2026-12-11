@@ -14,6 +14,7 @@ pub mod manifest;
 pub mod model;
 pub mod modpack;
 pub mod saves;
+pub mod snapshot;
 
 pub use error::{Error, Result};
 

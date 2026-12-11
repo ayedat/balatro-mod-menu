@@ -1,5 +1,16 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import type { DiagnosticIssue, DiagnosticReport, InstalledMod, ModIndex, Settings, Status } from "./types";
+import type {
+  DiagnosticIssue,
+  DiagnosticReport,
+  InstalledMod,
+  ModIndex,
+  RestoreOptions,
+  RestoreReport,
+  Settings,
+  SnapshotExportResult,
+  SnapshotPreview,
+  Status,
+} from "./types";
 
 let installed: InstalledMod[] = [];
 let settings: Settings = {
@@ -107,6 +118,60 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r({ installed: ["a", "b"], missing: [], not_found: [], turned_off: ["Old"] });
     case "backups_list":
       return r([{ file: "1.zip", created_at: Date.now() / 1000 - 3600, label: "before installing Cryptid", size: 40960 }, { file: "2.zip", created_at: Date.now() / 1000 - 86400, label: "made by hand", size: 39000 }]);
+    case "setup_backup_export": {
+      const includeSaves = Boolean(args.includeSaves);
+      const now = Math.floor(Date.now() / 1000);
+      const filename = "balatro-setup-dev.bmmbackup";
+      return r({
+        path: `C:/Users/you/Downloads/${filename}`,
+        filename,
+        created_at: now,
+        size_bytes: includeSaves ? 184320 : 12288,
+        mod_count: installed.length,
+        config_count: 2,
+        modpack_count: packs.length,
+        profile_count: profiles.length,
+        includes_saves: includeSaves,
+      } satisfies SnapshotExportResult);
+    }
+    case "setup_backup_inspect": {
+      const dataB64 = String(args.dataB64 ?? "");
+      if (!dataB64) throw "backup file is empty";
+      const approxBytes = Math.floor((dataB64.length * 3) / 4);
+      return r({
+        created_at: Math.floor(Date.now() / 1000) - 7200,
+        active_profile: active,
+        total_mods: Math.max(3, installed.length + 2),
+        enabled_mods: Math.max(2, installed.filter((m) => m.enabled).length + 1),
+        already_installed_mods: installed.length,
+        missing_installable_mods: ["Cryptid", "Handy"],
+        unlisted_mods: ["CustomLocalMod"],
+        config_count: 2,
+        modpack_count: Math.max(1, packs.length),
+        profile_count: profiles.length,
+        favorites_count: Math.max(2, settings.favorites.length),
+        has_saves: true,
+        archive_bytes: approxBytes,
+      } satisfies SnapshotPreview);
+    }
+    case "setup_backup_restore": {
+      await wait(400);
+      const opts = (args.options ?? {}) as RestoreOptions;
+      return r({
+        mods_installed: opts.install_missing_mods ? ["Cryptid", "Handy"] : [],
+        mods_failed: [],
+        states_applied: opts.restore_enabled_states ? Math.max(2, installed.length) : 0,
+        configs_restored: opts.restore_configs ? 2 : 0,
+        modpacks_restored: opts.restore_modpacks ? 1 : 0,
+        profiles_restored: opts.restore_profiles ? profiles.length : 0,
+        saves_restored: Boolean(opts.restore_saves),
+        settings_restored: Boolean(opts.restore_settings),
+        safety_backup_created: Boolean(opts.restore_saves),
+        warnings: opts.install_missing_mods
+          ? ["skipped unlisted mod 'CustomLocalMod' (not in mod index; install manually)"]
+          : [],
+      } satisfies RestoreReport);
+    }
     case "profiles_list":
       return r({ profiles, active });
     case "profile_create":

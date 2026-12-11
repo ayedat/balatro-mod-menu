@@ -11,7 +11,11 @@ import type {
   Modpack,
   PackReport,
   Profile,
+  RestoreOptions,
+  RestoreReport,
   Settings,
+  SnapshotExportResult,
+  SnapshotPreview,
   Status,
 } from "./types";
 
@@ -57,6 +61,11 @@ export const api = {
   backupsList: () => call<Backup[]>("backups_list"),
   backupNow: () => call<Backup>("backup_now"),
   backupRestore: (file: string) => call<void>("backup_restore", { file }),
+  setupBackupExport: (includeSaves: boolean) =>
+    call<SnapshotExportResult>("setup_backup_export", { includeSaves }),
+  setupBackupInspect: (dataB64: string) => call<SnapshotPreview>("setup_backup_inspect", { dataB64 }),
+  setupBackupRestore: (dataB64: string, options: RestoreOptions) =>
+    call<RestoreReport>("setup_backup_restore", { dataB64, options }),
   profilesList: () => call<{ profiles: Profile[]; active?: string | null }>("profiles_list"),
   profileCreate: (name: string) => call<Profile>("profile_create", { name }),
   profileSwitch: (name: string) => call<string[]>("profile_switch", { name }),

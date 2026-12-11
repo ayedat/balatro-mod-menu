@@ -13,6 +13,9 @@ use mm_core::luatable::Lua;
 use mm_core::model::{ModIndex, now_unix};
 use mm_core::modpack::{self, Modpack};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
+use mm_core::snapshot::{
+    self, RestoreOptions, RestoreReport, SnapshotDirs, SnapshotExportResult, SnapshotPreview,
+};
 use mm_core::{Error, Result, index};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -329,6 +332,55 @@ fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
     saves::restore(&state.mods_dir()?, &file)
 }
 
+// ----- full setup backups (.bmmbackup) -----
+
+#[tauri::command]
+fn setup_backup_export(
+    include_saves: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SnapshotExportResult> {
+    let mods_dir = state.mods_dir()?;
+    let dirs = SnapshotDirs::for_app(mods_dir);
+    let settings = state.settings();
+    let idx = state.cached_index().unwrap_or_default();
+    let dest = snapshot::default_export_dir()?;
+    let res = snapshot::export_snapshot_to_file(&dirs, &settings, &idx, include_saves, &dest)?;
+    let _ = app.opener().reveal_item_in_dir(std::path::Path::new(&res.path));
+    Ok(res)
+}
+
+#[tauri::command]
+fn setup_backup_inspect(data_b64: String, state: State<'_, AppState>) -> Result<SnapshotPreview> {
+    let bytes = snapshot::decode_base64(&data_b64)?;
+    let idx = state.cached_index().unwrap_or_default();
+    let installed = match state.paths().mods_dir {
+        Some(d) => install::list_installed(&d)?,
+        None => vec![],
+    };
+    snapshot::inspect_snapshot(&bytes, &idx, &installed)
+}
+
+#[tauri::command]
+async fn setup_backup_restore(
+    data_b64: String,
+    options: RestoreOptions,
+    state: State<'_, AppState>,
+) -> Result<RestoreReport> {
+    let bytes = snapshot::decode_base64(&data_b64)?;
+    let dirs = SnapshotDirs::for_app(state.mods_dir()?);
+    let idx = state.cached_index().unwrap_or_default();
+    let current_settings = state.settings();
+    let (report, updated_settings) =
+        snapshot::restore_snapshot(&state.client, &bytes, &dirs, &idx, &current_settings, &options)
+            .await?;
+    if report.settings_restored {
+        updated_settings.save()?;
+        *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = updated_settings;
+    }
+    Ok(report)
+}
+
 // ----- profiles -----
 
 #[derive(Serialize)]
@@ -479,6 +531,9 @@ pub fn run() {
             backups_list,
             backup_now,
             backup_restore,
+            setup_backup_export,
+            setup_backup_inspect,
+            setup_backup_restore,
             profiles_list,
             profile_create,
             profile_switch,

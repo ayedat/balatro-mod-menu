@@ -183,3 +183,54 @@ export interface DiagnosticReport {
   summary: DiagnosticSummary;
   issues: DiagnosticIssue[];
 }
+
+export interface SnapshotExportResult {
+  path: string;
+  filename: string;
+  created_at: number;
+  size_bytes: number;
+  mod_count: number;
+  config_count: number;
+  modpack_count: number;
+  profile_count: number;
+  includes_saves: boolean;
+}
+
+export interface SnapshotPreview {
+  created_at: number;
+  active_profile?: string | null;
+  total_mods: number;
+  enabled_mods: number;
+  already_installed_mods: number;
+  missing_installable_mods: string[];
+  unlisted_mods: string[];
+  config_count: number;
+  modpack_count: number;
+  profile_count: number;
+  favorites_count: number;
+  has_saves: boolean;
+  archive_bytes: number;
+}
+
+export interface RestoreOptions {
+  restore_settings: boolean;
+  restore_configs: boolean;
+  restore_modpacks: boolean;
+  restore_profiles: boolean;
+  restore_enabled_states: boolean;
+  install_missing_mods: boolean;
+  restore_saves: boolean;
+}
+
+export interface RestoreReport {
+  mods_installed: string[];
+  mods_failed: string[];
+  states_applied: number;
+  configs_restored: number;
+  modpacks_restored: number;
+  profiles_restored: number;
+  saves_restored: boolean;
+  settings_restored: boolean;
+  safety_backup_created: boolean;
+  warnings: string[];
+}
