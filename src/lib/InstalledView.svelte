@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from "./api";
+  import { api, errText } from "./api";
   import ModConfigDialog from "./ModConfigDialog.svelte";
   import { app } from "./state.svelte";
   import type { InstalledMod, ModEntry } from "./types";
@@ -14,7 +14,8 @@
   async function addLink(e: SubmitEvent) {
     e.preventDefault();
     const url = link.trim();
-    if (url && (await app.installFromUrl(url))) link = "";
+    if (!url || linkBusy) return;
+    if (await app.installFromUrl(url)) link = "";
   }
 
   const rows = $derived(
@@ -36,9 +37,11 @@
   </p>
   <div class="actions">
     {#if app.updates.length}
-      <button class="btn gold" onclick={() => app.updateAll()}>update all ({app.updates.length})</button>
+      <button class="btn gold" disabled={app.updatingAll} onclick={() => app.updateAll()}>
+        {app.updatingAll ? "updating..." : `update all (${app.updates.length})`}
+      </button>
     {/if}
-    <button class="btn ghost" onclick={() => api.openModsFolder()}>open mods folder</button>
+    <button class="btn ghost" onclick={() => api.openModsFolder().catch((e) => app.toast(errText(e), "err"))}>open mods folder</button>
   </div>
 </div>
 
@@ -56,7 +59,7 @@
     {#each rows as r (r.i.folder)}
       <li class:off={!r.i.enabled}>
         <label class="switch" title={r.i.enabled ? "turn off" : "turn on"}>
-          <input type="checkbox" checked={r.i.enabled} onchange={(e) => app.setEnabled(r.i.folder, e.currentTarget.checked)} />
+          <input type="checkbox" checked={r.i.enabled} disabled={!!app.busy[r.i.folder] || (!!r.entry && !!app.busy[r.entry.id])} onchange={(e) => app.setEnabled(r.i.folder, e.currentTarget.checked)} />
           <span></span>
         </label>
         <div class="name">
@@ -71,16 +74,16 @@
           </small>
         </div>
         {#if r.update}
-          <button class="btn gold sm" disabled={!!app.busy[r.entry!.id]} onclick={() => app.install(r.entry!.id)}>
+          <button class="btn gold sm" disabled={!!app.busy[r.entry!.id] || !!app.busy[r.i.folder]} onclick={() => app.install(r.entry!.id)}>
             {app.busy[r.entry!.id] ? "updating..." : `update to ${r.entry!.version}`}
           </button>
         {/if}
         <button class="btn ghost sm" title="mod settings" onclick={() => (configFor = { folder: r.i.folder, title: r.title })}>⚙</button>
         {#if confirming === r.i.folder}
-          <button class="btn red sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>really remove?</button>
+          <button class="btn red sm" disabled={!!app.busy[r.i.folder] || (!!r.entry && !!app.busy[r.entry.id])} onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>really remove?</button>
           <button class="btn ghost sm" onclick={() => (confirming = null)}>cancel</button>
         {:else}
-          <button class="btn ghost sm" disabled={!!app.busy[r.i.folder]} onclick={() => (confirming = r.i.folder)}>remove</button>
+          <button class="btn ghost sm" disabled={!!app.busy[r.i.folder] || (!!r.entry && !!app.busy[r.entry.id])} onclick={() => (confirming = r.i.folder)}>remove</button>
         {/if}
       </li>
     {/each}
