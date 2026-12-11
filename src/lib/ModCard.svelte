@@ -11,13 +11,15 @@
   const modState = $derived(app.state(mod));
   const primaryCategory = $derived(mod.categories[0]);
 
-  /** Strip common markdown syntax so card summaries render cleanly as plain text. */
+  /** Strip common markdown syntax (including truncated trailing links) for plain-text card summaries. */
   function plainSummary(raw: string): string {
     if (!raw) return "";
     return raw
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*$/g, "$1")
       .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+      .replace(/\[([^\]]+)\](?=\s*(?:\.\.\.|…|$))/g, "$1")
       .replace(/`([^`]+)`/g, "$1")
       .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
       .replace(/(^|[^\w])\*([^*]+)\*(?!\w)/g, "$1$2")
