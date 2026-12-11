@@ -1,8 +1,8 @@
 //! Save backups, profiles, mod settings and crash logs: everything that lives
 //! in Balatro's own folder (the parent of the Mods folder).
 
-use std::collections::HashSet;
-use std::io::{Cursor, Read, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,6 +16,7 @@ use crate::{Error, Result};
 /// between profiles.
 const SLOTS: &[&str] = &["1", "2", "3"];
 const KEEP_BACKUPS: usize = 30;
+const IO_BUF_SIZE: usize = 64 * 1024;
 const MAX_BACKUP_BYTES: u64 = 128 * 1024 * 1024;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -54,6 +55,46 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_buffered(src: &mut impl Read, dst: &mut impl Write, buf: &mut [u8]) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    loop {
+        let n = src.read(buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        dst.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+/// Copy at most `max` bytes. Returns `Ok(max + 1)` when the source is longer,
+/// without writing the overflowing chunk.
+fn copy_capped(
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    buf: &mut [u8],
+    max: u64,
+) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    loop {
+        let room = max.saturating_add(1).saturating_sub(total);
+        if room == 0 {
+            return Ok(total);
+        }
+        let want = room.min(buf.len() as u64) as usize;
+        let n = src.read(&mut buf[..want])?;
+        if n == 0 {
+            return Ok(total);
+        }
+        let n64 = n as u64;
+        if total.saturating_add(n64) > max {
+            return Ok(max.saturating_add(1));
+        }
+        dst.write_all(&buf[..n])?;
+        total += n64;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Backups
 // ---------------------------------------------------------------------------
@@ -66,11 +107,25 @@ pub struct Backup {
     pub size: u64,
 }
 
-fn add_dir_to_zip<W: Write + std::io::Seek>(
+fn add_file_to_zip<W: Write + Seek>(
+    z: &mut zip::ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
+    rel: &str,
+    path: &Path,
+    buf: &mut [u8],
+) -> Result<()> {
+    z.start_file(rel, opts)?;
+    let mut src = std::fs::File::open(path)?;
+    copy_buffered(&mut src, z, buf)?;
+    Ok(())
+}
+
+fn add_dir_to_zip<W: Write + Seek>(
     z: &mut zip::ZipWriter<W>,
     opts: zip::write::SimpleFileOptions,
     dir: &Path,
     prefix: &str,
+    buf: &mut [u8],
 ) -> Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
@@ -80,34 +135,37 @@ fn add_dir_to_zip<W: Write + std::io::Seek>(
         }
         let rel = format!("{prefix}/{}", e.file_name().to_string_lossy());
         if ft.is_dir() {
-            add_dir_to_zip(z, opts, &e.path(), &rel)?;
+            add_dir_to_zip(z, opts, &e.path(), &rel, buf)?;
         } else if ft.is_file() {
-            z.start_file(&rel, opts)?;
-            z.write_all(&std::fs::read(e.path())?)?;
+            add_file_to_zip(z, opts, &rel, &e.path(), buf)?;
         }
     }
     Ok(())
 }
 
-fn zip_saves(root: &Path) -> Result<Vec<u8>> {
-    let mut buf = Cursor::new(Vec::new());
-    {
-        let mut z = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        if root.join("settings.jkr").is_file() {
-            z.start_file("settings.jkr", opts)?;
-            z.write_all(&std::fs::read(root.join("settings.jkr"))?)?;
-        }
-        for slot in SLOTS {
-            let dir = root.join(slot);
-            if dir.is_dir() {
-                add_dir_to_zip(&mut z, opts, &dir, slot)?;
-            }
-        }
-        z.finish()?;
+/// Stream save slots into `dest`. Memory stays at the 64 KiB copy buffer.
+fn zip_saves_to_file(root: &Path, dest: &Path) -> Result<u64> {
+    let file = std::fs::File::create(dest)?;
+    let writer = BufWriter::with_capacity(IO_BUF_SIZE, file);
+    let mut z = zip::ZipWriter::new(writer);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut copy_buf = vec![0u8; IO_BUF_SIZE];
+
+    let settings = root.join("settings.jkr");
+    if settings.is_file() {
+        add_file_to_zip(&mut z, opts, "settings.jkr", &settings, &mut copy_buf)?;
     }
-    Ok(buf.into_inner())
+    for slot in SLOTS {
+        let dir = root.join(slot);
+        if dir.is_dir() {
+            add_dir_to_zip(&mut z, opts, &dir, slot, &mut copy_buf)?;
+        }
+    }
+    let mut writer = z.finish()?;
+    writer.flush()?;
+    let file = writer.into_inner().map_err(|e| e.into_error())?;
+    Ok(file.metadata()?.len())
 }
 
 fn backups_dir() -> PathBuf {
@@ -133,9 +191,15 @@ pub fn backup(mods_dir: &Path, label: &str) -> Result<Backup> {
     backup_to(&backups_dir(), mods_dir, label)
 }
 
+/// Async wrapper for [`backup`] off the Tokio worker threads.
+pub async fn backup_async(mods_dir: PathBuf, label: String) -> Result<Backup> {
+    tokio::task::spawn_blocking(move || backup(&mods_dir, &label))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+}
+
 pub fn backup_to(dir: &Path, mods_dir: &Path, label: &str) -> Result<Backup> {
     let root = save_root(mods_dir)?;
-    let data = zip_saves(&root)?;
     std::fs::create_dir_all(dir)?;
     let ts = now_unix();
     let slug: String = label
@@ -162,22 +226,54 @@ pub fn backup_to(dir: &Path, mods_dir: &Path, label: &str) -> Result<Backup> {
         seq += 1;
         name = format!("{ts}-{seq}_{slug}.zip");
     }
-    crate::write_atomic(&dir.join(format!("{name}.label")), label.as_bytes())?;
-    crate::write_atomic(&dir.join(&name), &data)?;
+
+    let tmp_zip = unique_temp_path(dir, "backup");
+    let size = match zip_saves_to_file(&root, &tmp_zip) {
+        Ok(sz) => sz,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_zip);
+            return Err(e);
+        }
+    };
+    let final_zip = dir.join(&name);
+    if std::fs::rename(&tmp_zip, &final_zip).is_err() {
+        let res = std::fs::copy(&tmp_zip, &final_zip);
+        let _ = std::fs::remove_file(&tmp_zip);
+        res?;
+    }
+    if let Err(e) = crate::write_atomic(&dir.join(format!("{name}.label")), label.as_bytes()) {
+        let _ = std::fs::remove_file(&final_zip);
+        return Err(e);
+    }
     prune(dir);
     Ok(Backup {
         file: name,
         created_at: ts,
         label: label.into(),
-        size: data.len() as u64,
+        size,
     })
 }
 
+/// Drop the oldest backups past [`KEEP_BACKUPS`]. Ordering uses the numeric
+/// same-second sequence, and label files are not read.
 fn prune(dir: &Path) {
-    let list = list_in(dir);
-    for b in list.into_iter().skip(KEEP_BACKUPS) {
-        let _ = std::fs::remove_file(dir.join(&b.file));
-        let _ = std::fs::remove_file(dir.join(format!("{}.label", b.file)));
+    let mut entries: Vec<(i64, u64, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let (created_at, seq) = parse_backup_ts_seq(&file)?;
+            Some((created_at, seq, file))
+        })
+        .collect();
+    if entries.len() <= KEEP_BACKUPS {
+        return;
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+    for (_, _, file) in entries.into_iter().skip(KEEP_BACKUPS) {
+        let _ = std::fs::remove_file(dir.join(&file));
+        let _ = std::fs::remove_file(dir.join(format!("{file}.label")));
     }
 }
 
@@ -185,25 +281,44 @@ pub fn list_backups() -> Vec<Backup> {
     list_in(&backups_dir())
 }
 
+/// Async wrapper for [`list_backups`] off the Tokio worker threads.
+pub async fn list_backups_async() -> Result<Vec<Backup>> {
+    tokio::task::spawn_blocking(list_backups)
+        .await
+        .map_err(|e| Error::msg(e.to_string()))
+}
+
 fn list_in(dir: &Path) -> Vec<Backup> {
-    let mut out: Vec<(u64, Backup)> = std::fs::read_dir(dir)
+    let mut zips: Vec<(String, i64, u64, u64)> = Vec::new();
+    let mut labels: HashSet<String> = HashSet::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let file = e.file_name().to_string_lossy().into_owned();
+        if let Some(base) = file.strip_suffix(".label") {
+            labels.insert(base.to_owned());
+            continue;
+        }
+        if let Some((created_at, seq)) = parse_backup_ts_seq(&file) {
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            zips.push((file, created_at, seq, size));
+        }
+    }
+    let mut out: Vec<(u64, Backup)> = zips
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let file = e.file_name().to_string_lossy().to_string();
-            let (created_at, seq) = parse_backup_ts_seq(&file)?;
-            let label =
-                std::fs::read_to_string(dir.join(format!("{file}.label"))).unwrap_or_default();
-            Some((
+        .map(|(file, created_at, seq, size)| {
+            let label = if labels.contains(&file) {
+                std::fs::read_to_string(dir.join(format!("{file}.label"))).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            (
                 seq,
                 Backup {
-                    size: e.metadata().map(|m| m.len()).unwrap_or(0),
                     file,
                     created_at,
                     label,
+                    size,
                 },
-            ))
+            )
         })
         .collect();
     out.sort_by(|(sa, a), (sb, b)| {
@@ -254,31 +369,63 @@ fn is_allowed_save_entry(rel: &Path) -> bool {
         .is_some_and(|s| SLOTS.contains(&s))
 }
 
-fn unpack_backup_zip(data: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>> {
-    let mut z = zip::ZipArchive::new(Cursor::new(data))?;
-    let mut files = Vec::new();
+/// Stream allowed entries into `stage`, enforcing the allowlist and the 128 MiB
+/// cap. Nothing under the live save root is modified. `Ok(true)` means the
+/// archive contains `settings.jkr`.
+fn stage_backup_zip(zip_file: std::fs::File, stage: &Path) -> Result<bool> {
+    let mut z = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_SIZE, zip_file))?;
+    std::fs::create_dir_all(stage)?;
     let mut total: u64 = 0;
+    let mut has_settings = false;
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    created_dirs.insert(stage.to_path_buf());
+    let mut copy_buf = vec![0u8; IO_BUF_SIZE];
+
     for i in 0..z.len() {
-        let f = z.by_index(i)?;
+        let mut f = z.by_index(i)?;
+        if f.is_symlink() || f.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+            return Err(Error::msg("that backup contains an unsafe path"));
+        }
         if f.is_dir() {
             continue;
         }
-        let Some(rel) = f.enclosed_name() else {
-            return Err(Error::msg("that backup contains an unsafe path"));
+        let rel = {
+            let name = f
+                .name()
+                .map_err(|_| Error::msg("that backup contains an unsafe path"))?;
+            if name.contains(':') || name.contains('\0') {
+                return Err(Error::msg("that backup contains an unsafe path"));
+            }
+            let Some(enclosed) = f.enclosed_name() else {
+                return Err(Error::msg("that backup contains an unsafe path"));
+            };
+            if !is_allowed_save_entry(&enclosed) {
+                return Err(Error::msg("that backup contains unexpected files"));
+            }
+            enclosed
         };
-        if !is_allowed_save_entry(&rel) {
-            return Err(Error::msg("that backup contains unexpected files"));
+        if rel.as_os_str() == "settings.jkr" {
+            has_settings = true;
+        }
+        let out = stage.join(&rel);
+        if !out.starts_with(stage) {
+            return Err(Error::msg("that backup contains an unsafe path"));
+        }
+        if let Some(parent) = out.parent()
+            && created_dirs.insert(parent.to_path_buf())
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let remaining = MAX_BACKUP_BYTES.saturating_sub(total);
-        let mut buf = Vec::new();
-        f.take(remaining + 1).read_to_end(&mut buf)?;
-        if buf.len() as u64 > remaining {
+        let mut dst = BufWriter::with_capacity(IO_BUF_SIZE, std::fs::File::create(&out)?);
+        let written = copy_capped(&mut f, &mut dst, &mut copy_buf, remaining)?;
+        dst.flush()?;
+        if written > remaining {
             return Err(Error::msg("that backup is too large"));
         }
-        total += buf.len() as u64;
-        files.push((rel, buf));
+        total += written;
     }
-    Ok(files)
+    Ok(has_settings)
 }
 
 /// Move live save slots (and optionally `settings.jkr`) into a rollback dir
@@ -344,23 +491,55 @@ pub fn restore(mods_dir: &Path, file: &str) -> Result<()> {
     restore_from(&backups_dir(), mods_dir, file)
 }
 
+/// Async wrapper for [`restore`] off the Tokio worker threads.
+pub async fn restore_async(mods_dir: PathBuf, file: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || restore(&mods_dir, &file))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+}
+
 pub fn restore_from(dir: &Path, mods_dir: &Path, file: &str) -> Result<()> {
     validate_backup_name(file)?;
-    let data = std::fs::read(dir.join(file)).map_err(|_| Error::msg("that backup is gone"))?;
-    // Validate and unpack the entire backup BEFORE making a safety backup or touching live saves.
-    let entries = unpack_backup_zip(&data)?;
-    backup_to(dir, mods_dir, "before restoring a backup")?;
     let root = save_root(mods_dir)?;
-    let has_settings = entries
-        .iter()
-        .any(|(rel, _)| rel == Path::new("settings.jkr"));
-    replace_saves_with_rollback(&root, has_settings, || {
-        for (rel, buf) in &entries {
-            let out = root.join(rel);
-            crate::write_atomic(&out, buf)?;
+    std::fs::create_dir_all(&root)?;
+    // Stage and fully validate before backup_to or any change to live slots.
+    let stage = unique_temp_path(&root, "mm-restore-stage");
+    let staged = (|| -> Result<bool> {
+        let zip_file = std::fs::File::open(dir.join(file))
+            .map_err(|_| Error::msg("that backup is gone"))?;
+        stage_backup_zip(zip_file, &stage)
+    })();
+    let has_settings = match staged {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+    };
+    if let Err(e) = backup_to(dir, mods_dir, "before restoring a backup") {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    let result = replace_saves_with_rollback(&root, has_settings, || {
+        for slot in SLOTS {
+            let from = stage.join(slot);
+            if from.exists() {
+                std::fs::rename(&from, root.join(slot))?;
+            }
+        }
+        let settings = stage.join("settings.jkr");
+        if settings.is_file() {
+            let dest = root.join("settings.jkr");
+            let mut src = std::fs::File::open(&settings)?;
+            let mut dst = BufWriter::with_capacity(IO_BUF_SIZE, std::fs::File::create(&dest)?);
+            let mut buf = vec![0u8; IO_BUF_SIZE];
+            copy_buffered(&mut src, &mut dst, &mut buf)?;
+            dst.flush()?;
         }
         Ok(())
-    })
+    });
+    let _ = std::fs::remove_dir_all(&stage);
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +626,9 @@ impl Profiles {
 
     fn is_same_profile(a: &str, b: &str) -> bool {
         a.trim() == b.trim()
-            || safe_name(a).ok().is_some_and(|sa| safe_name(b).ok().as_deref() == Some(sa.as_str()))
+            || safe_name(a)
+                .ok()
+                .is_some_and(|sa| safe_name(b).ok().as_deref() == Some(sa.as_str()))
     }
 
     pub fn list(&self) -> Vec<Profile> {
@@ -455,6 +636,10 @@ impl Profiles {
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|e| {
+                e.file_type().is_ok_and(|t| t.is_dir())
+                    && e.file_name().to_str() != Some("_backups")
+            })
             .filter_map(|e| {
                 serde_json::from_slice(&std::fs::read(e.path().join("profile.json")).ok()?).ok()
             })
@@ -686,6 +871,24 @@ pub fn write_config(mods_dir: &Path, mod_id: &str, value: &crate::luatable::Lua)
     crate::write_atomic(&p, crate::luatable::to_source(value).as_bytes())
 }
 
+/// Async wrapper for [`read_config`] off the Tokio worker threads.
+pub async fn read_config_async(mods_dir: PathBuf, m: InstalledMod) -> Result<ModConfig> {
+    tokio::task::spawn_blocking(move || read_config(&mods_dir, &m))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+}
+
+/// Async wrapper for [`write_config`] off the Tokio worker threads.
+pub async fn write_config_async(
+    mods_dir: PathBuf,
+    mod_id: String,
+    value: crate::luatable::Lua,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || write_config(&mods_dir, &mod_id, &value))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+}
+
 // ---------------------------------------------------------------------------
 // Crash logs (lovely writes them to Mods/lovely/log)
 // ---------------------------------------------------------------------------
@@ -700,93 +903,71 @@ pub struct Crash {
     pub suspects: Vec<String>,
 }
 
-/// Look at the newest lovely log and report a crash if there is one.
-pub fn last_crash(mods_dir: &Path) -> Result<Option<Crash>> {
-    let dir = mods_dir.join("lovely").join("log");
-    let newest = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let p = e.path();
-            p.is_file()
-                && p.extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| x.eq_ignore_ascii_case("log"))
-        })
-        .max_by_key(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.file_name()));
-    let Some(log) = newest else { return Ok(None) };
-    let text = String::from_utf8_lossy(&std::fs::read(log.path())?).into_owned();
-    let installed = install::list_installed(mods_dir).unwrap_or_default();
-    let time = log
-        .metadata()
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    Ok(analyze(&text, &installed).map(|(excerpt, suspects)| Crash {
-        log_file: log.path().to_string_lossy().into_owned(),
-        time,
-        excerpt,
-        suspects,
-    }))
+const CRASH_MARKERS: &[&str] = &[
+    "Oops! The game crashed",
+    "stack traceback",
+    "[ERROR]",
+    "ERROR -",
+];
+
+fn norm_name(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_alphanumeric() {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
 }
 
-/// Find the crash in a log and which installed mods it mentions.
-pub fn analyze(text: &str, installed: &[InstalledMod]) -> Option<(String, Vec<String>)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines
-        .iter()
-        .rposition(|l| l.contains("Oops! The game crashed"))
-        .or_else(|| lines.iter().rposition(|l| l.contains("stack traceback")))
-        .or_else(|| {
-            lines
+fn folder_is_framework(folder: &str) -> bool {
+    let b = folder.as_bytes();
+    let starts = |prefix: &[u8]| {
+        b.len() >= prefix.len()
+            && b[..prefix.len()]
                 .iter()
-                .rposition(|l| l.contains("[ERROR]") || l.contains("ERROR -"))
-        })?;
-    let excerpt: Vec<&str> = lines[start..].iter().take(60).copied().collect();
-    let excerpt = excerpt.join("\n");
-
-    let norm = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
+                .zip(prefix)
+                .all(|(a, p)| a.to_ascii_lowercase() == *p)
     };
-    // what each installed mod is called in stack traces
-    let names: Vec<(String, HashSet<String>, bool)> = installed
-        .iter()
-        .map(|m| {
-            let mut n: HashSet<String> = HashSet::new();
-            let nf = norm(&m.folder);
-            if !nf.is_empty() {
-                n.insert(nf);
-            }
-            if let Some(man) = crate::manifest::find_manifest(&m.path) {
-                let ni = norm(&man.id);
-                if !ni.is_empty() {
-                    n.insert(ni);
-                }
-            }
-            let fl = m.folder.to_lowercase();
-            let is_framework = fl == "lovely"
-                || fl.starts_with("smods")
-                || fl.starts_with("steamodded")
-                || n.contains("steamodded")
-                || n.contains("smods");
-            (m.folder.clone(), n, is_framework)
-        })
-        .collect();
-    let mut hits: Vec<(String, usize)> = Vec::new();
+    folder.eq_ignore_ascii_case("lovely") || starts(b"smods") || starts(b"steamodded")
+}
+
+/// Extract up to 60 lines starting at the latest highest-priority crash marker.
+/// Scans with `str::rfind` so a clean log never gets split into a line vector.
+fn find_crash_excerpt(text: &str) -> Option<String> {
+    let pos = text
+        .rfind(CRASH_MARKERS[0])
+        .or_else(|| text.rfind(CRASH_MARKERS[1]))
+        .or_else(|| match (text.rfind(CRASH_MARKERS[2]), text.rfind(CRASH_MARKERS[3])) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        })?;
+    let line_start = text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut excerpt = String::new();
+    for (idx, line) in text[line_start..].lines().take(60).enumerate() {
+        if idx > 0 {
+            excerpt.push('\n');
+        }
+        excerpt.push_str(line);
+    }
+    Some(excerpt)
+}
+
+fn extract_suspect_tokens(excerpt: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
     for line in excerpt.lines() {
-        let mut found: Vec<String> = Vec::new();
         // [SMODS Cryptid "items/joker.lua"]:12:
         for part in line.split("[SMODS ").skip(1) {
             if let Some(id) = part.split([' ', '"', ']']).next() {
-                let n = norm(id);
-                if !n.is_empty() {
-                    found.push(n);
+                let n = norm_name(id);
+                if !n.is_empty() && !matches!(n.as_str(), "lovely" | "steamodded" | "smods") {
+                    tokens.push(n);
                 }
             }
         }
@@ -794,35 +975,144 @@ pub fn analyze(text: &str, installed: &[InstalledMod]) -> Option<(String, Vec<St
         for sep in ["Mods/", "Mods\\", "mods/", "mods\\"] {
             for part in line.split(sep).skip(1) {
                 if let Some(f) = part.split(['/', '\\', '"', '\'', ':', ']', ')']).next() {
-                    let n = norm(f);
-                    if !n.is_empty() {
-                        found.push(n);
+                    let n = norm_name(f);
+                    if !n.is_empty() && !matches!(n.as_str(), "lovely" | "steamodded" | "smods") {
+                        tokens.push(n);
                     }
                 }
             }
         }
-        for f in found {
-            if f == "lovely" || f == "steamodded" || f == "smods" {
-                continue;
+    }
+    tokens
+}
+
+fn resolve_suspects(tokens: &[String], installed: &[InstalledMod]) -> Vec<String> {
+    if tokens.is_empty() || installed.is_empty() {
+        return Vec::new();
+    }
+    struct Hit {
+        idx: usize,
+        framework: bool,
+    }
+    let mut name_to: HashMap<String, Hit> = HashMap::with_capacity(installed.len() * 2);
+    for (idx, m) in installed.iter().enumerate() {
+        let id = crate::manifest::find_manifest(&m.path).map(|man| man.id);
+        let framework = folder_is_framework(&m.folder)
+            || norm_name(&m.folder) == "steamodded"
+            || norm_name(&m.folder) == "smods"
+            || id.as_deref().is_some_and(|i| {
+                let n = norm_name(i);
+                n == "steamodded" || n == "smods"
+            });
+        let mut insert = |key: String| {
+            if key.is_empty() {
+                return;
             }
-            if let Some((folder, _, is_framework)) = names.iter().find(|(_, n, _)| n.contains(&f)) {
-                if *is_framework {
-                    continue;
-                }
-                match hits.iter_mut().find(|(h, _)| h == folder) {
-                    Some(h) => h.1 += 1,
-                    None => hits.push((folder.clone(), 1)),
-                }
-            }
+            name_to.entry(key).or_insert(Hit { idx, framework });
+        };
+        insert(norm_name(&m.folder));
+        if let Some(id) = id {
+            insert(norm_name(&id));
         }
     }
-    // keep first-seen order (top of the trace is closest to the error)
-    Some((excerpt, hits.into_iter().map(|(f, _)| f).collect()))
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut suspects: Vec<String> = Vec::new();
+    for tok in tokens {
+        if let Some(hit) = name_to.get(tok)
+            && !hit.framework
+            && seen.insert(hit.idx)
+        {
+            suspects.push(installed[hit.idx].folder.clone());
+        }
+    }
+    suspects
+}
+
+/// Look at the newest lovely log and report a crash if there is one.
+pub fn last_crash(mods_dir: &Path) -> Result<Option<Crash>> {
+    let dir = mods_dir.join("lovely").join("log");
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut newest: Option<(PathBuf, Option<std::time::SystemTime>, std::ffi::OsString)> = None;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let is_log = Path::new(&name)
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("log"));
+        if !is_log {
+            continue;
+        }
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        let is_file = if ft.is_symlink() {
+            e.path().is_file()
+        } else {
+            ft.is_file()
+        };
+        if !is_file {
+            continue;
+        }
+        let modified = e.metadata().and_then(|m| m.modified()).ok();
+        let replace = match &newest {
+            None => true,
+            Some((_, prev_m, prev_name)) => (&modified, &name) > (prev_m, prev_name),
+        };
+        if replace {
+            newest = Some((e.path(), modified, name));
+        }
+    }
+    let Some((log_path, modified, _)) = newest else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(&log_path)?;
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let Some(excerpt) = find_crash_excerpt(&text) else {
+        return Ok(None);
+    };
+    let tokens = extract_suspect_tokens(&excerpt);
+    let suspects = if tokens.is_empty() {
+        Vec::new()
+    } else {
+        let installed = install::list_installed(mods_dir).unwrap_or_default();
+        resolve_suspects(&tokens, &installed)
+    };
+    let time = modified
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(Some(Crash {
+        log_file: log_path.to_string_lossy().into_owned(),
+        time,
+        excerpt,
+        suspects,
+    }))
+}
+
+/// Async wrapper for [`last_crash`] off the Tokio worker threads.
+pub async fn last_crash_async(mods_dir: PathBuf) -> Result<Option<Crash>> {
+    tokio::task::spawn_blocking(move || last_crash(&mods_dir))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+}
+
+/// Find the crash in a log and which installed mods it mentions.
+pub fn analyze(text: &str, installed: &[InstalledMod]) -> Option<(String, Vec<String>)> {
+    let excerpt = find_crash_excerpt(text)?;
+    let tokens = extract_suspect_tokens(&excerpt);
+    let suspects = resolve_suspects(&tokens, installed);
+    Some((excerpt, suspects))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Cursor, Write};
 
     fn setup() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -899,6 +1189,37 @@ mod tests {
         assert!(ex.starts_with("ERROR - [G] Oops!"));
         assert_eq!(sus, vec!["CryptidMod"]);
         assert!(analyze("all good\nINFO - fine", &installed).is_none());
+    }
+
+    #[test]
+    fn prune_keeps_newest_backups_without_labels() {
+        let (tmp, mods) = setup();
+        let bdir = tmp.path().join("backups");
+        std::fs::create_dir_all(&bdir).unwrap();
+        for i in 0..35 {
+            let name = format!("{}_old.zip", 1_700_000_000 + i);
+            std::fs::write(bdir.join(&name), b"zip").unwrap();
+            if i % 2 == 0 {
+                std::fs::write(bdir.join(format!("{name}.label")), format!("lbl {i}")).unwrap();
+            }
+        }
+        let b = backup_to(&bdir, &mods, "latest").unwrap();
+        let listed = list_in(&bdir);
+        assert_eq!(listed.len(), KEEP_BACKUPS);
+        assert_eq!(listed[0].file, b.file);
+        assert_eq!(listed[0].label, "latest");
+    }
+
+    #[test]
+    fn analyze_prioritizes_crash_markers_over_earlier_error() {
+        let log = "INFO - start\n[ERROR] minor warning\nINFO - continuing\nstack traceback:\n\t.../Mods/MyMod/a.lua:1\n";
+        let (ex, sus) = analyze(log, &[]).unwrap();
+        assert!(ex.starts_with("stack traceback:"));
+        assert!(sus.is_empty());
+
+        let log2 = "INFO - start\n[ERROR] only error\nline2\n";
+        let (ex2, _) = analyze(log2, &[]).unwrap();
+        assert!(ex2.starts_with("[ERROR] only error"));
     }
 
     #[test]
@@ -1031,7 +1352,10 @@ mod tests {
             value: crate::luatable::Lua::Number(1.0),
         }]);
         for bad_id in ["", ".", "..", "a/../b", "C:evil", "CON", ".hidden", "trail."] {
-            assert!(write_config(&mods, bad_id, &ok).is_err(), "should reject {bad_id}");
+            assert!(
+                write_config(&mods, bad_id, &ok).is_err(),
+                "should reject {bad_id}"
+            );
         }
         write_config(&mods, "author.mod", &ok).unwrap();
 
@@ -1041,7 +1365,8 @@ mod tests {
         }]);
         assert!(write_config(&mods, "author.mod", &bad_val).is_err());
         // Existing config file must remain intact after rejected write
-        let raw = std::fs::read_to_string(mods.parent().unwrap().join("config/author.mod.jkr")).unwrap();
+        let raw =
+            std::fs::read_to_string(mods.parent().unwrap().join("config/author.mod.jkr")).unwrap();
         assert_eq!(crate::luatable::parse(&raw).unwrap(), ok);
     }
 
@@ -1068,5 +1393,95 @@ mod tests {
         let crash = last_crash(&mods).unwrap().unwrap();
         assert!(crash.excerpt.starts_with("ERROR - [G] Oops!"));
         assert_eq!(crash.suspects, vec!["CryptidMod"]);
+    }
+
+    #[test]
+    #[ignore = "perf benchmark"]
+    fn bench_saves_hot_paths() {
+        use std::time::Instant;
+
+        let (tmp, mods) = setup();
+        let root = mods.parent().unwrap().to_path_buf();
+        let bdir = tmp.path().join("backups");
+        let payload_big = vec![b'A'; 256 * 1024];
+        let payload_med = vec![b'B'; 64 * 1024];
+        for slot in SLOTS {
+            let sdir = root.join(slot);
+            std::fs::create_dir_all(&sdir).unwrap();
+            for j in 0..5 {
+                let p = if j == 0 { &payload_big } else { &payload_med };
+                std::fs::write(sdir.join(format!("save_{j}.jkr")), p).unwrap();
+            }
+        }
+        std::fs::write(root.join("settings.jkr"), &payload_med).unwrap();
+
+        // Seed 35 backups so prune() does real work
+        for k in 0..35 {
+            std::fs::create_dir_all(&bdir).unwrap();
+            let fname = format!("{}_seed.zip", 1_700_000_000 + k);
+            std::fs::write(bdir.join(&fname), b"dummy").unwrap();
+            std::fs::write(bdir.join(format!("{fname}.label")), format!("seed {k}")).unwrap();
+        }
+
+        let iters = 10;
+        let mut last_file = String::new();
+        let t0 = Instant::now();
+        for i in 0..iters {
+            let b = backup_to(&bdir, &mods, &format!("bench {i}")).unwrap();
+            last_file = b.file;
+        }
+        let backup_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            restore_from(&bdir, &mods, &last_file).unwrap();
+        }
+        let restore_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        // Crash log benchmark: 60 mods + 5MB log (no crash vs crash at end)
+        for m in 0..60 {
+            let mdir = mods.join(format!("ModFolder_{m:02}"));
+            std::fs::create_dir_all(&mdir).unwrap();
+            std::fs::write(
+                mdir.join("mod.json"),
+                format!(r#"{{"id":"ModId{m:02}","main_file":"main.lua"}}"#),
+            )
+            .unwrap();
+        }
+        let log_dir = mods.join("lovely").join("log");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let mut clean_log = String::with_capacity(5_000_000);
+        for line_i in 0..80_000 {
+            clean_log.push_str(&format!("INFO - [lovely] patching file_{line_i}.lua ok\n"));
+        }
+        std::fs::write(log_dir.join("lovely.log"), &clean_log).unwrap();
+
+        let crash_iters = 15;
+        let t2 = Instant::now();
+        for _ in 0..crash_iters {
+            assert!(last_crash(&mods).unwrap().is_none());
+        }
+        let no_crash_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let mut crash_log = clean_log;
+        crash_log.push_str("ERROR - [G] Oops! The game crashed\n");
+        crash_log.push_str("[SMODS ModId42 \"items/joker.lua\"]:12: attempt to index nil\n");
+        crash_log.push_str("stack traceback:\n\t.../Mods/ModFolder_07/src/x.lua:3\n");
+        std::fs::write(log_dir.join("lovely.log"), &crash_log).unwrap();
+
+        let t3 = Instant::now();
+        for _ in 0..crash_iters {
+            let c = last_crash(&mods).unwrap().unwrap();
+            assert_eq!(c.suspects, vec!["ModFolder_42", "ModFolder_07"]);
+        }
+        let with_crash_ms = t3.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "[bench:saves] backup_to={backup_ms:.2}ms ({:.2}ms/op) restore_from={restore_ms:.2}ms ({:.2}ms/op) last_crash_clean={no_crash_ms:.2}ms ({:.2}ms/op) last_crash_hit={with_crash_ms:.2}ms ({:.2}ms/op)",
+            backup_ms / iters as f64,
+            restore_ms / iters as f64,
+            no_crash_ms / crash_iters as f64,
+            with_crash_ms / crash_iters as f64,
+        );
     }
 }

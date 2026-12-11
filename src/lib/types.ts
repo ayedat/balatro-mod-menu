@@ -132,3 +132,27 @@ export interface Settings {
   auto_update_mods: boolean;
   favorites: string[];
 }
+
+export interface ProfilesInfo {
+  profiles: Profile[];
+  active?: string | null;
+}
+
+export interface BootstrapData {
+  status: Status;
+  settings: Settings;
+  installed: InstalledMod[];
+  profiles: ProfilesInfo;
+  crash: Crash | null;
+  cached_index: ModIndex | null;
+  index_fresh: boolean;
+}
+
+export interface BrowseFilterOptions {
+  query?: string;
+  category?: string;
+  source?: "all" | "bmi" | "thunderstore" | "github";
+  sort?: "updated" | "name" | "downloads";
+  view?: "all" | "favorites" | "fresh" | "popular";
+  nowSec?: number;
+}

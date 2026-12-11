@@ -1,5 +1,6 @@
 //! Finding the Balatro install and its Mods folder.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -182,16 +183,73 @@ fn game_exe(platform: Platform, dir: &Path) -> bool {
     }
 }
 
-fn find_game_in_libraries(platform: Platform, libs: &[PathBuf]) -> Option<PathBuf> {
-    let candidates: &[&str] = match platform {
+fn library_app_dirs(platform: Platform) -> &'static [&'static str] {
+    match platform {
         Platform::Linux => &["steamapps", "SteamApps"],
         _ => &["steamapps"],
-    };
+    }
+}
+
+/// Game folder under an already-resolved library (multi-component join).
+/// `detect` uses [`find_game_in_roots`]; this checks libraries that were already cleaned.
+#[cfg(test)]
+fn find_game_in_libraries(platform: Platform, libs: &[PathBuf]) -> Option<PathBuf> {
     for lib in libs {
-        for apps in candidates {
+        for apps in library_app_dirs(platform) {
             let d = lib.join(apps).join("common").join("Balatro");
             if game_exe(platform, &d) {
                 return Some(d);
+            }
+        }
+    }
+    None
+}
+
+/// Canonicalize and strip `\\?\` only after the install is found, so misses
+/// do not pay for `canonicalize`.
+fn game_dir_in(platform: Platform, lib: &Path) -> Option<PathBuf> {
+    for apps in library_app_dirs(platform) {
+        let dir = lib.join(apps).join("common").join("Balatro");
+        if game_exe(platform, &dir) {
+            let base = lib
+                .canonicalize()
+                .map(clean_canonical)
+                .unwrap_or_else(|_| lib.to_path_buf());
+            return Some(base.join(apps).join("common").join("Balatro"));
+        }
+    }
+    None
+}
+
+/// Scan Steam roots until Balatro is found. An earlier root that already
+/// contains the game skips later roots' VDF reads and canonicalization.
+/// Still checks `steamapps`, `SteamApps`, and `config` libraryfolders, and
+/// still returns a cleaned multi-component path.
+fn find_game_in_roots(platform: Platform, roots: &[PathBuf]) -> Option<PathBuf> {
+    let mut checked: HashSet<PathBuf> = HashSet::new();
+    for root in roots {
+        if !root.exists() || !checked.insert(root.clone()) {
+            continue;
+        }
+        if let Some(found) = game_dir_in(platform, root) {
+            return Some(found);
+        }
+        for rel in [
+            ["steamapps", "libraryfolders.vdf"],
+            ["SteamApps", "libraryfolders.vdf"],
+            ["config", "libraryfolders.vdf"],
+        ] {
+            let vdf_path = root.join(rel[0]).join(rel[1]);
+            let Ok(vdf) = std::fs::read_to_string(vdf_path) else {
+                continue;
+            };
+            for lib in parse_library_folders(&vdf) {
+                if !checked.insert(lib.clone()) {
+                    continue;
+                }
+                if let Some(found) = game_dir_in(platform, &lib) {
+                    return Some(found);
+                }
             }
         }
     }
@@ -251,7 +309,7 @@ pub fn detect(game_override: Option<&Path>, mods_override: Option<&Path>) -> Gam
     let game_dir = game_override
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
-        .or_else(|| find_game_in_libraries(platform, &steam_libraries(platform)));
+        .or_else(|| find_game_in_roots(platform, &steam_roots(platform)));
     let mods_dir = mods_override
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
@@ -262,6 +320,21 @@ pub fn detect(game_override: Option<&Path>, mods_override: Option<&Path>) -> Gam
         game_dir,
         mods_dir,
     }
+}
+
+/// Async wrapper that detects game paths off the Tokio worker threads.
+pub async fn detect_async(
+    game_override: Option<PathBuf>,
+    mods_override: Option<PathBuf>,
+) -> GamePaths {
+    tokio::task::spawn_blocking(move || detect(game_override.as_deref(), mods_override.as_deref()))
+        .await
+        .unwrap_or_else(|_| GamePaths {
+            platform: Platform::current(),
+            proton: Platform::current() == Platform::Linux,
+            game_dir: None,
+            mods_dir: None,
+        })
 }
 
 pub fn looks_like_game_dir(dir: &Path) -> bool {
@@ -302,6 +375,50 @@ mod tests {
         let m = mods_dir_for(Platform::Linux, Some(&game)).unwrap();
         assert!(m.starts_with("/lib/steamapps/compatdata/2379780/pfx"));
         assert!(m.ends_with("Balatro/Mods"));
+    }
+
+    #[test]
+    fn finds_game_in_direct_root_or_vdf_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_root = tmp.path().join("Steam");
+        let extra_lib = tmp.path().join("ExtraLib");
+        std::fs::create_dir_all(steam_root.join("steamapps")).unwrap();
+        let balatro_extra = extra_lib.join("steamapps").join("common").join("Balatro");
+        std::fs::create_dir_all(&balatro_extra).unwrap();
+        std::fs::write(balatro_extra.join("Balatro.exe"), b"").unwrap();
+
+        let escaped = extra_lib.to_string_lossy().replace('\\', "\\\\");
+        let vdf = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\t}}\n}}"
+        );
+        std::fs::write(steam_root.join("steamapps").join("libraryfolders.vdf"), vdf).unwrap();
+
+        let expect = |lib: &Path| {
+            clean_canonical(lib.canonicalize().unwrap())
+                .join("steamapps")
+                .join("common")
+                .join("Balatro")
+        };
+
+        let found =
+            find_game_in_roots(Platform::Windows, std::slice::from_ref(&steam_root)).unwrap();
+        assert_eq!(found, expect(&extra_lib));
+        assert!(
+            !found.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim prefix leaked: {found:?}"
+        );
+
+        // If present directly in root, it returns root's copy immediately.
+        let direct = steam_root.join("steamapps").join("common").join("Balatro");
+        std::fs::create_dir_all(&direct).unwrap();
+        std::fs::write(direct.join("Balatro.exe"), b"").unwrap();
+        let found_direct =
+            find_game_in_roots(Platform::Windows, std::slice::from_ref(&steam_root)).unwrap();
+        assert_eq!(found_direct, expect(&steam_root));
+        assert!(
+            !found_direct.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim prefix leaked: {found_direct:?}"
+        );
     }
 
     #[test]
@@ -372,6 +489,13 @@ mod tests {
 
         let ext_game = ext_lib.join("steamapps").join("common").join("Balatro");
         let mods = mods_dir_for_linux(&ext_game, &libs).unwrap();
-        assert!(mods.starts_with(main_lib.join("steamapps").join("compatdata").join(STEAM_APP_ID)));
+        assert!(
+            mods.starts_with(
+                main_lib
+                    .join("steamapps")
+                    .join("compatdata")
+                    .join(STEAM_APP_ID)
+            )
+        );
     }
 }

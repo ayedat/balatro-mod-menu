@@ -13,6 +13,7 @@ use crate::{Error, Result};
 
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[inline]
 fn valid_repo_segment(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -21,28 +22,107 @@ fn valid_repo_segment(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+fn has_git_suffix(s: &str) -> bool {
+    s.len() >= 4 && s.is_char_boundary(s.len() - 4) && s[s.len() - 4..].eq_ignore_ascii_case(".git")
+}
+
 fn strip_git_suffix(s: &str) -> &str {
-    if s.len() >= 4 && s[s.len() - 4..].eq_ignore_ascii_case(".git") {
+    if has_git_suffix(s) {
         &s[..s.len() - 4]
     } else {
         s
     }
 }
 
-/// Parse a GitHub URL into `(owner, repo, rest_path)` (without query or fragment).
-fn split_github_url(url: &str) -> Option<(String, String, String)> {
+fn is_github_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
+}
+
+fn host_without_port(authority: &str) -> &str {
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => authority,
+    }
+}
+
+/// Path after the host, with query and fragment removed. Rejects non-http(s),
+/// userinfo, and non-GitHub hosts. Borrows `url`.
+fn github_request_path(url: &str) -> Option<&str> {
     let trimmed = url.trim();
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let (scheme, after_scheme) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let (authority, raw_path) = after_scheme.split_once('/')?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if !is_github_host(host_without_port(authority)) {
+        return None;
+    }
+    Some(raw_path.split(['?', '#']).next().unwrap_or(""))
+}
+
+struct GithubParts<'a> {
+    owner: &'a str,
+    /// Repo with one trailing `.git` removed.
+    repo: &'a str,
+    /// Repo segment before `.git` stripping.
+    repo_raw: &'a str,
+    /// Path after `owner/repo`, without query or fragment.
+    rest: &'a str,
+}
+
+/// Zero-allocation GitHub URL split. Rejects `.` / `..` segments, credentials,
+/// and bad hosts. Query and fragment are not part of the repo name.
+fn github_parts(url: &str) -> Option<GithubParts<'_>> {
+    let path = github_request_path(url)?;
+    if path.split('/').any(|seg| seg == "." || seg == "..") {
+        return None;
+    }
+    let mut parts = path.splitn(3, '/');
+    let owner = parts.next()?.trim();
+    let repo_raw = parts.next()?.trim();
+    let rest = parts.next().unwrap_or("");
+    let repo = strip_git_suffix(repo_raw);
+    if !valid_repo_segment(owner) || !valid_repo_segment(repo) {
+        return None;
+    }
+    Some(GithubParts {
+        owner,
+        repo,
+        repo_raw,
+        rest,
+    })
+}
+
+/// `reqwest::Url` confirmation wrapped around [`parse_repo_str`].
+/// Catches normalization (`%2e%2e`) that the borrowed splitter does not resolve.
+fn parsed_repo_matches(url: &str, owner: &str, repo: &str) -> bool {
+    let trimmed = url.trim();
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
     if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
+        return false;
     }
-    let host = parsed.host_str()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
     if !matches!(host, "github.com" | "www.github.com") {
-        return None;
+        return false;
     }
-    // Reject explicit traversal segments before URL normalization could hide them.
-    let raw_after_scheme = trimmed.split_once("://")?.1;
-    let raw_path = raw_after_scheme
+    let Some((_, after_scheme)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let raw_path = after_scheme
         .split_once('/')
         .map(|(_, p)| p)
         .unwrap_or("")
@@ -50,26 +130,52 @@ fn split_github_url(url: &str) -> Option<(String, String, String)> {
         .next()
         .unwrap_or("");
     if raw_path.split('/').any(|s| s == "." || s == "..") {
-        return None;
+        return false;
     }
     let path = parsed.path().trim_start_matches('/');
-    let mut parts = path.splitn(3, '/');
-    let owner = parts.next()?.trim();
-    let repo = strip_git_suffix(parts.next()?.trim());
-    let rest = parts.next().unwrap_or("").to_string();
-    (valid_repo_segment(owner) && valid_repo_segment(repo)).then(|| {
-        (owner.to_string(), repo.to_string(), rest)
-    })
+    let mut segs = path.splitn(3, '/');
+    let Some(p_owner) = segs.next() else {
+        return false;
+    };
+    let Some(p_repo) = segs.next() else {
+        return false;
+    };
+    p_owner == owner && strip_git_suffix(p_repo) == repo
+}
+
+/// Zero-allocation version of [`parse_repo`].
+/// `https://github.com/Owner/Repo/anything` -> `("Owner", "Repo")`
+pub fn parse_repo_str(url: &str) -> Option<(&str, &str)> {
+    let parts = github_parts(url)?;
+    Some((parts.owner, parts.repo))
 }
 
 /// `https://github.com/Owner/Repo/anything` -> `("Owner", "Repo")`
 pub fn parse_repo(url: &str) -> Option<(String, String)> {
-    let (owner, repo, _) = split_github_url(url)?;
-    Some((owner, repo))
+    let (owner, repo) = parse_repo_str(url)?;
+    if !parsed_repo_matches(url, owner, repo) {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
 }
 
 pub fn repo_key(url: &str) -> Option<String> {
-    parse_repo(url).map(|(o, r)| format!("{o}/{r}").to_lowercase())
+    let (o, r) = parse_repo_str(url)?;
+    let mut out = String::with_capacity(o.len() + 1 + r.len());
+    if o.is_ascii() && r.is_ascii() {
+        for b in o.bytes() {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+        out.push('/');
+        for b in r.bytes() {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+    } else {
+        out.push_str(&o.to_lowercase());
+        out.push('/');
+        out.push_str(&r.to_lowercase());
+    }
+    Some(out)
 }
 
 #[derive(Debug, PartialEq)]
@@ -100,7 +206,10 @@ pub enum DownloadKind {
 }
 
 fn strip_zip_suffix(s: &str) -> Option<&str> {
-    if s.len() >= 4 && s[s.len() - 4..].eq_ignore_ascii_case(".zip") {
+    if s.len() >= 4
+        && s.is_char_boundary(s.len() - 4)
+        && s[s.len() - 4..].eq_ignore_ascii_case(".zip")
+    {
         Some(&s[..s.len() - 4])
     } else {
         None
@@ -108,9 +217,17 @@ fn strip_zip_suffix(s: &str) -> Option<&str> {
 }
 
 pub fn classify_download(url: &str) -> DownloadKind {
-    let Some((owner, repo, rest)) = split_github_url(url) else {
+    let Some(parts) = github_parts(url) else {
         return DownloadKind::Other;
     };
+    // `repo.git/archive/...` is not a clone URL; don't treat `.git` as a
+    // strippable suffix once there is a download path after it.
+    if has_git_suffix(parts.repo_raw) {
+        return DownloadKind::Other;
+    }
+    let owner = parts.owner.to_string();
+    let repo = parts.repo.to_string();
+    let rest = parts.rest;
     if let Some(r) = rest.strip_prefix("releases/latest/download/")
         && !r.is_empty()
     {
@@ -234,6 +351,7 @@ pub struct RepoScan {
 }
 
 fn percent_encode(s: &str, keep_slash: bool) -> String {
+    use std::fmt::Write;
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         let safe = b.is_ascii_alphanumeric()
@@ -242,7 +360,6 @@ fn percent_encode(s: &str, keep_slash: bool) -> String {
         if safe {
             out.push(b as char);
         } else {
-            use std::fmt::Write;
             let _ = write!(out, "%{b:02X}");
         }
     }
@@ -274,8 +391,7 @@ fn check_rate_limit(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let is_rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || (status == reqwest::StatusCode::FORBIDDEN
-            && (left == Some(0) || retry_after.is_some()));
+        || (status == reqwest::StatusCode::FORBIDDEN && (left == Some(0) || retry_after.is_some()));
     if is_rate_limited {
         if core && left == Some(0) {
             remaining.store(0, Ordering::Relaxed);
@@ -290,8 +406,13 @@ fn check_rate_limit(
 
 impl Github {
     pub fn new(token: Option<String>) -> Self {
+        Self::with_client(crate::http_client(), token)
+    }
+
+    /// Construct a GitHub client reusing an existing pooled `reqwest::Client`.
+    pub fn with_client(client: reqwest::Client, token: Option<String>) -> Self {
         Self {
-            client: crate::http_client(),
+            client,
             token: token.filter(|t| !t.is_empty()),
             remaining: AtomicI64::new(i64::MAX),
             reserve: 40,
@@ -396,28 +517,57 @@ impl Github {
     }
 }
 
+#[inline]
+fn ends_with_zip(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".zip")
+}
+
+#[inline]
+fn asset_stem(s: &str) -> &str {
+    match s.bytes().position(|b| b.is_ascii_digit()) {
+        Some(pos) => &s[..pos],
+        None => s,
+    }
+}
+
 /// Pick the release asset that replaces `old_file` in a newer release.
 pub fn pick_asset<'a>(assets: &'a [Asset], old_file: &str) -> Option<&'a Asset> {
-    if let Some(a) = assets.iter().find(|a| a.name == old_file) {
-        return Some(a);
+    let mut single_zip: Option<&'a Asset> = None;
+    let mut zip_count = 0usize;
+    for a in assets {
+        if a.name == old_file {
+            return Some(a);
+        }
+        if ends_with_zip(&a.name) {
+            zip_count += 1;
+            if zip_count == 1 {
+                single_zip = Some(a);
+            }
+        }
     }
-    let zips: Vec<&Asset> = assets
-        .iter()
-        .filter(|a| a.name.to_lowercase().ends_with(".zip"))
-        .collect();
-    if zips.len() == 1 {
-        return Some(zips[0]);
+    if zip_count == 1 {
+        return single_zip;
     }
     // names often carry the version ("mod-1.2.zip" -> "mod-1.3.zip"): match on the part before any digit
-    let stem = |s: &str| {
-        s.split(|c: char| c.is_ascii_digit())
-            .next()
-            .unwrap_or("")
-            .to_lowercase()
+    let want = asset_stem(old_file);
+    let want_len = if want.is_ascii() {
+        want.len()
+    } else {
+        want.to_lowercase().len()
     };
-    let want = stem(old_file);
-    if want.len() >= 3 {
-        return zips.into_iter().find(|a| stem(&a.name) == want);
+    if want_len >= 3 {
+        return assets.iter().find(|a| {
+            if !ends_with_zip(&a.name) {
+                return false;
+            }
+            let s = asset_stem(&a.name);
+            if want.is_ascii() && s.is_ascii() {
+                s.eq_ignore_ascii_case(want)
+            } else {
+                s.to_lowercase() == want.to_lowercase()
+            }
+        });
     }
     None
 }
@@ -569,20 +719,16 @@ async fn github_entry(gh: &Github, r: &Repo, m: Option<&Manifest>) -> Option<Mod
     let (owner, name) = (&r.owner.login, &r.name);
     let pushed = r.pushed_at.as_deref().and_then(crate::index::parse_date);
     // prefer an unambiguous release zip; otherwise fall back to the default branch
-    let release_pick = gh
-        .latest_release(owner, name)
-        .await
-        .ok()
-        .and_then(|rel| {
-            let a = pick_asset(&rel.assets, "")?;
-            Some((
-                a.browser_download_url.clone(),
-                rel.tag_name.clone(),
-                rel.published_at
-                    .as_deref()
-                    .and_then(crate::index::parse_date),
-            ))
-        });
+    let release_pick = gh.latest_release(owner, name).await.ok().and_then(|rel| {
+        let a = pick_asset(&rel.assets, "")?;
+        Some((
+            a.browser_download_url.clone(),
+            rel.tag_name.clone(),
+            rel.published_at
+                .as_deref()
+                .and_then(crate::index::parse_date),
+        ))
+    });
     let (download_url, version, updated_at) = match release_pick {
         Some(picked) => picked,
         None => {
@@ -598,12 +744,14 @@ async fn github_entry(gh: &Github, r: &Repo, m: Option<&Manifest>) -> Option<Mod
         }
     };
     let title = m
-        .map(|m| m.name.trim().to_string())
+        .map(|m| m.name.trim())
         .filter(|t| !t.is_empty())
+        .map(String::from)
         .unwrap_or_else(|| name.replace(['-', '_'], " "));
     let summary = m
-        .map(|m| m.description.trim().to_string())
+        .map(|m| m.description.trim())
         .filter(|d| !d.is_empty())
+        .map(String::from)
         .or_else(|| r.description.clone())
         .unwrap_or_default();
     let mut e = ModEntry {
@@ -714,7 +862,33 @@ mod tests {
             pick_asset(&[a("only.zip")], "whatever.zip").unwrap().name,
             "only.zip"
         );
+        assert_eq!(
+            pick_asset(&[a("Cool-2.0.ZIP"), a("Other-2.0.zip")], "cool-1.0.zip")
+                .unwrap()
+                .name,
+            "Cool-2.0.ZIP"
+        );
         assert!(pick_asset(&[a("a.zip"), a("b.zip")], "zz").is_none());
+    }
+
+    #[test]
+    fn parse_repo_str_and_repo_key_match_parse_repo() {
+        assert_eq!(
+            parse_repo_str("  https://www.github.com/Foo/Bar.git?x=1  "),
+            Some(("Foo", "Bar"))
+        );
+        assert_eq!(
+            parse_repo("  https://www.github.com/Foo/Bar.git?x=1  "),
+            Some(("Foo".into(), "Bar".into()))
+        );
+        assert_eq!(
+            repo_key("https://github.com/Foo/Bar-Baz/releases/download/v1/x.zip").as_deref(),
+            Some("foo/bar-baz")
+        );
+        assert_eq!(
+            classify_download("https://github.com/a/b.git/archive/main.zip"),
+            DownloadKind::Other
+        );
     }
 
     #[test]
@@ -732,15 +906,15 @@ mod tests {
             parse_repo("http://www.github.com/Owner/Repo.git"),
             Some(("Owner".into(), "Repo".into()))
         );
+        assert_eq!(parse_repo("https://user:token@github.com/Owner/Repo"), None);
+        assert_eq!(parse_repo("https://github.com.evil.com/Owner/Repo"), None);
     }
 
     #[test]
     fn classify_download_handles_www_case_queries_and_empty_parts() {
         use DownloadKind::*;
         assert_eq!(
-            classify_download(
-                "https://www.github.com/A/B/releases/download/v1/mod.zip?raw=1"
-            ),
+            classify_download("https://www.github.com/A/B/releases/download/v1/mod.zip?raw=1"),
             Release {
                 owner: "A".into(),
                 repo: "B".into(),
@@ -782,7 +956,8 @@ mod tests {
         let mut h2 = HeaderMap::new();
         h2.insert("x-ratelimit-resource", HeaderValue::from_static("search"));
         h2.insert("retry-after", HeaderValue::from_static("60"));
-        let err2 = check_rate_limit(reqwest::StatusCode::TOO_MANY_REQUESTS, &h2, &rem2).unwrap_err();
+        let err2 =
+            check_rate_limit(reqwest::StatusCode::TOO_MANY_REQUESTS, &h2, &rem2).unwrap_err();
         assert!(err2.to_string().contains("60s"));
         assert_eq!(rem2.load(Ordering::Relaxed), 500);
 

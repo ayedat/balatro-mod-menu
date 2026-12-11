@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// Where the prebuilt index lives. Built by `.github/workflows/index.yml`
 /// in this repo and pushed to the `index` branch.
@@ -61,7 +61,9 @@ impl Settings {
         Self::load_from(&settings_path())
     }
 
-    fn load_from(path: &Path) -> Self {
+    /// Load settings from a specific path, falling back to defaults if missing or invalid.
+    /// Empty path overrides are treated as unset so detection can run.
+    pub fn load_from(path: &Path) -> Self {
         let mut s: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -75,8 +77,25 @@ impl Settings {
         self.save_to(&settings_path())
     }
 
-    fn save_to(&self, path: &Path) -> Result<()> {
+    /// Atomically replace `path`. Uses the shared `write_atomic` helper so a
+    /// crash cannot leave a truncated settings file.
+    pub fn save_to(&self, path: &Path) -> Result<()> {
         crate::write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Async wrapper that loads settings off the Tokio worker threads.
+    pub async fn load_async() -> Result<Self> {
+        tokio::task::spawn_blocking(Self::load)
+            .await
+            .map_err(|e| Error::msg(e.to_string()))
+    }
+
+    /// Async wrapper that persists settings off the Tokio worker threads.
+    pub async fn save_async(&self) -> Result<()> {
+        let cloned = self.clone();
+        tokio::task::spawn_blocking(move || cloned.save())
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?
     }
 }
 
@@ -113,5 +132,35 @@ mod tests {
         let loaded = Settings::load_from(&p);
         assert_eq!(loaded.game_dir, Some(PathBuf::from("/games/Balatro")));
         assert!(loaded.auto_update_mods);
+    }
+
+    #[test]
+    fn settings_round_trip_atomic_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nested").join("settings.json");
+        assert_eq!(Settings::load_from(&path).index_url, DEFAULT_INDEX_URL);
+
+        let mut s = Settings {
+            use_thunderstore: false,
+            auto_update_mods: true,
+            favorites: vec!["bmi:a@b".into()],
+            ..Default::default()
+        };
+        s.save_to(&path).unwrap();
+
+        let loaded = Settings::load_from(&path);
+        assert!(!loaded.use_thunderstore);
+        assert!(loaded.auto_update_mods);
+        assert_eq!(loaded.favorites, vec!["bmi:a@b"]);
+
+        // Overwrite existing file cleanly without leaving temp files behind
+        s.favorites.push("ts:c-d".into());
+        s.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path).favorites.len(), 2);
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(leftovers.len(), 1);
     }
 }

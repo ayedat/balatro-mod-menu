@@ -9,6 +9,7 @@
 //! runs out; whatever isn't refreshed this run gets refreshed next time.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 
 use futures::StreamExt;
@@ -178,8 +179,8 @@ async fn main() {
         let gh = Github::new(Some(token));
 
         if args.discover > 0 && gh.budget_left() {
-            let mut known: HashSet<String> = HashSet::new();
-            for m in mods.iter().chain(found.iter()).chain(builtins.iter()) {
+            let mut known: HashSet<String> = in_index.clone();
+            for m in &found {
                 for url in [Some(m.download_url.as_str()), m.repo.as_deref()]
                     .into_iter()
                     .flatten()
@@ -222,11 +223,32 @@ async fn main() {
         eprintln!("can't create output directory {}: {e}", parent.display());
         std::process::exit(1);
     }
-    let bytes = serde_json::to_vec(&idx).unwrap_or_else(|e| {
-        eprintln!("can't serialize index: {e}");
+    // Stream to a sibling temp file, then rename, so a crash cannot truncate a previous index.
+    let tmp_name = args
+        .out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("index.json");
+    let parent = args
+        .out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let tmp = parent.join(format!(".{tmp_name}.{}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let file = std::fs::File::create(&tmp)?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer(&mut writer, &idx).map_err(std::io::Error::other)?;
+        writer.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("can't write {}: {e}", args.out.display());
         std::process::exit(1);
-    });
-    if let Err(e) = std::fs::write(&args.out, bytes) {
+    }
+    if let Err(e) = std::fs::rename(&tmp, &args.out) {
+        let _ = std::fs::remove_file(&tmp);
         eprintln!("can't write {}: {e}", args.out.display());
         std::process::exit(1);
     }

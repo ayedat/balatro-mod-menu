@@ -74,13 +74,32 @@ fn load_versions() -> HashMap<String, String> {
 
 fn save_version(game_dir: &Path, version: Option<&str>) {
     let mut v = load_versions();
-    let key = game_dir.to_string_lossy().to_string();
+    let key = game_dir.to_string_lossy().into_owned();
     match version {
-        Some(ver) => v.insert(key, ver.to_string()),
-        None => v.remove(&key),
-    };
+        Some(ver) => {
+            v.insert(key, ver.to_string());
+        }
+        None => {
+            v.remove(&key);
+        }
+    }
     if let Ok(json) = serde_json::to_vec_pretty(&v) {
         let _ = crate::write_atomic(&versions_path(), &json);
+    }
+}
+
+fn build_status(
+    platform: Platform,
+    installed: bool,
+    dll: Option<&'static str>,
+    version: Option<String>,
+) -> LovelyStatus {
+    LovelyStatus {
+        installed,
+        version,
+        note: installed.then(|| note(platform)).flatten(),
+        launch_option: (installed && platform == Platform::Linux)
+            .then(|| linux_launch_option(dll.unwrap_or(WINDOWS_DLLS[0]))),
     }
 }
 
@@ -91,15 +110,16 @@ pub fn status(platform: Platform, game_dir: &Path) -> LovelyStatus {
         _ => dll.is_some(),
     };
     let version = installed
-        .then(|| load_versions().remove(&game_dir.to_string_lossy().to_string()))
+        .then(|| load_versions().remove(game_dir.to_string_lossy().as_ref()))
         .flatten();
-    LovelyStatus {
-        installed,
-        version,
-        note: installed.then(|| note(platform)).flatten(),
-        launch_option: (installed && platform == Platform::Linux)
-            .then(|| linux_launch_option(dll.unwrap_or(WINDOWS_DLLS[0]))),
-    }
+    build_status(platform, installed, dll, version)
+}
+
+/// Async wrapper for [`status`] off the Tokio worker threads.
+pub async fn status_async(platform: Platform, game_dir: PathBuf) -> Result<LovelyStatus> {
+    tokio::task::spawn_blocking(move || status(platform, &game_dir))
+        .await
+        .map_err(|e| Error::msg(e.to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -126,13 +146,20 @@ pub fn tag_from_url(url: &str) -> Option<String> {
 }
 
 /// Newest lovely release tag. Follows github's `releases/latest` redirect,
-/// which doesn't count against the API rate limit.
+/// which doesn't count against the API rate limit. Uses HEAD first to avoid
+/// downloading the full HTML release page, falling back to GET if needed.
 pub async fn latest_version(client: &reqwest::Client) -> Result<String> {
-    let resp = client
-        .get(format!("{REPO}/releases/latest"))
-        .send()
-        .await?
-        .error_for_status()?;
+    latest_version_from(client, &format!("{REPO}/releases/latest")).await
+}
+
+async fn latest_version_from(client: &reqwest::Client, url: &str) -> Result<String> {
+    if let Ok(resp) = client.head(url).send().await
+        && resp.status().is_success()
+        && let Some(tag) = tag_from_url(resp.url().as_str())
+    {
+        return Ok(tag);
+    }
+    let resp = client.get(url).send().await?.error_for_status()?;
     tag_from_url(resp.url().as_str())
         .ok_or_else(|| Error::msg("couldn't tell which lovely version is newest"))
 }
@@ -153,7 +180,15 @@ fn is_safe_archive_path(p: &Path) -> bool {
     let mut has_normal = false;
     for c in p.components() {
         match c {
-            Component::Normal(_) => has_normal = true,
+            Component::Normal(seg) => {
+                let Some(name) = seg.to_str() else {
+                    return false;
+                };
+                if name.is_empty() || crate::is_windows_reserved_name(name) {
+                    return false;
+                }
+                has_normal = true;
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
         }
@@ -161,7 +196,7 @@ fn is_safe_archive_path(p: &Path) -> bool {
     has_normal
 }
 
-fn read_capped(r: &mut (impl Read + ?Sized), limit: u64) -> Result<Vec<u8>> {
+fn read_capped(r: &mut dyn Read, limit: u64) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     r.take(limit + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > limit {
@@ -170,50 +205,81 @@ fn read_capped(r: &mut (impl Read + ?Sized), limit: u64) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+fn stage_wanted(
+    path: &Path,
+    reader: &mut dyn Read,
+    wanted: &[&'static str],
+    staged: &mut HashMap<&'static str, Vec<u8>>,
+) -> Result<()> {
+    if !is_safe_archive_path(path) {
+        return Err(Error::msg("the lovely download contained an unsafe path"));
+    }
+    let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(&key) = wanted.iter().find(|&&w| w == base) else {
+        return Ok(());
+    };
+    if staged.contains_key(key) {
+        return Err(Error::msg("the lovely download contained duplicate files"));
+    }
+    staged.insert(key, read_capped(reader, MAX_LOVELY_FILE_BYTES)?);
+    Ok(())
+}
+
 /// Pull the files we want out of a release archive into `game_dir`.
+///
+/// The archive is validated and staged in memory first. Nothing is written
+/// into `game_dir` until every entry is safe and the expected file set is
+/// complete, so a bad download cannot leave a partial install.
 pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()> {
+    unpack_returning_dll(platform, archive, game_dir).map(|_| ())
+}
+
+fn unpack_returning_dll(
+    platform: Platform,
+    archive: &[u8],
+    game_dir: &Path,
+) -> Result<Option<&'static str>> {
     let mac = platform == Platform::Macos;
     let wanted: &[&'static str] = if mac { MAC_FILES } else { WINDOWS_DLLS };
     let mut staged: HashMap<&'static str, Vec<u8>> = HashMap::new();
-    let mut stage = |path: &Path, r: &mut dyn Read| -> Result<()> {
-        if !is_safe_archive_path(path) {
-            return Err(Error::msg("the lovely download contained an unsafe path"));
-        }
-        let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if let Some(&key) = wanted.iter().find(|&&w| w == base) {
-            if staged.contains_key(key) {
-                return Err(Error::msg(
-                    "the lovely download contained duplicate files",
-                ));
-            }
-            let data = read_capped(r, MAX_LOVELY_FILE_BYTES)?;
-            staged.insert(key, data);
-        }
-        Ok(())
-    };
+
     if asset(platform).ends_with(".zip") {
         let mut z = zip::ZipArchive::new(Cursor::new(archive))?;
         for i in 0..z.len() {
             let mut f = z.by_index(i)?;
-            if f.is_dir() {
-                continue;
+            if f.is_symlink() || f.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+                return Err(Error::msg("the lovely download contained an unsafe path"));
             }
             let Some(rel) = f.enclosed_name() else {
                 return Err(Error::msg("the lovely download contained an unsafe path"));
             };
-            stage(&rel, &mut f)?;
+            if f.is_dir() {
+                if !is_safe_archive_path(&rel) {
+                    return Err(Error::msg("the lovely download contained an unsafe path"));
+                }
+                continue;
+            }
+            stage_wanted(&rel, &mut f, wanted, &mut staged)?;
         }
     } else {
         let mut t = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(archive)));
         for e in t.entries()? {
             let mut e = e?;
-            if !e.header().entry_type().is_file() {
-                continue;
+            let kind = e.header().entry_type();
+            if kind.is_symlink() || kind.is_hard_link() {
+                return Err(Error::msg("the lovely download contained an unsafe path"));
             }
             let rel = e.path()?.into_owned();
-            stage(&rel, &mut e)?;
+            if !kind.is_file() {
+                if !is_safe_archive_path(&rel) {
+                    return Err(Error::msg("the lovely download contained an unsafe path"));
+                }
+                continue;
+            }
+            stage_wanted(&rel, &mut e, wanted, &mut staged)?;
         }
     }
+
     let complete = if mac {
         MAC_FILES.iter().all(|f| staged.contains_key(f))
     } else {
@@ -264,7 +330,15 @@ pub fn unpack(platform: Platform, archive: &[u8], game_dir: &Path) -> Result<()>
         }
         return Err(err);
     }
-    Ok(())
+    let installed_dll = if mac {
+        None
+    } else {
+        WINDOWS_DLLS
+            .iter()
+            .copied()
+            .find(|d| staged.contains_key(d))
+    };
+    Ok(installed_dll)
 }
 
 /// Install or update to the newest lovely.
@@ -273,7 +347,11 @@ pub async fn install(
     platform: Platform,
     game_dir: &Path,
 ) -> Result<LovelyStatus> {
-    if !game_dir.exists() {
+    let dir_check = game_dir.to_path_buf();
+    let exists = tokio::task::spawn_blocking(move || dir_check.exists())
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?;
+    if !exists {
         return Err(Error::msg(
             "can't find the game folder. set it in settings first.",
         ));
@@ -284,9 +362,17 @@ pub async fn install(
         None => format!("{REPO}/releases/latest/download/{}", asset(platform)),
     };
     let bytes = crate::install::download(client, &url).await?;
-    unpack(platform, &bytes, game_dir)?;
-    save_version(game_dir, tag.as_deref());
-    Ok(status(platform, game_dir))
+    let game_dir = game_dir.to_path_buf();
+    match tokio::task::spawn_blocking(move || -> Result<LovelyStatus> {
+        let dll = unpack_returning_dll(platform, &bytes, &game_dir)?;
+        save_version(&game_dir, tag.as_deref());
+        Ok(build_status(platform, true, dll, tag))
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(e) => Err(Error::msg(e.to_string())),
+    }
 }
 
 /// Take lovely out of the game folder (mods stop loading; the game runs vanilla).
@@ -303,7 +389,15 @@ pub fn uninstall(platform: Platform, game_dir: &Path) -> Result<LovelyStatus> {
         }
     }
     save_version(game_dir, None);
-    Ok(status(platform, game_dir))
+    Ok(build_status(platform, false, None, None))
+}
+
+/// Async wrapper for [`uninstall`] off the Tokio worker threads.
+pub async fn uninstall_async(platform: Platform, game_dir: PathBuf) -> Result<LovelyStatus> {
+    match tokio::task::spawn_blocking(move || uninstall(platform, &game_dir)).await {
+        Ok(result) => result,
+        Err(e) => Err(Error::msg(e.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -378,6 +472,49 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn latest_version_uses_head_redirect() {
+        use std::io::BufRead;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut hdr = String::new();
+                while reader.read_line(&mut hdr).unwrap() > 0 {
+                    if hdr.trim().is_empty() {
+                        break;
+                    }
+                    hdr.clear();
+                }
+                if line.starts_with("HEAD /releases/latest") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/releases/tag/v0.9.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                }
+            }
+        });
+
+        let client = crate::http_client();
+        let tag = latest_version_from(&client, &format!("http://{addr}/releases/latest"))
+            .await
+            .unwrap();
+        assert_eq!(tag, "v0.9.1");
+        handle.join().unwrap();
+    }
+
     fn tgz_with(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         {
@@ -449,5 +586,46 @@ mod tests {
         assert!(unpack(Platform::Windows, dual.get_ref(), tmp.path()).is_err());
         assert!(!tmp.path().join("version.dll").exists());
         assert!(!tmp.path().join("winmm.dll").exists());
+    }
+
+    #[test]
+    #[ignore = "perf benchmark"]
+    fn bench_lovely_unpack() {
+        use std::time::Instant;
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let noise_a: Vec<u8> = (0..1_000_000u32)
+                .map(|i| (i.wrapping_mul(31) % 251) as u8)
+                .collect();
+            let noise_b: Vec<u8> = (0..500_000u32)
+                .map(|i| (i.wrapping_mul(17) % 251) as u8)
+                .collect();
+            let dll: Vec<u8> = (0..256_000u32)
+                .map(|i| (i.wrapping_mul(13) % 251) as u8)
+                .collect();
+            z.start_file("extra_symbols.pdb", opts).unwrap();
+            z.write_all(&noise_a).unwrap();
+            z.start_file("README.md", opts).unwrap();
+            z.write_all(&noise_b).unwrap();
+            z.start_file("winmm.dll", opts).unwrap();
+            z.write_all(&dll).unwrap();
+            z.finish().unwrap();
+        }
+        let archive = buf.into_inner();
+        let tmp = tempfile::tempdir().unwrap();
+        let iters = 20;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            unpack(Platform::Windows, &archive, tmp.path()).unwrap();
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "[bench:lovely] unpack iters={iters} total={ms:.2}ms ({:.2}ms/op)",
+            ms / iters as f64
+        );
     }
 }

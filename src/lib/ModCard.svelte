@@ -5,13 +5,26 @@
   import type { ModEntry } from "./types";
 
   let { mod, onopen }: { mod: ModEntry; onopen: (m: ModEntry) => void } = $props();
+
+  const fav = $derived(app.favorites.has(mod.id));
+  const downloadsText = $derived(mod.downloads ? compact(mod.downloads) : "");
+  const updatedText = $derived(mod.updated_at ? timeAgo(mod.updated_at) : "");
+
+  function toggleFav(e: MouseEvent) {
+    e.stopPropagation();
+    app.toggleFavorite(mod.id);
+  }
 </script>
 
 <div class="card" onclick={() => onopen(mod)} onkeydown={(e) => e.key === "Enter" && onopen(mod)} role="button" tabindex="0">
   <div class="tw">
     <Thumb src={mod.thumbnail_url} title={mod.title} />
-    <button class="star" class:on={app.favorites.has(mod.id)} title={app.favorites.has(mod.id) ? "remove from favorites" : "add to favorites"}
-      onclick={(e) => { e.stopPropagation(); app.toggleFavorite(mod.id); }}>{app.favorites.has(mod.id) ? "★" : "☆"}</button>
+    <button
+      class="star"
+      class:on={fav}
+      title={fav ? "remove from favorites" : "add to favorites"}
+      onclick={toggleFav}
+    >{fav ? "★" : "☆"}</button>
   </div>
   <div class="body">
     <h3 title={mod.title}>{mod.title}</h3>
@@ -21,8 +34,8 @@
   <div class="foot">
     <span class="meta">
       {#if mod.source === "thunderstore"}<span class="pill ts">thunderstore</span>{:else if mod.source === "github"}<span class="pill gh">github</span>{/if}
-      {#if mod.downloads}<span>⬇ {compact(mod.downloads)}</span>{/if}
-      {#if mod.updated_at}<span>{timeAgo(mod.updated_at)}</span>{/if}
+      {#if downloadsText}<span>⬇ {downloadsText}</span>{/if}
+      {#if updatedText}<span>{updatedText}</span>{/if}
     </span>
     <ModButton {mod} />
   </div>
@@ -40,6 +53,7 @@
     cursor: pointer;
     transition: transform 0.12s, border-color 0.12s;
     min-width: 0;
+    contain: layout style paint;
   }
   .card:hover,
   .card:focus-visible {

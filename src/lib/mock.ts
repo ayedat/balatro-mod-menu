@@ -1,5 +1,5 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import type { Backup, InstalledMod, ModIndex, Modpack, Profile, Settings, Status } from "./types";
+import type { Backup, BootstrapData, InstalledMod, ModIndex, Modpack, Profile, Settings, Status } from "./types";
 
 let installed: InstalledMod[] = [];
 let settings: Settings = {
@@ -24,14 +24,32 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(150);
   const r = (v: unknown) => v as T;
+  const makeStatus = (): Status => ({
+    paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
+    game_found: true,
+    lovely,
+    version: "0.1.0-dev",
+  });
+  const makeCrash = () =>
+    location.hash === "#crash"
+      ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) }
+      : null;
+
   switch (cmd) {
-    case "status":
+    case "bootstrap":
       return r({
-        paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
-        game_found: true,
-        lovely: { ...lovely },
-        version: "0.1.0-dev",
-      } satisfies Status);
+        status: makeStatus(),
+        settings: structuredClone(settings),
+        installed: structuredClone(installed),
+        profiles: { profiles: structuredClone(profiles), active },
+        crash: makeCrash(),
+        cached_index: index ? structuredClone(index) : null,
+        index_fresh: !!index,
+      } satisfies BootstrapData);
+    case "load_cached_index":
+      return r(index ? structuredClone(index) : null);
+    case "status":
+      return r(makeStatus());
     case "get_settings":
       return r(structuredClone(settings));
     case "save_settings":
@@ -161,7 +179,7 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       if (active === args.name) active = null;
       return r(undefined);
     case "last_crash":
-      return r(location.hash === "#crash" ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) } : null);
+      return r(makeCrash());
     case "take_pending_deep_links":
       return r([]);
     case "mod_config_get":
