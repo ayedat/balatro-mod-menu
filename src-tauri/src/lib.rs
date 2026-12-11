@@ -91,9 +91,26 @@ struct AppState {
     settings: Mutex<Settings>,
     index: Mutex<Option<Arc<ModIndex>>>,
     index_lock: tauri::async_runtime::Mutex<()>,
+    /// Serializes mutations to Mods, saves, backups, profiles, and mod configs.
+    fs_lock: tauri::async_runtime::Mutex<()>,
+    /// Serializes Lovely install/uninstall mutations in the game directory.
+    lovely_lock: tauri::async_runtime::Mutex<()>,
+    /// Serializes saved modpack file writes/deletes.
+    packs_lock: tauri::async_runtime::Mutex<()>,
 }
 
 impl AppState {
+    fn new(settings: Settings) -> Self {
+        Self {
+            client: mm_core::http_client(),
+            settings: Mutex::new(settings),
+            index: Mutex::new(None),
+            index_lock: tauri::async_runtime::Mutex::new(()),
+            fs_lock: tauri::async_runtime::Mutex::new(()),
+            lovely_lock: tauri::async_runtime::Mutex::new(()),
+            packs_lock: tauri::async_runtime::Mutex::new(()),
+        }
+    }
     fn settings(&self) -> Settings {
         self.settings
             .lock()
@@ -145,6 +162,31 @@ impl AppState {
     }
     fn clear_index(&self) {
         *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    async fn run_fs_op<F, Fut, T>(&self, op: F) -> Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let _guard = self.fs_lock.lock().await;
+        op().await
+    }
+    async fn run_fs_blocking<F, T>(&self, op: F) -> Result<T>
+    where
+        F: FnOnce() -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = self.fs_lock.lock().await;
+        spawn_io(op).await
+    }
+    async fn run_mods_blocking<F, T>(&self, op: F) -> Result<T>
+    where
+        F: FnOnce(PathBuf) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = self.fs_lock.lock().await;
+        let mods_dir = self.mods_dir()?;
+        spawn_io(move || op(mods_dir)).await
     }
     async fn load_index_with<F, Fut, C, S>(
         &self,
@@ -276,18 +318,37 @@ fn list_installed(state: State<'_, AppState>) -> Result<Vec<InstalledMod>> {
     }
 }
 
+async fn spawn_io<F, T>(op: F) -> Result<T>
+where
+    F: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(op)
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
+}
+
 /// Install (or update) a mod plus everything it depends on that isn't there yet.
 #[tauri::command]
 async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallReport> {
-    let mods_dir = state.mods_dir()?;
-    let idx = state
-        .cached_index()
-        .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let m = idx
-        .get(&id)
-        .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
-    AppState::auto_backup(&mods_dir, &format!("before installing {}", m.title));
-    install::install_with_deps(&state.client, &mods_dir, &idx, m).await
+    state
+        .run_fs_op(|| async {
+            let mods_dir = state.mods_dir()?;
+            let idx = state
+                .cached_index()
+                .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
+            let m = idx
+                .get(&id)
+                .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
+            let backup_dir = mods_dir.clone();
+            let backup_label = format!("before installing {}", m.title);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                AppState::auto_backup(&backup_dir, &backup_label);
+            })
+            .await;
+            install::install_with_deps(&state.client, &mods_dir, &idx, m).await
+        })
+        .await
 }
 
 /// Install from a github repo link or a direct .zip link.
@@ -295,10 +356,18 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
 async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
     let url = validate_external_url(&url)?;
     let m = install::entry_from_url(&url)?;
-    let mods_dir = state.mods_dir()?;
-    AppState::auto_backup(&mods_dir, "before installing from a link");
-    let idx = state.index_or_disk_cache();
-    install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
+    state
+        .run_fs_op(|| async {
+            let mods_dir = state.mods_dir()?;
+            let backup_dir = mods_dir.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                AppState::auto_backup(&backup_dir, "before installing from a link");
+            })
+            .await;
+            let idx = state.index_or_disk_cache();
+            install::install_with_deps(&state.client, &mods_dir, &idx, &m).await
+        })
+        .await
 }
 
 fn is_single_normal_component(name: &str) -> bool {
@@ -473,21 +542,28 @@ fn require_game_dir(paths: &GamePaths) -> Result<PathBuf> {
 }
 
 #[tauri::command]
-fn set_enabled(state: State<'_, AppState>, folder: String, enabled: bool) -> Result<()> {
-    let mods_dir = state.mods_dir()?;
-    let mod_dir = validate_mod_folder(&mods_dir, &folder)?;
-    toggle_lovelyignore(&mod_dir, enabled)
+async fn set_enabled(state: State<'_, AppState>, folder: String, enabled: bool) -> Result<()> {
+    state
+        .run_mods_blocking(move |mods_dir| {
+            let mod_dir = validate_mod_folder(&mods_dir, &folder)?;
+            toggle_lovelyignore(&mod_dir, enabled)
+        })
+        .await
 }
 
 #[tauri::command]
-fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
-    let mods_dir = state.mods_dir()?;
-    validate_mod_folder(&mods_dir, &folder)?;
-    install::uninstall(&mods_dir, &folder)
+async fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
+    state
+        .run_mods_blocking(move |mods_dir| {
+            validate_mod_folder(&mods_dir, &folder)?;
+            install::uninstall(&mods_dir, &folder)
+        })
+        .await
 }
 
 #[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+    let _guard = state.lovely_lock.lock().await;
     let paths = state.paths();
     let dir = require_game_dir(&paths)?;
     lovely::install(&state.client, paths.platform, &dir).await
@@ -500,10 +576,12 @@ async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
 }
 
 #[tauri::command]
-fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+async fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+    let _guard = state.lovely_lock.lock().await;
     let paths = state.paths();
     let dir = require_game_dir(&paths)?;
-    lovely::uninstall(paths.platform, &dir)
+    let platform = paths.platform;
+    spawn_io(move || lovely::uninstall(platform, &dir)).await
 }
 
 #[tauri::command]
@@ -570,15 +648,17 @@ fn packs_list() -> Vec<Modpack> {
 }
 
 #[tauri::command]
-fn pack_save(pack: Modpack) -> Result<()> {
+async fn pack_save(state: State<'_, AppState>, pack: Modpack) -> Result<()> {
     validate_pack_name(&pack.name)?;
-    modpack::save_in(&modpack::packs_dir(), &pack).map(|_| ())
+    let _guard = state.packs_lock.lock().await;
+    spawn_io(move || modpack::save_in(&modpack::packs_dir(), &pack).map(|_| ())).await
 }
 
 #[tauri::command]
-fn pack_delete(name: String) -> Result<()> {
+async fn pack_delete(state: State<'_, AppState>, name: String) -> Result<()> {
     validate_pack_name(&name)?;
-    modpack::delete_in(&modpack::packs_dir(), &name)
+    let _guard = state.packs_lock.lock().await;
+    spawn_io(move || modpack::delete_in(&modpack::packs_dir(), &name)).await
 }
 
 #[derive(Serialize)]
@@ -615,18 +695,29 @@ async fn pack_install(
     pack: Modpack,
     exclusive: bool,
 ) -> Result<PackReport> {
-    let mods_dir = state.mods_dir()?;
-    let idx = state.index_or_disk_cache();
-    let _ = saves::backup(
-        &mods_dir,
-        &format!("before installing modpack {}", pack.name),
-    );
-    install::install_pack(&state.client, &mods_dir, &idx, &pack, exclusive).await
+    state
+        .run_fs_op(|| async {
+            let mods_dir = state.mods_dir()?;
+            let idx = state.index_or_disk_cache();
+            let backup_dir = mods_dir.clone();
+            let backup_label = format!("before installing modpack {}", pack.name);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = saves::backup(&backup_dir, &backup_label);
+            })
+            .await;
+            install::install_pack(&state.client, &mods_dir, &idx, &pack, exclusive).await
+        })
+        .await
 }
 
 #[tauri::command]
-fn pack_export_file(app: AppHandle, pack: Modpack) -> Result<String> {
-    let p = modpack::export_file(&pack)?;
+async fn pack_export_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pack: Modpack,
+) -> Result<String> {
+    let _guard = state.packs_lock.lock().await;
+    let p = spawn_io(move || modpack::export_file(&pack)).await?;
     let _ = app.opener().reveal_item_in_dir(&p);
     Ok(p.to_string_lossy().into_owned())
 }
@@ -639,14 +730,18 @@ fn backups_list() -> Vec<Backup> {
 }
 
 #[tauri::command]
-fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
-    saves::backup(&state.mods_dir()?, "made by hand")
+async fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
+    state
+        .run_mods_blocking(|mods_dir| saves::backup(&mods_dir, "made by hand"))
+        .await
 }
 
 #[tauri::command]
-fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
+async fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
     validate_backup_file(&file)?;
-    saves::restore(&state.mods_dir()?, &file)
+    state
+        .run_mods_blocking(move |mods_dir| saves::restore(&mods_dir, &file))
+        .await
 }
 
 // ----- profiles -----
@@ -667,25 +762,32 @@ fn profiles_list() -> ProfilesInfo {
 }
 
 #[tauri::command]
-fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
+async fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
     validate_profile_name(&name)?;
-    let mods_dir = state.mods_dir()?;
-    let p = Profiles::default();
-    // stash the one we're leaving first so nothing is lost
-    p.save_current(&mods_dir)?;
-    p.create(&mods_dir, &name)
+    state
+        .run_mods_blocking(move |mods_dir| {
+            let p = Profiles::default();
+            // stash the one we're leaving first so nothing is lost
+            p.save_current(&mods_dir)?;
+            p.create(&mods_dir, &name)
+        })
+        .await
 }
 
 #[tauri::command]
-fn profile_switch(state: State<'_, AppState>, name: String) -> Result<Vec<String>> {
+async fn profile_switch(state: State<'_, AppState>, name: String) -> Result<Vec<String>> {
     validate_profile_name(&name)?;
-    Profiles::default().switch(&state.mods_dir()?, &name)
+    state
+        .run_mods_blocking(move |mods_dir| Profiles::default().switch(&mods_dir, &name))
+        .await
 }
 
 #[tauri::command]
-fn profile_delete(name: String) -> Result<()> {
+async fn profile_delete(state: State<'_, AppState>, name: String) -> Result<()> {
     validate_profile_name(&name)?;
-    Profiles::default().delete(&name)
+    state
+        .run_fs_blocking(move || Profiles::default().delete(&name))
+        .await
 }
 
 // ----- mod settings + crashes -----
@@ -698,9 +800,11 @@ fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<ModConfi
 }
 
 #[tauri::command]
-fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Result<()> {
+async fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Result<()> {
     validate_mod_id(&mod_id)?;
-    saves::write_config(&state.mods_dir()?, &mod_id, &value)
+    state
+        .run_mods_blocking(move |mods_dir| saves::write_config(&mods_dir, &mod_id, &value))
+        .await
 }
 
 #[tauri::command]
@@ -713,12 +817,7 @@ fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let state = AppState {
-        client: mm_core::http_client(),
-        settings: Mutex::new(Settings::load()),
-        index: Mutex::new(None),
-        index_lock: tauri::async_runtime::Mutex::new(()),
-    };
+    let state = AppState::new(Settings::load());
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
@@ -1032,12 +1131,7 @@ mod tests {
 
     #[test]
     fn load_index_stale_disk_fallback_populates_memory_state() {
-        let state = AppState {
-            client: mm_core::http_client(),
-            settings: Mutex::new(Settings::default()),
-            index: Mutex::new(None),
-            index_lock: tauri::async_runtime::Mutex::new(()),
-        };
+        let state = AppState::new(Settings::default());
         let stale = ModIndex {
             generated_at: 1, // stale (> 1h old)
             mods: vec![],
@@ -1058,12 +1152,7 @@ mod tests {
     fn load_index_coalesces_concurrent_fetches_and_respects_settings_change() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let state = Arc::new(AppState {
-            client: mm_core::http_client(),
-            settings: Mutex::new(Settings::default()),
-            index: Mutex::new(None),
-            index_lock: tauri::async_runtime::Mutex::new(()),
-        });
+        let state = Arc::new(AppState::new(Settings::default()));
         let fetches = Arc::new(AtomicUsize::new(0));
         let s1 = state.clone();
         let s2 = state.clone();
@@ -1134,5 +1223,37 @@ mod tests {
         .unwrap();
         assert_eq!(saved.load(Ordering::SeqCst), 0);
         assert!(state.cached_index().is_none());
+    }
+
+    #[test]
+    fn fs_mutations_are_strictly_serialized() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = Arc::new(AppState::new(Settings::default()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+
+        tauri::async_runtime::block_on(async {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let st = state.clone();
+                let act = active.clone();
+                let max = max_active.clone();
+                handles.push(tauri::async_runtime::spawn(async move {
+                    st.run_fs_op(|| async move {
+                        let cur = act.fetch_add(1, Ordering::SeqCst) + 1;
+                        max.fetch_max(cur, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        act.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await
+                }));
+            }
+            for h in handles {
+                h.await.unwrap().unwrap();
+            }
+        });
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
     }
 }
