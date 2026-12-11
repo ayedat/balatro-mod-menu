@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,9 @@ pub const MARKER: &str = ".mm.json";
 pub const IGNORE: &str = ".lovelyignore";
 /// Folders in Mods that aren't mods.
 const NOT_MODS: &[&str] = &["lovely", ".mm-tmp"];
+const MAX_ZIP_ENTRIES: usize = 20_000;
+const MAX_ZIP_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Marker {
@@ -70,27 +73,93 @@ pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     Ok(r.bytes().await?.to_vec())
 }
 
-/// Unpack a zip safely into `dest` (no paths escaping it).
-fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i)?;
-        let Some(rel) = f.enclosed_name() else {
-            continue;
-        };
-        if rel.components().any(|c| c.as_os_str() == "__MACOSX") {
+/// Validate a raw zip entry path across Unix and Windows rules, returning a
+/// safe relative path or `None` if the entry should be skipped.
+fn safe_zip_path(raw: &str) -> Option<PathBuf> {
+    if raw.is_empty()
+        || raw.contains('\0')
+        || raw.starts_with('/')
+        || raw.starts_with('\\')
+    {
+        return None;
+    }
+    let normalized = raw.replace('\\', "/");
+    let mut rel = PathBuf::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
             continue;
         }
-        let out = dest.join(rel);
+        if seg == ".." || seg == "__MACOSX" || seg.contains(':') {
+            return None;
+        }
+        rel.push(seg);
+    }
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    Some(rel)
+}
+
+/// Unpack a zip safely into `dest` (no paths escaping it, no symlinks, bounded size).
+fn extract_zip(bytes: &[u8], dest: &Path) -> Result<()> {
+    extract_zip_with_limits(
+        bytes,
+        dest,
+        MAX_ZIP_ENTRIES,
+        MAX_ZIP_FILE_BYTES,
+        MAX_ZIP_TOTAL_BYTES,
+    )
+}
+
+fn extract_zip_with_limits(
+    bytes: &[u8],
+    dest: &Path,
+    max_entries: usize,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+    if zip.len() > max_entries {
+        return Err(Error::msg("archive has too many files"));
+    }
+    let mut total_written: u64 = 0;
+    for i in 0..zip.len() {
+        let f = zip.by_index(i)?;
+        if f.is_symlink() || f.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+            continue;
+        }
+        let Ok(name) = f.name() else {
+            continue;
+        };
+        let Some(rel) = safe_zip_path(&name) else {
+            continue;
+        };
+        let out = dest.join(&rel);
+        if !out.starts_with(dest) {
+            continue;
+        }
         if f.is_dir() {
             std::fs::create_dir_all(&out)?;
         } else {
+            if f.size() > max_file_bytes {
+                return Err(Error::msg("archive contains an oversized file"));
+            }
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            let mut buf = Vec::with_capacity(f.size() as usize);
-            f.read_to_end(&mut buf)?;
-            std::fs::write(&out, buf)?;
+            let remaining = max_total_bytes.saturating_sub(total_written);
+            let limit = max_file_bytes.min(remaining);
+            let mut file = std::fs::File::create(&out)?;
+            let written = std::io::copy(&mut f.take(limit.saturating_add(1)), &mut file)?;
+            if written > limit {
+                return Err(Error::msg("archive is too large"));
+            }
+            total_written = total_written
+                .checked_add(written)
+                .ok_or_else(|| Error::msg("archive is too large"))?;
         }
     }
     Ok(())
@@ -106,6 +175,11 @@ fn mod_root(dir: &Path) -> Result<PathBuf> {
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .collect();
         if entries.len() == 1 && entries[0].path().is_dir() {
+            let name = entries[0].file_name().to_string_lossy().to_ascii_lowercase();
+            // A lovely-only mod legitimately has `lovely/*.toml` as its sole entry.
+            if name == "lovely" {
+                return Ok(cur);
+            }
             cur = entries[0].path();
         } else {
             return Ok(cur);
@@ -809,5 +883,97 @@ mod tests {
         assert!(!is_satisfied(&installed, &have, &talisman));
         have.insert("amulet".to_string());
         assert!(is_satisfied(&installed, &have, &talisman));
+    }
+
+    #[test]
+    fn zip_extraction_blocks_windows_traversal_absolute_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path().join("Mods");
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, body) in [
+                ("..\\evil_bs.lua", "bad"),
+                ("ok\\..\\..\\evil_nested.lua", "bad"),
+                ("C:\\evil_drive.lua", "bad"),
+                ("C:evil_rel_drive.lua", "bad"),
+                ("\\\\server\\share\\evil_unc.lua", "bad"),
+                ("/abs_evil.lua", "bad"),
+                ("ok/ads.lua:hidden", "bad"),
+                ("ok/main.lua", "good"),
+                ("ok/sub folder/ユニコード 🎉.lua", "unicode"),
+            ] {
+                z.start_file(name, opts).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            // Symlink entry
+            z.add_symlink("ok/evil_link", "../../outside", opts).unwrap();
+            z.finish().unwrap();
+        }
+        let z = buf.into_inner();
+        let p = install_zip(&mods, "SafeMod", &z, &marker()).unwrap();
+        assert!(p.join("main.lua").exists());
+        assert!(p.join("sub folder").join("ユニコード 🎉.lua").exists());
+        assert!(!p.join("evil_link").exists(), "symlink entry must be skipped");
+        assert!(!p.join("ads.lua:hidden").exists(), "ADS entry must be skipped");
+        assert!(!tmp.path().join("evil_bs.lua").exists());
+        assert!(!tmp.path().join("evil_nested.lua").exists());
+        assert!(!mods.join("evil_bs.lua").exists());
+        assert!(!mods.join("evil_nested.lua").exists());
+        assert!(!mods.join("abs_evil.lua").exists());
+        assert!(!p.join("evil_drive.lua").exists());
+        assert!(!p.join("evil_rel_drive.lua").exists());
+    }
+
+    #[test]
+    fn lovely_only_mod_keeps_lovely_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let z = zip_with(&[("MyPatch-main/lovely/patches.toml", "[manifest]\nversion = \"1\"")]);
+        let p = install_zip(tmp.path(), "MyPatch", &z, &marker()).unwrap();
+        assert!(
+            p.join("lovely").join("patches.toml").exists(),
+            "lovely/ folder must not be stripped by mod_root"
+        );
+        assert!(!p.join("patches.toml").exists());
+    }
+
+    #[test]
+    fn corrupt_zip_fails_cleanly_without_touching_existing_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let good = zip_with(&[("m/main.lua", "v1")]);
+        let p = install_zip(tmp.path(), "Existing", &good, &marker()).unwrap();
+        let err = install_zip(tmp.path(), "Existing", b"not a valid zip", &marker());
+        assert!(err.is_err());
+        assert_eq!(std::fs::read_to_string(p.join("main.lua")).unwrap(), "v1");
+        assert!(!tmp.path().join(".mm-tmp").exists());
+    }
+
+    #[test]
+    fn zip_extraction_enforces_size_and_entry_limits() {
+        // Compress a 10 KB zero-filled file (deflates tiny, expands large)
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            z.start_file("bomb.lua", opts).unwrap();
+            z.write_all(&vec![b'A'; 10_000]).unwrap();
+            z.finish().unwrap();
+        }
+        let bomb = buf.into_inner();
+        let tmp = tempfile::tempdir().unwrap();
+        // Exceeds per-file limit
+        assert!(extract_zip_with_limits(&bomb, tmp.path(), 100, 1024, 100_000).is_err());
+        // Exceeds total limit across multiple entries
+        let multi = zip_with(&[("a.lua", "123456"), ("b.lua", "123456")]);
+        let tmp2 = tempfile::tempdir().unwrap();
+        assert!(extract_zip_with_limits(&multi, tmp2.path(), 100, 10, 10).is_err());
+        // Exceeds max entries
+        let tmp3 = tempfile::tempdir().unwrap();
+        assert!(extract_zip_with_limits(&multi, tmp3.path(), 1, 100, 100).is_err());
+        // Succeeds when within limits
+        let tmp4 = tempfile::tempdir().unwrap();
+        assert!(extract_zip_with_limits(&multi, tmp4.path(), 2, 10, 12).is_ok());
     }
 }
