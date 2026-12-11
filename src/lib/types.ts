@@ -222,6 +222,28 @@ export interface RestoreOptions {
   restore_saves: boolean;
 }
 
+export interface BulkFailure {
+  folder: string;
+  error: string;
+}
+
+export interface BulkReport {
+  succeeded: string[];
+  failed: BulkFailure[];
+}
+
+export type FolderTarget =
+  | { kind: "mods" }
+  | { kind: "game" }
+  | { kind: "logs" }
+  | { kind: "saves" }
+  | { kind: "mod"; folder: string };
+
+export interface PackFromFoldersResult {
+  pack: Modpack;
+  skipped: string[];
+}
+
 export interface RestoreReport {
   mods_installed: string[];
   mods_failed: string[];

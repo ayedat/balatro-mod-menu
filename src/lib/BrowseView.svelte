@@ -1,4 +1,14 @@
 <script lang="ts">
+  import BrowseFilterBar from "./BrowseFilterBar.svelte";
+  import {
+    filterMods,
+    hasActiveFilters,
+    sortedCategories,
+    type BrowseViewMode,
+    type InstallFilter,
+    type SortMode,
+    type SourceFilter,
+  } from "./filters";
   import ModCard from "./ModCard.svelte";
   import { app } from "./state.svelte";
   import type { ModEntry } from "./types";
@@ -6,45 +16,51 @@
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
 
   let query = $state("");
-  let category = $state("all");
-  let source = $state<"all" | "bmi" | "thunderstore" | "github">("all");
-  let sort = $state<"updated" | "name" | "downloads">("updated");
+  let source = $state<SourceFilter>("all");
+  let sort = $state<SortMode>("updated");
   let shown = $state(60);
-  let view = $state<"all" | "favorites" | "fresh" | "popular">("all");
-  const WEEK = 7 * 86400;
+  let view = $state<BrowseViewMode>("all");
+  let installFilter = $state<InstallFilter>("all");
+  let compatibleOnly = $state(false);
+  let selectedTags = $state<string[]>([]);
 
   const mods = $derived((app.index?.mods ?? []).filter((m) => m.source !== "builtin" && m.source !== "url"));
 
-  // top categories, most used first
-  const categories = $derived.by(() => {
-    const counts = new Map<string, number>();
-    for (const m of mods) for (const c of m.categories) counts.set(c, (counts.get(c) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([c]) => c);
-  });
+  // all categories, most used first
+  const allCategories = $derived(sortedCategories(mods));
 
-  const filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    const now = Date.now() / 1000;
-    const list = mods.filter(
-      (m) =>
-        (view !== "favorites" || app.favorites.has(m.id)) &&
-        (view !== "fresh" || (m.updated_at ?? 0) > now - WEEK) &&
-        (view !== "popular" || (m.downloads ?? 0) > 0) &&
-        (source === "all" || m.source === source) &&
-        (category === "all" || m.categories.includes(category)) &&
-        (!q || m.title.toLowerCase().includes(q) || m.author.toLowerCase().includes(q) || m.summary.toLowerCase().includes(q)),
-    );
-    const by = {
-      updated: (a: ModEntry, b: ModEntry) => (b.updated_at ?? 0) - (a.updated_at ?? 0),
-      name: (a: ModEntry, b: ModEntry) => a.title.localeCompare(b.title),
-      downloads: (a: ModEntry, b: ModEntry) => (b.downloads ?? 0) - (a.downloads ?? 0),
-    }[view === "popular" ? "downloads" : sort];
-    return list.sort(by);
-  });
+  const activeFilters = $derived(
+    hasActiveFilters({ query, source, view, installFilter, compatibleOnly, selectedTags }),
+  );
+
+  const filtered = $derived(
+    filterMods(mods, {
+      view,
+      source,
+      sort,
+      query,
+      installFilter,
+      compatibleOnly,
+      selectedTags,
+      favorites: app.favorites,
+      installed: app.installed,
+      installedById: app.installedById,
+      indexById: app.byId,
+    }),
+  );
+
+  function clearFilters() {
+    query = "";
+    source = "all";
+    view = "all";
+    installFilter = "all";
+    compatibleOnly = false;
+    selectedTags = [];
+  }
 
   // reset paging whenever the filters change
   $effect(() => {
-    void [query, category, source, sort, view];
+    void [query, source, sort, view, installFilter, compatibleOnly, selectedTags.join("\0")];
     shown = 60;
   });
 
@@ -56,7 +72,7 @@
 </script>
 
 <div class="bar">
-  <input class="search" placeholder="search mods..." bind:value={query} />
+  <input class="search" placeholder="search mods, authors, or tags..." bind:value={query} />
   <select bind:value={source} aria-label="source">
     <option value="all">all sources</option>
     <option value="bmi">mod index</option>
@@ -74,15 +90,18 @@
   <button class="chip" class:on={view === "all"} onclick={() => (view = "all")}>everything</button>
   <button class="chip" class:on={view === "favorites"} onclick={() => (view = "favorites")}>★ favorites {app.favorites.size ? `(${app.favorites.size})` : ""}</button>
   <button class="chip" class:on={view === "fresh"} onclick={() => (view = "fresh")}>🔥 fresh this week</button>
+  <button class="chip" class:on={view === "recent"} onclick={() => (view = "recent")}>🕒 recently updated</button>
   <button class="chip" class:on={view === "popular"} onclick={() => (view = "popular")}>📈 most downloaded</button>
 </div>
 
-<div class="chips">
-  <button class="chip" class:on={category === "all"} onclick={() => (category = "all")}>all</button>
-  {#each categories as c}
-    <button class="chip" class:on={category === c} onclick={() => (category = c)}>{c.toLowerCase()}</button>
-  {/each}
-</div>
+<BrowseFilterBar
+  bind:installFilter
+  bind:compatibleOnly
+  bind:selectedTags
+  {allCategories}
+  hasActive={activeFilters}
+  onclear={clearFilters}
+/>
 
 {#if app.loadingIndex && !app.index}
   <div class="grid">
@@ -94,7 +113,12 @@
     <button class="btn red" onclick={() => app.loadIndex(true)}>try again</button>
   </div>
 {:else if filtered.length === 0}
-  <div class="empty"><p>{view === "favorites" && !app.favorites.size ? "no favorites yet. hit the ☆ on a mod to save it here." : "no mods match that."}</p></div>
+  <div class="empty">
+    <p>{view === "favorites" && !app.favorites.size ? "no favorites yet. hit the ☆ on a mod to save it here." : "no mods match that."}</p>
+    {#if activeFilters}
+      <button type="button" class="btn ghost sm" onclick={clearFilters}>clear filters</button>
+    {/if}
+  </div>
 {:else}
   <p class="count">{filtered.length} mods</p>
   <div class="grid">
@@ -118,12 +142,6 @@
     gap: 6px;
     flex-wrap: wrap;
     margin-top: 12px;
-  }
-  .chips {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin: 12px 0;
   }
   .count {
     color: var(--muted);

@@ -23,7 +23,7 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 
 ### Finding and installing mods
 
-- **Browse** every mod from the community [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) and [Thunderstore](https://thunderstore.io/c/balatro/), with search, categories, sorting, favorites, and "fresh this week" and "most downloaded" views.
+- **Browse** every mod from the community [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) and [Thunderstore](https://thunderstore.io/c/balatro/), with search, categories, sorting, favorites, and "fresh this week", "recently updated", and "most downloaded" views. Filters also cover installed, not installed, needs update, "compatible with what you have on", and any combination of tags.
 - **Wider coverage.** A scheduled job also discovers Balatro mods on GitHub that are not listed in the index. It looks for repositories tagged `balatro-mod`, `steamodded` and similar that contain a Steamodded manifest or Lovely patches.
 - **One-click installs with dependencies.** Dependencies are resolved from each mod's Steamodded manifest and from Thunderstore metadata. After download, the mod's own manifest is checked again for anything the index missed.
 - **Conflict warnings** appear before you install mods that are known to be incompatible.
@@ -32,7 +32,8 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 
 ### Managing your setup
 
-- **Installed mods** can be toggled on and off, configured, updated individually or all at once, or removed. Toggling uses Steamodded's own `.lovelyignore` convention, so it stays in sync with the in-game menu.
+- **Installed mods** can be toggled on and off, configured, updated individually or all at once, or removed. Select several at once to enable, disable, update, remove, or save them as a modpack. Toggling uses Steamodded's own `.lovelyignore` convention, so it stays in sync with the in-game menu.
+- **Open folders.** From Installed, open the Mods folder, a single mod's folder, Lovely's logs, the game folder, or the save folder.
 - **Mod settings editor** for Steamodded mod configuration files.
 - **Modpacks.** Build a pack from your installed mods or by hand, install it in one step, and share it as a short `BMM1-…` code or a `.bmmpack` file.
 - **Profiles.** Keep separate mod setups, each with its own save slots.

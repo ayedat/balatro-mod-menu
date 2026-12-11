@@ -103,8 +103,7 @@
           break;
         }
         case "open_folder": {
-          // TODO(integrate): call api.openFolder({ kind: 'mod', folder: fix.folder })
-          await api.openModsFolder();
+          await api.openFolder({ kind: "mod", folder: fix.folder });
           break;
         }
       }

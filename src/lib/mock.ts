@@ -2,6 +2,7 @@
 import type {
   DiagnosticIssue,
   DiagnosticReport,
+  FolderTarget,
   InstalledMod,
   ModIndex,
   RestoreOptions,
@@ -87,6 +88,42 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     case "uninstall":
       installed = installed.filter((i) => i.folder !== args.folder);
       return r(undefined);
+    case "bulk_set_enabled": {
+      const folders = [...new Set((args.folders as string[]) ?? [])];
+      const enabled = args.enabled as boolean;
+      const succeeded: string[] = [];
+      const failed: { folder: string; error: string }[] = [];
+      for (const folder of folders) {
+        if (installed.some((i) => i.folder === folder)) {
+          installed = installed.map((i) => (i.folder === folder ? { ...i, enabled } : i));
+          succeeded.push(folder);
+        } else {
+          failed.push({ folder, error: `${folder} isn't a mod folder` });
+        }
+      }
+      return r({ succeeded, failed });
+    }
+    case "bulk_uninstall": {
+      const folders = [...new Set((args.folders as string[]) ?? [])];
+      const succeeded: string[] = [];
+      const failed: { folder: string; error: string }[] = [];
+      for (const folder of folders) {
+        if (installed.some((i) => i.folder === folder)) {
+          installed = installed.filter((i) => i.folder !== folder);
+          succeeded.push(folder);
+        } else {
+          failed.push({ folder, error: `${folder} isn't a mod folder` });
+        }
+      }
+      return r({ succeeded, failed });
+    }
+    case "open_folder": {
+      const target = args.target as FolderTarget | undefined;
+      if (target?.kind === "mod" && !installed.some((i) => i.folder === target.folder)) {
+        throw `${target.folder} isn't an installed mod folder`;
+      }
+      return r(undefined);
+    }
     case "install_lovely":
       await wait(700);
       lovely = { installed: true, version: "v0.9.0", ...(location.hash === "#linux" ? { launch_option: 'WINEDLLOVERRIDES="winmm=n,b" %command%' } : {}) };
@@ -109,6 +146,22 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         pack: { name: args.name, description: "", author: "", created_at: Date.now() / 1000, mods: installed.filter((i) => i.marker).map((i) => ({ id: i.marker!.id, title: i.marker!.title, version: i.marker!.version })) },
         skipped: ["SomeHandMod"],
       });
+    case "pack_from_folders": {
+      const wanted = new Set((args.folders as string[]) ?? []);
+      const picked = installed.filter((i) => wanted.has(i.folder));
+      return r({
+        pack: {
+          name: String(args.name ?? ""),
+          description: "",
+          author: "",
+          created_at: Math.floor(Date.now() / 1000),
+          mods: picked
+            .filter((i) => i.marker)
+            .map((i) => ({ id: i.marker!.id, title: i.marker!.title, version: i.marker!.version })),
+        },
+        skipped: picked.filter((i) => !i.marker).map((i) => i.folder),
+      });
+    }
     case "pack_code":
       return r("BMM1-" + btoa(JSON.stringify(args.pack)).slice(0, 60));
     case "pack_parse":

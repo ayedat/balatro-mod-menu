@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use mm_core::bulk::{self, BulkReport, FolderTarget};
 use mm_core::config::Settings;
 use mm_core::diagnostics::{self, DiagnosticReport};
 use mm_core::game::{self, GamePaths};
@@ -194,6 +195,20 @@ fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
 }
 
 #[tauri::command]
+fn bulk_set_enabled(
+    state: State<'_, AppState>,
+    folders: Vec<String>,
+    enabled: bool,
+) -> Result<BulkReport> {
+    Ok(bulk::bulk_set_enabled(&state.mods_dir()?, &folders, enabled))
+}
+
+#[tauri::command]
+fn bulk_uninstall(state: State<'_, AppState>, folders: Vec<String>) -> Result<BulkReport> {
+    Ok(bulk::bulk_uninstall(&state.mods_dir()?, &folders))
+}
+
+#[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let paths = state.paths();
     let dir = paths
@@ -221,6 +236,14 @@ fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
 fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     let dir = state.mods_dir()?;
     std::fs::create_dir_all(&dir)?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| Error::msg(e.to_string()))
+}
+
+#[tauri::command]
+fn open_folder(app: AppHandle, state: State<'_, AppState>, target: FolderTarget) -> Result<()> {
+    let dir = bulk::resolve_folder(&state.paths(), &target)?;
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|e| Error::msg(e.to_string()))
@@ -280,6 +303,16 @@ fn pack_from_installed(
 ) -> Result<DraftPack> {
     let installed = install::list_installed(&state.mods_dir()?)?;
     let (pack, skipped) = modpack::from_installed(&name, &installed, only_enabled);
+    Ok(DraftPack { pack, skipped })
+}
+
+#[tauri::command]
+fn pack_from_folders(
+    state: State<'_, AppState>,
+    name: String,
+    folders: Vec<String>,
+) -> Result<DraftPack> {
+    let (pack, skipped) = bulk::pack_from_folders(&state.mods_dir()?, &name, &folders)?;
     Ok(DraftPack { pack, skipped })
 }
 
@@ -514,16 +547,20 @@ pub fn run() {
             install_from_url,
             set_enabled,
             uninstall,
+            bulk_set_enabled,
+            bulk_uninstall,
             install_lovely,
             lovely_latest,
             uninstall_lovely,
             open_mods_folder,
+            open_folder,
             open_url,
             launch_game,
             packs_list,
             pack_save,
             pack_delete,
             pack_from_installed,
+            pack_from_folders,
             pack_code,
             pack_parse,
             pack_install,

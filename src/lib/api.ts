@@ -1,6 +1,8 @@
 import type {
   Backup,
+  BulkReport,
   Crash,
+  FolderTarget,
   DiagnosticReport,
   InstalledMod,
   InstallReport,
@@ -9,6 +11,7 @@ import type {
   ModConfig,
   ModIndex,
   Modpack,
+  PackFromFoldersResult,
   PackReport,
   Profile,
   RestoreOptions,
@@ -43,10 +46,14 @@ export const api = {
   installFromUrl: (url: string) => call<InstallReport>("install_from_url", { url }),
   setEnabled: (folder: string, enabled: boolean) => call<void>("set_enabled", { folder, enabled }),
   uninstall: (folder: string) => call<void>("uninstall", { folder }),
+  bulkSetEnabled: (folders: string[], enabled: boolean) =>
+    call<BulkReport>("bulk_set_enabled", { folders, enabled }),
+  bulkUninstall: (folders: string[]) => call<BulkReport>("bulk_uninstall", { folders }),
   installLovely: () => call<LovelyStatus>("install_lovely"),
   uninstallLovely: () => call<LovelyStatus>("uninstall_lovely"),
   lovelyLatest: () => call<string | null>("lovely_latest"),
   openModsFolder: () => call<void>("open_mods_folder"),
+  openFolder: (target: FolderTarget) => call<void>("open_folder", { target }),
   openUrl: (url: string) => call<void>("open_url", { url }),
   launchGame: (vanilla = false) => call<void>("launch_game", { vanilla }),
   packsList: () => call<Modpack[]>("packs_list"),
@@ -54,6 +61,8 @@ export const api = {
   packDelete: (name: string) => call<void>("pack_delete", { name }),
   packFromInstalled: (name: string, onlyEnabled: boolean) =>
     call<{ pack: Modpack; skipped: string[] }>("pack_from_installed", { name, onlyEnabled }),
+  packFromFolders: (name: string, folders: string[]) =>
+    call<PackFromFoldersResult>("pack_from_folders", { name, folders }),
   packCode: (pack: Modpack) => call<string>("pack_code", { pack }),
   packParse: (text: string) => call<Modpack>("pack_parse", { text }),
   packInstall: (pack: Modpack, exclusive: boolean) => call<PackReport>("pack_install", { pack, exclusive }),
