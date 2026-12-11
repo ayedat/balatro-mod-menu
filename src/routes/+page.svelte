@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, type Component } from "svelte";
-  import { inTauriApp } from "$lib/api";
+  import { api, inTauriApp } from "$lib/api";
   import PlayButton from "$lib/PlayButton.svelte";
   import ProfileMenu from "$lib/ProfileMenu.svelte";
   import { updater } from "$lib/updater.svelte";
@@ -13,14 +13,27 @@
   type Tab = "browse" | "installed" | "modpacks" | "settings";
   let tab = $state<Tab>("browse");
   let open = $state<ModEntry | null>(null);
-  let deepLink = $state<string | null>(null);
+  let deepLinkQueue = $state<string[]>([]);
+  const deepLink = $derived(deepLinkQueue[0] ?? null);
+
+  function enqueueDeepLinks(urls: string[] | null | undefined, dedupe = false) {
+    if (!urls?.length) return;
+    const next = [...deepLinkQueue];
+    for (const raw of urls) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (dedupe && next.includes(trimmed)) continue;
+      next.push(trimmed);
+    }
+    deepLinkQueue = next;
+  }
 
   // Lazy-loaded secondary views, dialogs, and conditional banners (kept out of startup bundle).
   let InstalledViewComp = $state.raw<Component<{ onopen: (m: ModEntry) => void }> | null>(null);
   let ModpacksViewComp = $state.raw<Component | null>(null);
   let SettingsViewComp = $state.raw<Component | null>(null);
   let ModDetailComp = $state.raw<Component<{ mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void }> | null>(null);
-  let DeepLinkDialogComp = $state.raw<Component<{ url: string; onclose: () => void }> | null>(null);
+  let DeepLinkDialogComp = $state.raw<Component<{ url: string; queued?: number; onclose: () => void }> | null>(null);
   let CrashBannerComp = $state.raw<Component | null>(null);
   let UpdateBannerComp = $state.raw<Component | null>(null);
   let LovelyCardComp = $state.raw<Component<{ full?: boolean }> | null>(null);
@@ -74,35 +87,48 @@
   }
 
   onMount(() => {
-    app.init();
+    void app.init();
     updater.scheduleCheck();
-    if (inTauriApp) {
-      // balatro-mod-menu:// links, both the one that started the app and later ones
-      requestAnimationFrame(() => {
-        import("@tauri-apps/plugin-deep-link").then(async ({ getCurrent, onOpenUrl }) => {
-          const first = await getCurrent().catch(() => null);
-          if (first?.length) {
-            loadDeepLinkDialog();
-            deepLink = first[0];
-          }
-          await onOpenUrl((urls) => {
-            if (urls.length) {
-              loadDeepLinkDialog();
-              deepLink = urls[0];
-            }
-          });
+    if (!inTauriApp) return;
+
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    // Register live listener first, then drain startup/buffered links so none are missed.
+    import("@tauri-apps/plugin-deep-link")
+      .then(async ({ getCurrent, onOpenUrl }) => {
+        const stop = await onOpenUrl((urls) => {
+          if (!disposed) enqueueDeepLinks(urls);
         });
-      });
-    }
+        if (disposed) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+
+        let pending: string[] | null = null;
+        try {
+          pending = await api.takePendingDeepLinks();
+        } catch {
+          pending = await getCurrent().catch(() => null);
+        }
+        if (!disposed) enqueueDeepLinks(pending, true);
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   const needsSetup = $derived(app.lovely === "nogame" || app.lovely === "missing");
   // keep the card on the home screen until lovely is in, and on linux until
   // they've dealt with the launch option
-  let launchDone = $state(typeof localStorage !== "undefined" && !!localStorage.getItem("lovelyLaunchDone"));
   const showLovelyCard = $derived(
-    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !launchDone),
+    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !app.launchDone),
   );
+  const shownMod = $derived(open ? (app.byId.get(open.id) ?? open) : null);
 
   $effect(() => {
     if (tab === "installed") loadInstalledView();
@@ -183,7 +209,7 @@
   <div class="lovely-card">
     <LovelyCardComp />
     {#if app.status?.lovely?.launch_option}
-      <button class="done" onclick={() => { localStorage.setItem("lovelyLaunchDone", "1"); launchDone = true; }}>done, hide this</button>
+      <button class="done" onclick={() => app.dismissLaunchOption()}>done, hide this</button>
     {/if}
   </div>
 {/if}
@@ -200,12 +226,12 @@
   {/if}
 </main>
 
-{#if open && ModDetailComp}
-  <ModDetailComp mod={open} onclose={() => (open = null)} onopen={openMod} />
+{#if shownMod && ModDetailComp}
+  <ModDetailComp mod={shownMod} onclose={() => (open = null)} onopen={openMod} />
 {/if}
 
 {#if deepLink && DeepLinkDialogComp}
-  <DeepLinkDialogComp url={deepLink} onclose={() => (deepLink = null)} />
+  <DeepLinkDialogComp url={deepLink} queued={deepLinkQueue.length - 1} onclose={() => (deepLinkQueue = deepLinkQueue.slice(1))} />
 {/if}
 
 <Toasts />

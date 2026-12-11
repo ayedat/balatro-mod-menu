@@ -8,12 +8,21 @@
   const st = $derived(app.status?.lovely);
   let confirmRemove = $state(false);
   let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => () => {
+    if (copiedTimer) clearTimeout(copiedTimer);
+  });
 
   async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
-      setTimeout(() => (copied = false), 2000);
+      if (copiedTimer) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        copied = false;
+        copiedTimer = null;
+      }, 2000);
     } catch {
       app.toast("couldn't copy, select the text and copy it yourself", "err");
     }

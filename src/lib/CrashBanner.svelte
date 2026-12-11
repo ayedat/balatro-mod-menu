@@ -18,7 +18,13 @@
     {#if c.suspects.length}
       <p>it looks like <b>{titleOf(c.suspects[0])}</b> caused it{c.suspects.length > 1 ? ` (also involved: ${c.suspects.slice(1).map(titleOf).join(", ")})` : ""}.</p>
       <div class="row">
-        <button class="btn red sm" onclick={async () => { await app.setEnabled(c.suspects[0], false); app.toast(`turned off ${titleOf(c.suspects[0])}`); app.dismissCrash(); }}>
+        <button class="btn red sm" disabled={!!app.busy[c.suspects[0]]} onclick={async () => {
+          const suspect = c.suspects[0];
+          if (await app.setEnabled(suspect, false)) {
+            app.toast(`turned off ${titleOf(suspect)}`);
+            app.dismissCrash();
+          }
+        }}>
           turn off {titleOf(c.suspects[0])}
         </button>
         <button class="btn ghost sm" onclick={() => (showLog = !showLog)}>{showLog ? "hide" : "show"} the error</button>
@@ -29,7 +35,7 @@
     {/if}
     {#if showLog}
       <pre>{c.excerpt}</pre>
-      <button class="btn ghost sm" onclick={() => navigator.clipboard.writeText(c.excerpt).then(() => app.toast("copied, paste it to the mod's author"))}>copy error</button>
+      <button class="btn ghost sm" onclick={() => navigator.clipboard.writeText(c.excerpt).then(() => app.toast("copied, paste it to the mod's author")).catch(() => app.toast("couldn't copy, select the text and copy it yourself", "err"))}>copy error</button>
     {/if}
   </div>
 {/if}

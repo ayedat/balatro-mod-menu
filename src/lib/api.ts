@@ -160,6 +160,7 @@ export const api = {
   modConfigGet: (folder: string) => call<ModConfig>("mod_config_get", { folder }),
   modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
   lastCrash: () => dedup("last_crash", () => call<Crash | null>("last_crash")),
+  takePendingDeepLinks: () => call<string[]>("take_pending_deep_links"),
 };
 
 export function errText(e: unknown): string {

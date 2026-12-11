@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use futures::{StreamExt, stream};
 use serde::de::{SeqAccess, Visitor};
@@ -16,6 +17,7 @@ pub const STEAMODDED_ID: &str = "bmi:Steamodded@smods";
 pub const TALISMAN_ID: &str = "builtin:talisman";
 pub const SPECTRALLIB_ID: &str = "builtin:spectrallib";
 const THUNDERSTORE_URL: &str = "https://thunderstore.io/c/balatro/api/v1/package/";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // Balatro Mod Index (BMI)
@@ -44,9 +46,10 @@ struct BmiMeta {
     last_updated: Option<i64>,
 }
 
-/// Some index entries have stray control characters or trailing commas.
+/// Some index entries have a UTF-8 BOM, stray control characters, or trailing commas.
 /// Clean up what's easy to clean up; anything worse gets skipped.
 pub fn lenient_json(raw: &str) -> String {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut in_str = false;
@@ -140,8 +143,23 @@ pub fn summarize(md: &str) -> String {
     para
 }
 
+fn encode_url_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn bmi_raw_base(repo: &str, dir: &str) -> String {
-    format!("https://raw.githubusercontent.com/{repo}/main/mods/{dir}")
+    let encoded = encode_url_segment(dir);
+    format!("https://raw.githubusercontent.com/{repo}/main/mods/{encoded}")
 }
 
 /// Turn one `mods/<dir>/meta.json` into an entry.
@@ -226,6 +244,8 @@ pub async fn build_from_bmi_live(client: &reqwest::Client, repo: &str) -> Result
     let url = format!("https://api.github.com/repos/{repo}/contents/mods");
     let items: Vec<Item> = client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
+        .header("Accept", "application/vnd.github+json")
         .send()
         .await?
         .error_for_status()?
@@ -242,6 +262,7 @@ pub async fn build_from_bmi_live(client: &reqwest::Client, repo: &str) -> Result
             let url = format!("{}/meta.json", bmi_raw_base(repo, &dir));
             let meta = client
                 .get(url)
+                .timeout(REQUEST_TIMEOUT)
                 .send()
                 .await
                 .ok()?
@@ -363,45 +384,115 @@ fn parse_4_digits(b: &[u8]) -> Option<i64> {
     Some(parse_2_digits(&b[0..2])? * 100 + parse_2_digits(&b[2..4])?)
 }
 
-#[inline]
-fn civil_to_unix(y: i64, m: i64, day: i64, hh: i64, mm: i64, ss: i64) -> i64 {
-    // days from civil (Howard Hinnant)
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
+}
+
+fn strip_fraction(rest: &str) -> &str {
+    match rest.strip_prefix('.') {
+        Some(after_dot) => {
+            let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+            &after_dot[digits..]
+        }
+        None => rest,
+    }
+}
+
+/// Seconds east of UTC. `Z` and empty are 0; a positive `+HH:MM` is subtracted later.
+fn tz_offset_secs(rest: &str) -> Option<i64> {
+    if rest.is_empty() || rest.eq_ignore_ascii_case("z") {
+        return Some(0);
+    }
+    let sign = *rest.as_bytes().first()?;
+    if sign != b'+' && sign != b'-' {
+        return None;
+    }
+    let (oh, om) = rest[1..].split_once(':')?;
+    let oh: i64 = oh.parse().ok()?;
+    let om: i64 = om.parse().ok()?;
+    if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+        return None;
+    }
+    let secs = oh.checked_mul(3600)?.checked_add(om.checked_mul(60)?)?;
+    Some(if sign == b'+' { secs } else { -secs })
+}
+
+/// Days from civil (Howard Hinnant). Checked so an extreme year cannot overflow,
+/// and invalid calendar fields are rejected before the formula runs.
+fn civil_to_unix(y: i64, m: i64, day: i64, hh: i64, mm: i64, ss: i64, tz_offset: i64) -> Option<i64> {
+    if !(1..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=days_in_month(y, m)).contains(&day)
+        || !(0..=23).contains(&hh)
+        || !(0..=59).contains(&mm)
+        || !(0..=60).contains(&ss)
+    {
+        return None;
+    }
     let y2 = if m <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
     let yoe = y2 - era * 400;
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    days * 86400 + hh * 3600 + mm * 60 + ss
+    let days = era.checked_mul(146097)?.checked_add(doe)?.checked_sub(719468)?;
+    let tod = hh
+        .checked_mul(3600)?
+        .checked_add(mm.checked_mul(60)?)?
+        .checked_add(ss)?;
+    days.checked_mul(86400)?
+        .checked_add(tod)?
+        .checked_sub(tz_offset)
 }
 
-/// Rough RFC3339 -> unix seconds, good enough for sorting.
+fn finish_parsed(y: i64, m: i64, day: i64, hh: i64, mm: i64, ss: i64, rest: &str) -> Option<i64> {
+    let offset = tz_offset_secs(strip_fraction(rest))?;
+    civil_to_unix(y, m, day, hh, mm, ss, offset)
+}
+
+/// RFC3339 -> unix seconds. Invalid dates and overflowing years are rejected.
+/// `Z` and `±HH:MM` offsets are applied.
 pub fn parse_date(s: &str) -> Option<i64> {
+    let s = s.trim();
     let b = s.as_bytes();
+    // ASCII fast path: zero-padded YYYY-MM-DDTHH:MM:SS, then an optional fraction and offset.
     if b.len() >= 19
         && b[4] == b'-'
         && b[7] == b'-'
-        && b[10] == b'T'
+        && (b[10] == b'T' || b[10] == b't')
         && b[13] == b':'
         && b[16] == b':'
-        && let (Some(y), Some(m), Some(day), Some(hh), Some(mm), Some(ss)) = (
-            parse_4_digits(&b[0..4]),
-            parse_2_digits(&b[5..7]),
-            parse_2_digits(&b[8..10]),
-            parse_2_digits(&b[11..13]),
-            parse_2_digits(&b[14..16]),
-            parse_2_digits(&b[17..19]),
-        )
     {
-        return Some(civil_to_unix(y, m, day, hh, mm, ss));
+        let y = parse_4_digits(&b[0..4])?;
+        let m = parse_2_digits(&b[5..7])?;
+        let day = parse_2_digits(&b[8..10])?;
+        let hh = parse_2_digits(&b[11..13])?;
+        let mm = parse_2_digits(&b[14..16])?;
+        let ss = parse_2_digits(&b[17..19])?;
+        // Those 19 bytes are ASCII, so this is a char boundary.
+        return finish_parsed(y, m, day, hh, mm, ss, &s[19..]);
     }
-    let (date, time) = s.split_once('T')?;
+    let (date, time) = s.split_once(['T', 't'])?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.get(..8)?.split(':').map(|x| x.parse::<i64>().ok());
+    if d.next().is_some() {
+        return None;
+    }
+    let hms = time.get(..8)?;
+    let mut t = hms.split(':').map(|x| x.parse::<i64>().ok());
     let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
-    Some(civil_to_unix(y, m, day, hh, mm, ss))
+    if t.next().is_some() {
+        return None;
+    }
+    finish_parsed(y, m, day, hh, mm, ss, &time[8..])
 }
 
 impl TsPackage {
@@ -490,6 +581,7 @@ pub fn parse_thunderstore_bytes(bytes: &[u8]) -> Result<Vec<ModEntry>> {
 pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry>> {
     let bytes = client
         .get(THUNDERSTORE_URL)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
@@ -933,7 +1025,7 @@ async fn fetch_prebuilt_conditional(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<ConditionalFetch<Vec<ModEntry>>> {
-    let mut req = client.get(url);
+    let mut req = client.get(url).timeout(REQUEST_TIMEOUT);
     if let Some(tag) = etag {
         req = req.header(reqwest::header::IF_NONE_MATCH, tag);
     }
@@ -964,7 +1056,7 @@ async fn fetch_thunderstore_conditional(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<ConditionalFetch<Vec<ModEntry>>> {
-    let mut req = client.get(url);
+    let mut req = client.get(url).timeout(REQUEST_TIMEOUT);
     if let Some(tag) = etag {
         req = req.header(reqwest::header::IF_NONE_MATCH, tag);
     }
@@ -1222,15 +1314,24 @@ pub async fn fetch_description(
         return Ok(d.clone());
     }
     let url = match m.source {
-        Source::Bmi => format!(
-            "{}/description.md",
-            bmi_raw_base(&settings.bmi_repo, m.id.trim_start_matches("bmi:"))
-        ),
+        Source::Bmi => {
+            let dir = m.id.strip_prefix("bmi:").unwrap_or(&m.id);
+            if dir.is_empty() || dir.contains(['/', '\\']) || dir == "." || dir == ".." {
+                return Err(Error::msg("bad bmi mod id"));
+            }
+            format!("{}/description.md", bmi_raw_base(&settings.bmi_repo, dir))
+        }
         Source::Thunderstore => {
-            let full = m.id.trim_start_matches("ts:");
+            let full = m.id.strip_prefix("ts:").unwrap_or(&m.id);
             let (owner, name) = full
                 .split_once('-')
                 .ok_or_else(|| Error::msg("bad thunderstore id"))?;
+            let valid = |s: &str| {
+                !s.is_empty() && !s.contains(['/', '\\', '?', '#']) && s != "." && s != ".."
+            };
+            if !valid(owner) || !valid(name) || !valid(&m.version) {
+                return Err(Error::msg("bad thunderstore id"));
+            }
             let url = format!(
                 "https://thunderstore.io/api/experimental/package/{owner}/{name}/{}/readme/",
                 m.version
@@ -1241,6 +1342,7 @@ pub async fn fetch_description(
             }
             let r: Readme = client
                 .get(url)
+                .timeout(REQUEST_TIMEOUT)
                 .send()
                 .await?
                 .error_for_status()?
@@ -1257,6 +1359,7 @@ pub async fn fetch_description(
     };
     Ok(client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
@@ -1763,6 +1866,72 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();
+    }
+
+    #[test]
+    fn lenient_json_strips_utf8_bom() {
+        let raw = "\u{feff}{\"id\":\"Mod\",\"main_file\":\"m.lua\"}";
+        let v: serde_json::Value = serde_json::from_str(&lenient_json(raw)).unwrap();
+        assert_eq!(v["id"], "Mod");
+    }
+
+    #[test]
+    fn parse_date_validates_bounds_prevents_overflow_and_handles_tz_offset() {
+        assert_eq!(parse_date("2026-01-02T03:04:05Z"), Some(1767323045));
+        assert_eq!(parse_date("2026-01-02T05:04:05+02:00"), Some(1767323045));
+        assert_eq!(parse_date("2026-01-01T22:04:05-05:00"), Some(1767323045));
+        assert_eq!(parse_date("999999999999999999-01-01T00:00:00Z"), None);
+        assert_eq!(parse_date("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_date("2026-02-30T00:00:00Z"), None);
+        assert_eq!(parse_date("2026-01-01T25:00:00Z"), None);
+    }
+
+    #[test]
+    fn thunderstore_saturates_download_sum_and_bmi_base_encodes_special_chars() {
+        let json = format!(
+            r#"[{{"name":"Big","full_name":"A-Big","owner":"A","versions":[
+                {{"version_number":"1.0.1","download_url":"https://x/1","downloads":{}}},
+                {{"version_number":"1.0.0","download_url":"https://x/0","downloads":5}}
+            ]}}]"#,
+            u64::MAX
+        );
+        let mods = parse_thunderstore(&json).unwrap();
+        assert_eq!(mods[0].downloads, Some(u64::MAX));
+        assert_eq!(
+            bmi_raw_base("o/r", "Author@Mod #1?"),
+            "https://raw.githubusercontent.com/o/r/main/mods/Author@Mod%20%231%3F"
+        );
+    }
+
+    #[test]
+    fn install_plan_handles_self_dep_and_diamond_deps() {
+        let mk = |id: &str, req: &[&str]| ModEntry {
+            id: id.into(),
+            requires: req.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let idx = ModIndex {
+            generated_at: 0,
+            mods: vec![
+                mk("a", &["a", "b", "c"]),
+                mk("b", &["d"]),
+                mk("c", &["d"]),
+                mk("d", &[]),
+            ],
+        };
+        let plan: Vec<_> = install_plan(&idx, "a")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(plan, vec!["d", "b", "c", "a"]);
+        let lookup = idx.lookup();
+        let via_lookup: Vec<_> = install_plan_with_lookup(&lookup, "a")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(via_lookup, plan);
     }
 }
 

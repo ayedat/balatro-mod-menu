@@ -2,8 +2,8 @@
 //! up to the UI and keeps a bit of state (settings, the loaded mod list).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,11 +17,15 @@ use mm_core::modpack::{self, Modpack};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
 use mm_core::{Error, Result, index};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// Refetch the mod list after this long.
 const INDEX_MAX_AGE_SECS: i64 = 60 * 60;
+/// Allow a small amount of clock skew (5 minutes) for cached index timestamps
+/// and for backups dated slightly in the future.
+const INDEX_MAX_FUTURE_SKEW_SECS: i64 = 300;
 /// Short TTL for negative game detection (when game_dir wasn't found) so rapid
 /// startup calls don't rescan Steam libraries while still picking up newly
 /// installed games shortly afterward.
@@ -32,6 +36,7 @@ const LOVELY_LATEST_TTL: Duration = Duration::from_secs(15 * 60);
 const AUTO_BACKUP_COOLDOWN_SECS: i64 = 600;
 /// Cap on cached mod descriptions in memory.
 const MAX_CACHED_DESCRIPTIONS: usize = 256;
+const MAX_PENDING_DEEP_LINKS: usize = 32;
 
 /// Run a blocking filesystem/CPU closure on Tauri's blocking thread pool so
 /// neither the WebView main thread nor Tokio async worker threads stall.
@@ -53,13 +58,500 @@ where
     run_blocking(f).await?
 }
 
-fn is_index_fresh(i: &ModIndex) -> bool {
-    now_unix() - i.generated_at < INDEX_MAX_AGE_SECS
+fn is_index_fresh(generated_at: i64, now: i64) -> bool {
+    let age = now.saturating_sub(generated_at);
+    (-INDEX_MAX_FUTURE_SKEW_SECS..INDEX_MAX_AGE_SECS).contains(&age)
+}
+
+/// A backup counts as recent inside the 10-minute cooldown. Timestamps up to
+/// ~5 minutes in the future are clock skew. Anything further ahead does not
+/// count, so a corrupt future date cannot suppress backups forever.
+fn is_backup_recent(created_at: i64, now: i64) -> bool {
+    let age = now.saturating_sub(created_at);
+    (-INDEX_MAX_FUTURE_SKEW_SECS..AUTO_BACKUP_COOLDOWN_SECS).contains(&age)
+}
+
+/// Parsed successfully and not dated wildly in the future.
+fn index_timestamp_trusted(generated_at: i64, now: i64) -> bool {
+    now.saturating_sub(generated_at) >= -INDEX_MAX_FUTURE_SKEW_SECS
+}
+
+fn normalize_opt_path(path: Option<PathBuf>) -> Option<PathBuf> {
+    path.and_then(|p| match p.to_str() {
+        Some(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        }
+        None => Some(p),
+    })
+}
+
+fn is_valid_github_slug(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    if name.contains('/') {
+        return false;
+    }
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    valid_part(owner) && valid_part(name)
+}
+
+fn normalize_and_validate_settings(mut settings: Settings) -> Result<Settings> {
+    settings.game_dir = normalize_opt_path(settings.game_dir);
+    settings.mods_dir = normalize_opt_path(settings.mods_dir);
+    let index_url = settings.index_url.trim().to_string();
+    if !index_url.is_empty() {
+        settings.index_url = validate_external_url(&index_url)
+            .map_err(|_| Error::msg("index URL must be a valid https:// link"))?;
+    } else {
+        settings.index_url = index_url;
+    }
+    let bmi_repo = settings.bmi_repo.trim().to_string();
+    if !bmi_repo.is_empty() && !is_valid_github_slug(&bmi_repo) {
+        return Err(Error::msg("mod index repo must look like owner/repository"));
+    }
+    settings.bmi_repo = bmi_repo;
+    Ok(settings)
+}
+
+fn index_sources_changed(old: &Settings, new: &Settings) -> bool {
+    old.index_url != new.index_url
+        || old.bmi_repo != new.bmi_repo
+        || old.use_thunderstore != new.use_thunderstore
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(Error::msg("invalid percent-encoding in link"));
+            }
+            let hi = hex_val(bytes[i + 1])
+                .ok_or_else(|| Error::msg("invalid percent-encoding in link"))?;
+            let lo = hex_val(bytes[i + 2])
+                .ok_or_else(|| Error::msg("invalid percent-encoding in link"))?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| Error::msg("invalid utf-8 in link"))
+}
+
+fn query_param_values(query: Option<&str>, target_key: &str) -> Result<Vec<String>> {
+    let mut values = Vec::new();
+    if let Some(q) = query {
+        for pair in q.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode_utf8(&k.replace('+', " "))?;
+            if key == target_key {
+                values.push(percent_decode_utf8(&v.replace('+', " "))?);
+            }
+        }
+    }
+    Ok(values)
+}
+
+fn starts_with_http_scheme_ignore_case(s: &str) -> bool {
+    s.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || s.get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+}
+
+fn validate_deep_link(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(Error::msg("invalid deep link"));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| Error::msg("invalid deep link"))?;
+    if parsed.scheme() != "balatro-mod-menu"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(Error::msg("invalid deep link"));
+    }
+
+    let (action, rest_path) = match parsed.host_str() {
+        Some(host) if !host.is_empty() => (host.to_ascii_lowercase(), parsed.path()),
+        _ => {
+            let p = parsed.path().trim_start_matches('/');
+            let (act, rest) = match p.split_once('/') {
+                Some((a, r)) => (a, r),
+                None => (p, ""),
+            };
+            (act.to_ascii_lowercase(), rest)
+        }
+    };
+
+    match action.as_str() {
+        "install" => {
+            let url_params = query_param_values(parsed.query(), "url")?;
+            let id_params = query_param_values(parsed.query(), "id")?;
+            if !url_params.is_empty() && !id_params.is_empty() {
+                return Err(Error::msg("invalid deep link"));
+            }
+            if !url_params.is_empty() {
+                if url_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                validate_external_url(&url_params[0])?;
+                return Ok(trimmed.to_string());
+            }
+            if !id_params.is_empty() {
+                if id_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                if id_params[0].trim().is_empty()
+                    || id_params[0].chars().any(|c| c.is_ascii_control())
+                {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                return Ok(trimmed.to_string());
+            }
+            let arg = rest_path.trim_matches('/');
+            if arg.is_empty() {
+                return Err(Error::msg("invalid deep link"));
+            }
+            let decoded = percent_decode_utf8(arg)?;
+            if decoded.trim().is_empty() || decoded.chars().any(|c| c.is_ascii_control()) {
+                return Err(Error::msg("invalid deep link"));
+            }
+            Ok(trimmed.to_string())
+        }
+        "link" => {
+            if rest_path.trim_matches('/').is_empty() {
+                let url_params = query_param_values(parsed.query(), "url")?;
+                if url_params.len() != 1 {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                validate_external_url(&url_params[0])?;
+                return Ok(trimmed.to_string());
+            }
+            let mut raw_target = rest_path.trim_start_matches('/').to_string();
+            if let Some(q) = parsed.query() {
+                raw_target.push('?');
+                raw_target.push_str(q);
+            }
+            if let Some(f) = parsed.fragment() {
+                raw_target.push('#');
+                raw_target.push_str(f);
+            }
+            if starts_with_http_scheme_ignore_case(&raw_target) {
+                validate_external_url(&raw_target)?;
+            } else {
+                let decoded = percent_decode_utf8(&raw_target)?;
+                validate_external_url(&decoded)?;
+            }
+            Ok(trimmed.to_string())
+        }
+        "pack" => {
+            let code_params = query_param_values(parsed.query(), "code")?;
+            if !code_params.is_empty() {
+                if code_params.len() > 1 || !rest_path.trim_matches('/').is_empty() {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                if code_params[0].trim().is_empty()
+                    || code_params[0].chars().any(|c| c.is_ascii_control())
+                {
+                    return Err(Error::msg("invalid deep link"));
+                }
+                return Ok(trimmed.to_string());
+            }
+            let arg = rest_path.trim_matches('/');
+            if arg.is_empty() {
+                return Err(Error::msg("invalid deep link"));
+            }
+            let decoded = percent_decode_utf8(arg)?;
+            if decoded.trim().is_empty() || decoded.chars().any(|c| c.is_ascii_control()) {
+                return Err(Error::msg("invalid deep link"));
+            }
+            Ok(trimmed.to_string())
+        }
+        _ => Err(Error::msg("invalid deep link")),
+    }
+}
+
+fn extract_deep_links_from_argv<S: AsRef<str>>(argv: &[S]) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in argv.iter().skip(1) {
+        if let Ok(valid) = validate_deep_link(arg.as_ref())
+            && !out.contains(&valid)
+        {
+            out.push(valid);
+        }
+    }
+    out
+}
+
+fn validate_external_url(url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(Error::msg("refusing to open that link"));
+    }
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|_| Error::msg("refusing to open that link"))?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::msg("refusing to open that link"));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(Error::msg("refusing to open that link"));
+    };
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return Err(Error::msg("refusing to open that link"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn launch_game_url(vanilla: bool) -> String {
+    if vanilla {
+        format!("steam://run/{}//--disable-mods/", game::STEAM_APP_ID)
+    } else {
+        format!("steam://rungameid/{}", game::STEAM_APP_ID)
+    }
+}
+
+fn is_single_normal_component(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.trim().split('.').next().unwrap_or("");
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn validate_mod_folder(mods_dir: &Path, folder: &str) -> Result<PathBuf> {
+    if folder.is_empty()
+        || folder.starts_with('.')
+        || folder.eq_ignore_ascii_case("lovely")
+        || folder.contains(['/', '\\', ':', '\0'])
+        || folder.chars().any(|c| c.is_ascii_control())
+        || !is_single_normal_component(folder)
+    {
+        return Err(Error::msg(format!("{folder} isn't a mod folder")));
+    }
+    let p = mods_dir.join(folder);
+    if p.parent() == Some(mods_dir) && p.is_dir() {
+        Ok(p)
+    } else {
+        Err(Error::msg(format!("{folder} isn't a mod folder")))
+    }
+}
+
+fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove `.lovelyignore` without following symlinks.
+/// On Windows a directory symlink can fail `remove_file` with `PermissionDenied`;
+/// that fallback is cfg-gated so Linux clippy does not see identical match arms.
+#[cfg(windows)]
+fn remove_ignore_file(path: &Path, is_symlink: bool) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if is_symlink && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::remove_dir(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_ignore_file(path: &Path, _is_symlink: bool) -> std::io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+fn remove_ignore_entry(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    if meta.file_type().is_dir() {
+        ignore_not_found(std::fs::remove_dir_all(path))
+    } else {
+        ignore_not_found(remove_ignore_file(path, meta.file_type().is_symlink()))
+    }
+}
+
+fn toggle_lovelyignore(mod_dir: &Path, enabled: bool) -> Result<()> {
+    let ignore = mod_dir.join(install::IGNORE);
+    match std::fs::symlink_metadata(&ignore) {
+        Ok(meta) => {
+            if enabled {
+                remove_ignore_entry(&ignore, &meta)?;
+            } else if !meta.file_type().is_file() {
+                // Never follow a symlink or leave a directory as .lovelyignore
+                remove_ignore_entry(&ignore, &meta)?;
+                std::fs::write(&ignore, b"")?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !enabled {
+                std::fs::write(&ignore, b"")?;
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn validate_backup_file(file: &str) -> Result<()> {
+    if file.is_empty()
+        || !file.ends_with(".zip")
+        || file.contains(['/', '\\', ':', '\0'])
+        || file.chars().any(|c| c.is_ascii_control())
+        || !is_single_normal_component(file)
+    {
+        return Err(Error::msg("bad backup name"));
+    }
+    Ok(())
+}
+
+fn validate_mod_id(mod_id: &str) -> Result<()> {
+    if mod_id.is_empty()
+        || mod_id.trim() != mod_id
+        || mod_id.starts_with('.')
+        || mod_id.ends_with('.')
+        || mod_id.contains("..")
+        || mod_id.contains(['/', '\\', ':', '\0'])
+        || mod_id.chars().any(|c| c.is_ascii_control())
+        || is_windows_reserved_name(mod_id)
+        || !is_single_normal_component(mod_id)
+    {
+        return Err(Error::msg("bad mod id"));
+    }
+    Ok(())
+}
+
+fn validate_pack_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', '\0'])
+        || trimmed.chars().any(|c| c.is_ascii_control())
+    {
+        return Err(Error::msg("give the modpack a valid name"));
+    }
+    Ok(())
+}
+
+fn validate_profile_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', ':', '\0'])
+        || trimmed.chars().any(|c| c.is_ascii_control())
+        || is_windows_reserved_name(trimmed)
+    {
+        return Err(Error::msg("give the profile a valid name"));
+    }
+    Ok(())
+}
+
+fn require_game_dir(paths: &GamePaths) -> Result<PathBuf> {
+    let dir = paths
+        .game_dir
+        .clone()
+        .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
+    if !game::looks_like_game_dir(&dir) {
+        return Err(Error::msg(
+            "that folder doesn't look like Balatro. check your game folder in settings.",
+        ));
+    }
+    Ok(dir)
+}
+
+fn installed_folder(mods_dir: &Path, folder: &str) -> Result<InstalledMod> {
+    validate_mod_folder(mods_dir, folder)?;
+    install::list_installed(mods_dir)?
+        .into_iter()
+        .find(|m| m.folder == folder)
+        .ok_or_else(|| Error::msg("that mod isn't installed"))
+}
+
+#[derive(Default)]
+struct PendingDeepLinks {
+    queue: Vec<String>,
+    frontend_ready: bool,
+}
+
+impl PendingDeepLinks {
+    fn push(&mut self, url: &str) -> bool {
+        if self.frontend_ready || self.queue.len() >= MAX_PENDING_DEEP_LINKS {
+            return false;
+        }
+        let Ok(valid) = validate_deep_link(url) else {
+            return false;
+        };
+        if self.queue.contains(&valid) {
+            return false;
+        }
+        self.queue.push(valid);
+        true
+    }
+
+    fn drain_and_mark_ready(&mut self) -> Vec<String> {
+        self.frontend_ready = true;
+        std::mem::take(&mut self.queue)
+    }
 }
 
 struct CachedIndex {
     index: Arc<ModIndex>,
     /// O(1) lookup from mod `id` to its position in `index.mods`.
+    /// `or_insert` keeps the first match when ids are duplicated.
     by_id: HashMap<String, usize>,
 }
 
@@ -86,6 +578,9 @@ struct CachedPaths {
     settings_gen: u64,
 }
 
+/// Async locks (`index_fetch_lock`, `fs_lock`, `lovely_lock`, `packs_lock`) are
+/// never nested. Std mutexes are taken only on the blocking pool. Hold an async
+/// guard across `spawn_blocking` so two mutations cannot interleave.
 #[derive(Clone)]
 struct AppState {
     inner: Arc<StateInner>,
@@ -94,8 +589,7 @@ struct AppState {
 struct StateInner {
     client: reqwest::Client,
     settings: Mutex<Arc<Settings>>,
-    /// Serializes `save_settings` disk writes + in-memory updates so rapid
-    /// concurrent saves (e.g. toggling favorites) never race on disk or order.
+    /// Serializes `save_settings` disk writes and the in-memory Arc swap.
     settings_save_lock: Mutex<()>,
     /// Incremented whenever `game_dir` or `mods_dir` overrides change so
     /// in-flight path detections don't overwrite newer settings.
@@ -108,13 +602,24 @@ struct StateInner {
     index_disk_lock: Mutex<()>,
     /// Deduplicates concurrent `load_index` refreshes.
     index_fetch_lock: tauri::async_runtime::Mutex<()>,
+    /// Set when index sources change so a fresh-looking `index.json` from the
+    /// previous catalog is not loaded back over the invalidated memory cache.
+    index_disk_dirty: AtomicBool,
     /// In-memory cache for remote mod descriptions keyed by `(mod_id, version)`.
     descriptions: Mutex<HashMap<(String, String), String>>,
     /// Cached latest lovely release tag + fetch timestamp.
     lovely_latest: Mutex<Option<(String, Instant)>>,
     /// Timestamp of the most recent backup observed/created in this session,
-    /// avoiding directory scans inside the 10-minute auto-backup window.
+    /// avoiding directory scans inside the auto-backup cooldown.
     last_backup_at: Mutex<Option<i64>>,
+    /// Serializes mutations to Mods, saves, backups, profiles, and mod configs.
+    fs_lock: tauri::async_runtime::Mutex<()>,
+    /// Serializes Lovely install/uninstall mutations in the game directory.
+    lovely_lock: tauri::async_runtime::Mutex<()>,
+    /// Serializes saved modpack file writes/deletes.
+    packs_lock: tauri::async_runtime::Mutex<()>,
+    /// Startup / pre-listener deep links buffered until the frontend drains them.
+    pending_deep_links: Mutex<PendingDeepLinks>,
 }
 
 impl AppState {
@@ -130,11 +635,24 @@ impl AppState {
                 index: Mutex::new(None),
                 index_disk_lock: Mutex::new(()),
                 index_fetch_lock: tauri::async_runtime::Mutex::new(()),
+                index_disk_dirty: AtomicBool::new(false),
                 descriptions: Mutex::new(HashMap::new()),
                 lovely_latest: Mutex::new(None),
                 last_backup_at: Mutex::new(None),
+                fs_lock: tauri::async_runtime::Mutex::new(()),
+                lovely_lock: tauri::async_runtime::Mutex::new(()),
+                packs_lock: tauri::async_runtime::Mutex::new(()),
+                pending_deep_links: Mutex::new(PendingDeepLinks::default()),
             }),
         }
+    }
+
+    fn push_pending_deep_link(&self, url: &str) {
+        self.inner
+            .pending_deep_links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(url);
     }
 
     fn settings(&self) -> Arc<Settings> {
@@ -169,7 +687,6 @@ impl AppState {
         let current_gen = self.inner.paths_gen.load(Ordering::Acquire);
         let s = self.settings();
         let paths = game::detect(s.game_dir.as_deref(), s.mods_dir.as_deref());
-        // Only cache if settings didn't change while we were scanning disk.
         if self.inner.paths_gen.load(Ordering::Acquire) == current_gen {
             *self
                 .inner
@@ -248,12 +765,21 @@ impl AppState {
     }
 
     fn record_backup_at(&self, ts: i64) {
+        let now = now_unix();
+        if ts > now && !is_backup_recent(ts, now) {
+            return;
+        }
         let mut guard = self
             .inner
             .last_backup_at
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if guard.is_none_or(|prev| ts > prev) {
+        let replace = match *guard {
+            None => true,
+            Some(prev) if prev > now && !is_backup_recent(prev, now) => true,
+            Some(prev) => ts > prev,
+        };
+        if replace {
             *guard = Some(ts);
         }
     }
@@ -263,20 +789,21 @@ impl AppState {
             .last_backup_at
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .is_some_and(|ts| now - ts < AUTO_BACKUP_COOLDOWN_SECS)
+            .is_some_and(|ts| is_backup_recent(ts, now))
     }
 
     /// Quietly back up saves before something risky, at most every 10 minutes.
+    /// A cached or on-disk timestamp far in the future does not skip the backup.
     fn auto_backup_in(&self, mods_dir: &Path, label: &str) {
         let now = now_unix();
         if self.has_recent_backup_cached(now) {
             return;
         }
-        if let Some(latest) = saves::list_backups().first() {
+        if let Some(latest) = saves::list_backups().first()
+            && is_backup_recent(latest.created_at, now)
+        {
             self.record_backup_at(latest.created_at);
-            if now - latest.created_at < AUTO_BACKUP_COOLDOWN_SECS {
-                return;
-            }
+            return;
         }
         if let Ok(b) = saves::backup(mods_dir, label) {
             self.record_backup_at(b.created_at);
@@ -295,10 +822,87 @@ impl AppState {
         self.cached_index_entry().map(|c| c.index.clone())
     }
 
+    fn memory_index_if_fresh(&self) -> Option<Arc<ModIndex>> {
+        self.cached_index()
+            .filter(|i| is_index_fresh(i.generated_at, now_unix()))
+    }
+
     fn set_index(&self, idx: ModIndex) -> Arc<CachedIndex> {
         let cached = Arc::new(CachedIndex::new(idx));
         *self.inner.index.lock().unwrap_or_else(|e| e.into_inner()) = Some(cached.clone());
         cached
+    }
+
+    /// Store `idx` only when memory is empty. Used when filling from disk so a
+    /// newer in-memory fetch cannot be overwritten by a stale cache file.
+    fn fill_index_if_empty(&self, idx: ModIndex) -> Arc<CachedIndex> {
+        let mut guard = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let cached = Arc::new(CachedIndex::new(idx));
+        *guard = Some(cached.clone());
+        cached
+    }
+
+    /// Adopt a disk index when it is trusted and strictly newer, or when memory
+    /// holds an untrusted (wildly future) timestamp. Empty memory always accepts
+    /// a parsed file so offline mode still has a fallback.
+    fn adopt_disk_if_fresher(&self, disk: ModIndex) -> Arc<CachedIndex> {
+        let now = now_unix();
+        let mut guard = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            let disk_ok = index_timestamp_trusted(disk.generated_at, now);
+            let mem_ok = index_timestamp_trusted(existing.index.generated_at, now);
+            let keep = if disk_ok && !mem_ok {
+                false
+            } else if disk_ok && mem_ok {
+                disk.generated_at <= existing.index.generated_at
+            } else {
+                true
+            };
+            if keep {
+                return existing.clone();
+            }
+        }
+        let cached = Arc::new(CachedIndex::new(disk));
+        *guard = Some(cached.clone());
+        cached
+    }
+
+    /// Last resort after a failed fetch. Prefer a trusted in-memory index, then
+    /// a parsed disk cache. An untrusted future-dated memory entry does not hide
+    /// a good file.
+    fn offline_fallback_blocking(&self) -> Option<Arc<CachedIndex>> {
+        let now = now_unix();
+        if let Some(mem) = self.cached_index_entry()
+            && index_timestamp_trusted(mem.index.generated_at, now)
+        {
+            return Some(mem);
+        }
+        let _guard = self
+            .inner
+            .index_disk_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(mem) = self.cached_index_entry()
+            && index_timestamp_trusted(mem.index.generated_at, now)
+        {
+            return Some(mem);
+        }
+        if !self.disk_cache_ignored()
+            && let Some(disk) = index::load_cache()
+        {
+            let memory_empty = self.cached_index_entry().is_none();
+            if memory_empty || index_timestamp_trusted(disk.generated_at, now) {
+                return Some(self.adopt_disk_if_fresher(disk));
+            }
+        }
+        self.cached_index_entry()
+    }
+
+    fn clear_index(&self) {
+        *self.inner.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn is_current_index(&self, arc: &Arc<ModIndex>) -> bool {
@@ -306,9 +910,13 @@ impl AppState {
             .is_some_and(|c| Arc::ptr_eq(&c.index, arc))
     }
 
-    /// Load the disk-cached mod index into memory if nothing is loaded yet.
-    /// Serialized via `index_disk_lock` so startup pre-warm and `load_index`
-    /// never read/parse `index.json` twice.
+    /// Memory if anything is loaded, otherwise the on-disk cache. Does not
+    /// replace an in-memory index (bootstrap keeps a stale in-memory copy).
+    /// A file that fails to parse is ignored.
+    fn disk_cache_ignored(&self) -> bool {
+        self.inner.index_disk_dirty.load(Ordering::Acquire)
+    }
+
     fn load_disk_cache_blocking(&self) -> Option<Arc<CachedIndex>> {
         if let Some(cached) = self.cached_index_entry() {
             return Some(cached);
@@ -321,12 +929,71 @@ impl AppState {
         if let Some(cached) = self.cached_index_entry() {
             return Some(cached);
         }
-        index::load_cache().map(|i| self.set_index(i))
+        if self.disk_cache_ignored() {
+            return None;
+        }
+        index::load_cache().map(|i| self.fill_index_if_empty(i))
     }
 
-    /// Persist a newly fetched index to disk on the blocking pool so `load_index`
-    /// returns to the UI immediately. Skips superseded writes via `Arc::ptr_eq`.
-    fn save_index_cache_background(&self, arc: Arc<ModIndex>) {
+    /// Read the disk cache and adopt it when it is fresh and newer than memory.
+    /// An untrusted future-dated file is not treated as fresh.
+    fn load_fresh_disk_blocking(&self) -> Option<Arc<CachedIndex>> {
+        let _guard = self
+            .inner
+            .index_disk_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.disk_cache_ignored() {
+            return None;
+        }
+        let disk = index::load_cache()?;
+        if !is_index_fresh(disk.generated_at, now_unix()) {
+            return None;
+        }
+        let adopted = self.adopt_disk_if_fresher(disk);
+        is_index_fresh(adopted.index.generated_at, now_unix()).then_some(adopted)
+    }
+
+    /// Publish a fetch. A result whose sources changed mid-flight, or that is
+    /// older than a trusted in-memory index, is not stored. The settings mutex
+    /// is held across the decision and `set_index` so a concurrent save cannot
+    /// clear the index and then lose the race to this store. Returns whether
+    /// the caller should persist this arc.
+    fn publish_fetched(
+        &self,
+        snapshot: &Settings,
+        idx: ModIndex,
+        force: bool,
+    ) -> (Arc<ModIndex>, bool) {
+        let settings_guard = self
+            .inner
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if index_sources_changed(snapshot, &settings_guard) {
+            return (Arc::new(idx), false);
+        }
+        let now = now_unix();
+        if let Some(existing) = self.cached_index() {
+            let existing_ok = index_timestamp_trusted(existing.generated_at, now);
+            let new_ok = index_timestamp_trusted(idx.generated_at, now);
+            if existing_ok && (existing.generated_at > idx.generated_at || !new_ok) {
+                return (existing, false);
+            }
+        }
+        let cached = self.set_index(idx);
+        self.inner.index_disk_dirty.store(false, Ordering::Release);
+        if force {
+            self.clear_descriptions();
+        }
+        drop(settings_guard);
+        (cached.index.clone(), true)
+    }
+
+    /// Persist a newly fetched index on the blocking pool. Skips the write when
+    /// a newer fetch replaced this arc, or when index sources changed since the
+    /// snapshot that produced it.
+    fn save_index_cache_background(&self, arc: Arc<ModIndex>, snapshot: Arc<Settings>) {
         let st = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _guard = st
@@ -334,7 +1001,7 @@ impl AppState {
                 .index_disk_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if st.is_current_index(&arc) {
+            if st.is_current_index(&arc) && !index_sources_changed(&snapshot, &st.settings()) {
                 let _ = index::save_cache(&arc);
             }
         });
@@ -397,9 +1064,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner());
         let paths_changed =
             guard.game_dir != settings.game_dir || guard.mods_dir != settings.mods_dir;
-        let sources_changed = guard.index_url != settings.index_url
-            || guard.bmi_repo != settings.bmi_repo
-            || guard.use_thunderstore != settings.use_thunderstore;
+        let sources_changed = index_sources_changed(&guard, &settings);
         *guard = Arc::new(settings);
         drop(guard);
 
@@ -412,8 +1077,9 @@ impl AppState {
                 .unwrap_or_else(|e| e.into_inner()) = None;
         }
         if sources_changed {
-            *self.inner.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.clear_index();
             self.clear_descriptions();
+            self.inner.index_disk_dirty.store(true, Ordering::Release);
         }
     }
 
@@ -428,6 +1094,97 @@ impl AppState {
         tauri::async_runtime::spawn_blocking(move || {
             let _ = s2.load_disk_cache_blocking();
         });
+    }
+
+    #[cfg(test)]
+    async fn run_fs_op<F, Fut, T>(&self, op: F) -> Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let _guard = self.inner.fs_lock.lock().await;
+        op().await
+    }
+
+    async fn run_fs_blocking<F, T>(&self, op: F) -> Result<T>
+    where
+        F: FnOnce() -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = self.inner.fs_lock.lock().await;
+        run_blocking_result(op).await
+    }
+
+    async fn run_mods_blocking<F, T>(&self, op: F) -> Result<T>
+    where
+        F: FnOnce(PathBuf) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = self.inner.fs_lock.lock().await;
+        let st = self.clone();
+        run_blocking_result(move || {
+            let mods_dir = st.mods_dir()?;
+            op(mods_dir)
+        })
+        .await
+    }
+
+    /// Index resolved from memory, then disk, for installs that can proceed
+    /// without a catalog (URL installs). Never replaces a newer in-memory index.
+    async fn index_or_disk_cache(&self) -> Result<Arc<ModIndex>> {
+        if let Some(idx) = self.cached_index() {
+            return Ok(idx);
+        }
+        let st = self.clone();
+        let loaded = run_blocking(move || st.load_disk_cache_blocking()).await?;
+        Ok(loaded
+            .map(|c| c.index.clone())
+            .unwrap_or_else(|| Arc::new(ModIndex::default())))
+    }
+
+    /// Singleflight fetch used by tests (injected cache) and mirroring `load_index`.
+    #[cfg(test)]
+    async fn load_index_with<F, Fut, C, S>(
+        &self,
+        force: bool,
+        load_cache: C,
+        save_cache: S,
+        fetch: F,
+    ) -> Result<Arc<ModIndex>>
+    where
+        C: Fn() -> Option<ModIndex>,
+        S: Fn(&ModIndex),
+        F: FnOnce(Settings) -> Fut,
+        Fut: std::future::Future<Output = Result<ModIndex>>,
+    {
+        let _guard = self.inner.index_fetch_lock.lock().await;
+        if !force {
+            if let Some(i) = self.memory_index_if_fresh() {
+                return Ok(i);
+            }
+            if let Some(i) = load_cache().filter(|i| is_index_fresh(i.generated_at, now_unix())) {
+                return Ok(self.set_index(i).index.clone());
+            }
+        }
+        let snapshot = self.settings();
+        match fetch((*snapshot).clone()).await {
+            Ok(i) => {
+                let (arc, stored) = self.publish_fetched(&snapshot, i, force);
+                if stored {
+                    save_cache(&arc);
+                }
+                Ok(arc)
+            }
+            Err(e) => {
+                if let Some(stale) = self.cached_index() {
+                    Ok(stale)
+                } else if let Some(stale) = load_cache() {
+                    Ok(self.set_index(stale).index.clone())
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 }
 
@@ -456,6 +1213,7 @@ fn get_settings(state: State<'_, AppState>) -> Arc<Settings> {
 
 #[tauri::command]
 async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
+    let settings = normalize_and_validate_settings(settings)?;
     let st = state.inner().clone();
     run_blocking_result(move || {
         let _save_guard = st
@@ -471,47 +1229,39 @@ async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result
 }
 
 /// The mod list. Uses memory, then the disk cache, then the network.
-/// If the network fails we still hand back a stale copy when there is one.
+/// If the network fails we still hand back the last good copy when there is one.
+/// Concurrent callers share one fetch. An older result cannot replace a newer one.
 #[tauri::command]
 async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIndex>> {
     let st = state.inner().clone();
-    // Fast path: warm fresh index in memory without touching the async fetch lock.
-    if !force
-        && let Some(i) = st.cached_index().filter(|i| is_index_fresh(i))
-    {
+    if !force && let Some(i) = st.memory_index_if_fresh() {
         return Ok(i);
     }
 
-    // Deduplicate concurrent cold/stale/forced fetches.
     let _fetch_guard = st.inner.index_fetch_lock.lock().await;
     if !force {
-        if let Some(i) = st.cached_index().filter(|i| is_index_fresh(i)) {
+        if let Some(i) = st.memory_index_if_fresh() {
             return Ok(i);
         }
         let st_disk = st.clone();
-        if let Some(cached) = run_blocking(move || st_disk.load_disk_cache_blocking()).await?
-            && is_index_fresh(&cached.index)
-        {
+        if let Some(cached) = run_blocking(move || st_disk.load_fresh_disk_blocking()).await? {
             return Ok(cached.index.clone());
         }
     }
 
-    let settings = st.settings();
-    match index::fetch_all(&st.inner.client, &settings).await {
+    let snapshot = st.settings();
+    let client = st.inner.client.clone();
+    match index::fetch_all(&client, &snapshot).await {
         Ok(i) => {
-            if force {
-                st.clear_descriptions();
+            let (arc, stored) = st.publish_fetched(&snapshot, i, force);
+            if stored {
+                st.save_index_cache_background(arc.clone(), snapshot);
             }
-            let cached = st.set_index(i);
-            st.save_index_cache_background(cached.index.clone());
-            Ok(cached.index.clone())
+            Ok(arc)
         }
         Err(e) => {
-            if let Some(stale) = st.cached_index() {
-                return Ok(stale);
-            }
             let st_disk = st.clone();
-            match run_blocking(move || st_disk.load_disk_cache_blocking()).await? {
+            match run_blocking(move || st_disk.offline_fallback_blocking()).await? {
                 Some(stale) => Ok(stale.index.clone()),
                 None => Err(e),
             }
@@ -524,7 +1274,10 @@ async fn get_description(state: State<'_, AppState>, id: String) -> Result<Strin
     let cached = state
         .cached_index_entry()
         .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let m = cached.get(&id).ok_or_else(|| Error::msg("unknown mod"))?;
+    let m = cached
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| Error::msg("unknown mod"))?;
     if let Some(d) = &m.description {
         return Ok(d.clone());
     }
@@ -533,7 +1286,7 @@ async fn get_description(state: State<'_, AppState>, id: String) -> Result<Strin
         return Ok(hit);
     }
     let settings = state.settings();
-    let desc = index::fetch_description(&state.inner.client, &settings, m).await?;
+    let desc = index::fetch_description(&state.inner.client, &settings, &m).await?;
     state.put_cached_description(key, desc.clone());
     Ok(desc)
 }
@@ -555,12 +1308,13 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
     let cached = st
         .cached_index_entry()
         .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
-    let mod_pos = cached
-        .by_id
+    let m = cached
         .get(&id)
-        .copied()
+        .cloned()
         .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
-    let title = cached.index.mods[mod_pos].title.clone();
+    let title = m.title.clone();
+    let idx = cached.index.clone();
+    let _guard = st.inner.fs_lock.lock().await;
     let st_bg = st.clone();
     let mods_dir = run_blocking_result(move || {
         let mods_dir = st_bg.mods_dir()?;
@@ -568,54 +1322,63 @@ async fn install_mod(state: State<'_, AppState>, id: String) -> Result<InstallRe
         Ok(mods_dir)
     })
     .await?;
-    let m = &cached.index.mods[mod_pos];
-    install::install_with_deps(&st.inner.client, &mods_dir, &cached.index, m).await
+    install::install_with_deps(&st.inner.client, &mods_dir, &idx, &m).await
 }
 
 /// Install from a github repo link or a direct .zip link.
+/// The URL and entry are validated before any backup is created.
 #[tauri::command]
 async fn install_from_url(state: State<'_, AppState>, url: String) -> Result<InstallReport> {
+    let url = validate_external_url(&url)?;
+    let m = install::entry_from_url(&url)?;
     let st = state.inner().clone();
+    let _guard = st.inner.fs_lock.lock().await;
     let st_bg = st.clone();
-    let (mods_dir, m) = run_blocking_result(move || {
+    let mods_dir = run_blocking_result(move || {
         let mods_dir = st_bg.mods_dir()?;
-        let m = install::entry_from_url(&url)?;
         st_bg.auto_backup_in(&mods_dir, "before installing from a link");
-        Ok((mods_dir, m))
+        Ok(mods_dir)
     })
     .await?;
-    let idx = st.cached_index().unwrap_or_default();
+    let idx = st.index_or_disk_cache().await?;
     install::install_with_deps(&st.inner.client, &mods_dir, &idx, &m).await
 }
 
 #[tauri::command]
 async fn set_enabled(state: State<'_, AppState>, folder: String, enabled: bool) -> Result<()> {
-    let st = state.inner().clone();
-    run_blocking_result(move || install::set_enabled(&st.mods_dir()?, &folder, enabled)).await
+    state
+        .run_mods_blocking(move |mods_dir| {
+            let mod_dir = validate_mod_folder(&mods_dir, &folder)?;
+            toggle_lovelyignore(&mod_dir, enabled)
+        })
+        .await
 }
 
 #[tauri::command]
 async fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
-    let st = state.inner().clone();
-    run_blocking_result(move || install::uninstall(&st.mods_dir()?, &folder)).await
+    state
+        .run_mods_blocking(move |mods_dir| {
+            validate_mod_folder(&mods_dir, &folder)?;
+            install::uninstall(&mods_dir, &folder)
+        })
+        .await
 }
 
 #[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let st = state.inner().clone();
+    let _guard = st.inner.lovely_lock.lock().await;
     let st_bg = st.clone();
     let (platform, dir) = run_blocking_result(move || {
         let paths = st_bg.paths();
-        let dir = paths
-            .game_dir
-            .ok_or_else(|| Error::msg("can't find the game. set its folder in settings."))?;
+        let dir = require_game_dir(&paths)?;
         Ok((paths.platform, dir))
     })
     .await?;
     lovely::install(&st.inner.client, platform, &dir).await
 }
 
-/// Newest lovely version on github (None when offline).
+/// Newest lovely version on github (None when offline). Cached for 15 minutes.
 #[tauri::command]
 async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
     if let Some(tag) = state.cached_lovely_latest() {
@@ -631,11 +1394,11 @@ async fn lovely_latest(state: State<'_, AppState>) -> Result<Option<String>> {
 #[tauri::command]
 async fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let st = state.inner().clone();
+    let _guard = st.inner.lovely_lock.lock().await;
+    let st_bg = st.clone();
     run_blocking_result(move || {
-        let paths = st.paths();
-        let dir = paths
-            .game_dir
-            .ok_or_else(|| Error::msg("can't find the game."))?;
+        let paths = st_bg.paths();
+        let dir = require_game_dir(&paths)?;
         lovely::uninstall(paths.platform, &dir)
     })
     .await
@@ -644,8 +1407,10 @@ async fn uninstall_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
 #[tauri::command]
 async fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     let st = state.inner().clone();
+    let _guard = st.inner.fs_lock.lock().await;
+    let st_bg = st.clone();
     run_blocking_result(move || {
-        let dir = st.mods_dir()?;
+        let dir = st_bg.mods_dir()?;
         std::fs::create_dir_all(&dir)?;
         app.opener()
             .open_path(dir.to_string_lossy(), None::<&str>)
@@ -656,9 +1421,7 @@ async fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<
 
 #[tauri::command]
 async fn open_url(app: AppHandle, url: String) -> Result<()> {
-    if !(url.starts_with("https://") || url.starts_with("steam://")) {
-        return Err(Error::msg("refusing to open that link"));
-    }
+    let url = validate_external_url(&url)?;
     run_blocking_result(move || {
         app.opener()
             .open_url(url, None::<&str>)
@@ -668,15 +1431,17 @@ async fn open_url(app: AppHandle, url: String) -> Result<()> {
 }
 
 /// Start the game through steam. `vanilla` tells lovely to skip all mods for
-/// this run without changing anything on disk.
+/// this run without changing anything on disk. The steam URL is opened directly
+/// and does not pass through [`open_url`] (which allows https only).
 #[tauri::command]
 async fn launch_game(app: AppHandle, vanilla: Option<bool>) -> Result<()> {
-    let url = if vanilla.unwrap_or(false) {
-        format!("steam://run/{}//--disable-mods/", game::STEAM_APP_ID)
-    } else {
-        format!("steam://rungameid/{}", game::STEAM_APP_ID)
-    };
-    open_url(app, url).await
+    let url = launch_game_url(vanilla.unwrap_or(false));
+    run_blocking_result(move || {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| Error::msg(e.to_string()))
+    })
+    .await
 }
 
 // ----- modpacks -----
@@ -687,12 +1452,16 @@ async fn packs_list() -> Result<Vec<Modpack>> {
 }
 
 #[tauri::command]
-async fn pack_save(pack: Modpack) -> Result<()> {
+async fn pack_save(state: State<'_, AppState>, pack: Modpack) -> Result<()> {
+    validate_pack_name(&pack.name)?;
+    let _guard = state.inner.packs_lock.lock().await;
     run_blocking_result(move || modpack::save_in(&modpack::packs_dir(), &pack).map(|_| ())).await
 }
 
 #[tauri::command]
-async fn pack_delete(name: String) -> Result<()> {
+async fn pack_delete(state: State<'_, AppState>, name: String) -> Result<()> {
+    validate_pack_name(&name)?;
+    let _guard = state.inner.packs_lock.lock().await;
     run_blocking_result(move || modpack::delete_in(&modpack::packs_dir(), &name)).await
 }
 
@@ -709,6 +1478,7 @@ async fn pack_from_installed(
     name: String,
     only_enabled: bool,
 ) -> Result<DraftPack> {
+    validate_pack_name(&name)?;
     let st = state.inner().clone();
     run_blocking_result(move || {
         let installed = install::list_installed(&st.mods_dir()?)?;
@@ -734,9 +1504,11 @@ async fn pack_install(
     pack: Modpack,
     exclusive: bool,
 ) -> Result<PackReport> {
+    validate_pack_name(&pack.name)?;
     let st = state.inner().clone();
-    let st_bg = st.clone();
+    let _guard = st.inner.fs_lock.lock().await;
     let pack_name = pack.name.clone();
+    let st_bg = st.clone();
     let mods_dir = run_blocking_result(move || {
         let mods_dir = st_bg.mods_dir()?;
         if let Ok(b) = saves::backup(&mods_dir, &format!("before installing modpack {pack_name}")) {
@@ -745,12 +1517,18 @@ async fn pack_install(
         Ok(mods_dir)
     })
     .await?;
-    let idx = st.cached_index().unwrap_or_default();
+    let idx = st.index_or_disk_cache().await?;
     install::install_pack(&st.inner.client, &mods_dir, &idx, &pack, exclusive).await
 }
 
 #[tauri::command]
-async fn pack_export_file(app: AppHandle, pack: Modpack) -> Result<String> {
+async fn pack_export_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pack: Modpack,
+) -> Result<String> {
+    validate_pack_name(&pack.name)?;
+    let _guard = state.inner.packs_lock.lock().await;
     run_blocking_result(move || {
         let p = modpack::export_file(&pack)?;
         let _ = app.opener().reveal_item_in_dir(&p);
@@ -769,9 +1547,10 @@ async fn backups_list() -> Result<Vec<Backup>> {
 #[tauri::command]
 async fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
     let st = state.inner().clone();
-    run_blocking_result(move || {
-        let b = saves::backup(&st.mods_dir()?, "made by hand")?;
-        st.record_backup_at(b.created_at);
+    let st_op = st.clone();
+    st.run_mods_blocking(move |mods_dir| {
+        let b = saves::backup(&mods_dir, "made by hand")?;
+        st_op.record_backup_at(b.created_at);
         Ok(b)
     })
     .await
@@ -779,10 +1558,12 @@ async fn backup_now(state: State<'_, AppState>) -> Result<Backup> {
 
 #[tauri::command]
 async fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> {
+    validate_backup_file(&file)?;
     let st = state.inner().clone();
-    run_blocking_result(move || {
-        saves::restore(&st.mods_dir()?, &file)?;
-        st.record_backup_at(now_unix());
+    let st_op = st.clone();
+    st.run_mods_blocking(move |mods_dir| {
+        saves::restore(&mods_dir, &file)?;
+        st_op.record_backup_at(now_unix());
         Ok(())
     })
     .await
@@ -811,31 +1592,36 @@ async fn profiles_list() -> Result<ProfilesInfo> {
 
 #[tauri::command]
 async fn profile_create(state: State<'_, AppState>, name: String) -> Result<Profile> {
-    let st = state.inner().clone();
-    run_blocking_result(move || {
-        let mods_dir = st.mods_dir()?;
-        let p = Profiles::default();
-        // stash the one we're leaving first so nothing is lost
-        p.save_current(&mods_dir)?;
-        p.create(&mods_dir, &name)
-    })
-    .await
+    validate_profile_name(&name)?;
+    state
+        .run_mods_blocking(move |mods_dir| {
+            let p = Profiles::default();
+            // stash the one we're leaving first so nothing is lost
+            p.save_current(&mods_dir)?;
+            p.create(&mods_dir, &name)
+        })
+        .await
 }
 
 #[tauri::command]
 async fn profile_switch(state: State<'_, AppState>, name: String) -> Result<Vec<String>> {
+    validate_profile_name(&name)?;
     let st = state.inner().clone();
-    run_blocking_result(move || {
-        let res = Profiles::default().switch(&st.mods_dir()?, &name)?;
-        st.record_backup_at(now_unix());
+    let st_op = st.clone();
+    st.run_mods_blocking(move |mods_dir| {
+        let res = Profiles::default().switch(&mods_dir, &name)?;
+        st_op.record_backup_at(now_unix());
         Ok(res)
     })
     .await
 }
 
 #[tauri::command]
-async fn profile_delete(name: String) -> Result<()> {
-    run_blocking_result(move || Profiles::default().delete(&name)).await
+async fn profile_delete(state: State<'_, AppState>, name: String) -> Result<()> {
+    validate_profile_name(&name)?;
+    state
+        .run_fs_blocking(move || Profiles::default().delete(&name))
+        .await
 }
 
 // ----- mod settings + crashes -----
@@ -845,10 +1631,7 @@ async fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<Mo
     let st = state.inner().clone();
     run_blocking_result(move || {
         let mods_dir = st.mods_dir()?;
-        let m = install::list_installed(&mods_dir)?
-            .into_iter()
-            .find(|m| m.folder == folder)
-            .ok_or_else(|| Error::msg("that mod isn't installed"))?;
+        let m = installed_folder(&mods_dir, &folder)?;
         saves::read_config(&mods_dir, &m)
     })
     .await
@@ -856,8 +1639,10 @@ async fn mod_config_get(state: State<'_, AppState>, folder: String) -> Result<Mo
 
 #[tauri::command]
 async fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Result<()> {
-    let st = state.inner().clone();
-    run_blocking_result(move || saves::write_config(&st.mods_dir()?, &mod_id, &value)).await
+    validate_mod_id(&mod_id)?;
+    state
+        .run_mods_blocking(move |mods_dir| saves::write_config(&mods_dir, &mod_id, &value))
+        .await
 }
 
 #[tauri::command]
@@ -868,6 +1653,17 @@ async fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
         Err(_) => Ok(None),
     })
     .await
+}
+
+/// Drain startup deep links once. Later calls return an empty list.
+#[tauri::command]
+fn take_pending_deep_links(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .inner
+        .pending_deep_links
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain_and_mark_ready()
 }
 
 // ----- batched startup -----
@@ -891,15 +1687,12 @@ async fn bootstrap_inner(st: AppState) -> Result<BootstrapData> {
     use tauri::async_runtime::spawn_blocking;
     let join_err = |e: tauri::Error| Error::msg(format!("background task failed: {e}"));
 
-    // Everything that doesn't need game paths starts immediately in parallel.
     let h_index = {
         let st = st.clone();
         spawn_blocking(move || st.load_disk_cache_blocking())
     };
     let h_profiles = spawn_blocking(read_profiles_info);
 
-    // If startup pre-warming already resolved paths, skip the extra hop so
-    // status, installed-mod scanning, and crash lookup all start at t = 0 too.
     let paths = match st.try_cached_paths() {
         Some(p) => p,
         None => {
@@ -924,11 +1717,7 @@ async fn bootstrap_inner(st: AppState) -> Result<BootstrapData> {
     };
     let h_crash = {
         let mods_dir = paths.mods_dir.clone();
-        spawn_blocking(move || {
-            mods_dir
-                .and_then(|d| saves::last_crash(&d).ok())
-                .flatten()
-        })
+        spawn_blocking(move || mods_dir.and_then(|d| saves::last_crash(&d).ok()).flatten())
     };
 
     let status = h_status.await.map_err(join_err)?;
@@ -942,7 +1731,9 @@ async fn bootstrap_inner(st: AppState) -> Result<BootstrapData> {
         installed,
         profiles,
         crash,
-        index_fresh: cached.as_ref().is_some_and(|c| is_index_fresh(&c.index)),
+        index_fresh: cached
+            .as_ref()
+            .is_some_and(|c| is_index_fresh(c.index.generated_at, now_unix())),
         cached_index: cached.map(|c| c.index.clone()),
     })
 }
@@ -970,8 +1761,22 @@ pub fn run() {
     #[cfg(desktop)]
     {
         // a second launch (e.g. from a balatro-mod-menu:// link) focuses this window instead
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // tauri-plugin-deep-link only inspects single-arg launches (argv.len() == 2);
+            // forward validated deep links when extra CLI args/flags are present too.
+            if argv.len() > 2 {
+                let links = extract_deep_links_from_argv(&argv);
+                if !links.is_empty() {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        for link in &links {
+                            state.push_pending_deep_link(link);
+                        }
+                    }
+                    let _ = app.emit("deep-link://new-url", links);
+                }
+            }
             if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
@@ -983,17 +1788,34 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(move |_app| {
+        .manage(state)
+        .setup(move |app| {
             // linux and windows dev builds need the link scheme registered at runtime
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                let _ = _app.deep_link().register_all();
+                let _ = app.deep_link().register_all();
             }
+            // Buffer startup deep links before the webview mounts its listener.
+            let state = app.state::<AppState>();
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    state.push_pending_deep_link(url.as_str());
+                }
+            }
+            let args: Vec<String> = std::env::args().collect();
+            for url in extract_deep_links_from_argv(&args) {
+                state.push_pending_deep_link(&url);
+            }
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                let state = handle.state::<AppState>();
+                for url in event.urls() {
+                    state.push_pending_deep_link(url.as_str());
+                }
+            });
             prewarm_state.prewarm();
             Ok(())
         })
-        .manage(state)
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             load_cached_index,
@@ -1031,6 +1853,7 @@ pub fn run() {
             mod_config_get,
             mod_config_set,
             last_crash,
+            take_pending_deep_links,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1101,7 +1924,6 @@ mod tests {
     #[test]
     fn cached_index_o1_lookup_matches_linear() {
         let mut idx = synthetic_index(1000, now_unix());
-        // Duplicate ID with different title must preserve first-match semantics.
         let mut dup = idx.mods[0].clone();
         dup.title = "Duplicate Later Entry".into();
         idx.mods.push(dup);
@@ -1131,21 +1953,21 @@ mod tests {
         };
         let state = AppState::new(initial.clone());
 
-        // Populate all caches.
         let p0 = state.paths();
         assert_eq!(p0.mods_dir.as_deref(), Some(mods_dir.as_path()));
         assert!(state.try_cached_paths().is_some());
 
-        let idx_arc = state.set_index(synthetic_index(10, now_unix())).index.clone();
+        let idx_arc = state
+            .set_index(synthetic_index(10, now_unix()))
+            .index
+            .clone();
         let desc_key = ("bmi:Author0@Mod0".to_string(), "1.0.0".to_string());
         state.put_cached_description(desc_key.clone(), "# README".into());
 
-        // Settings Arc is shared without cloning on reads.
         let s1 = state.settings();
         let s2 = state.settings();
         assert!(Arc::ptr_eq(&s1, &s2));
 
-        // Changing favorites / auto_update_mods must NOT invalidate paths, index, or descriptions.
         let mut fav_only = initial.clone();
         fav_only.favorites.push("bmi:Author0@Mod0".into());
         fav_only.auto_update_mods = true;
@@ -1153,18 +1975,22 @@ mod tests {
 
         assert!(state.try_cached_paths().is_some());
         assert!(state.is_current_index(&idx_arc));
-        assert_eq!(state.get_cached_description(&desc_key).as_deref(), Some("# README"));
+        assert_eq!(
+            state.get_cached_description(&desc_key).as_deref(),
+            Some("# README")
+        );
 
-        // Changing mods_dir invalidates paths_cache only (keeps index + descriptions).
         let mut new_paths = fav_only.clone();
         new_paths.mods_dir = Some(tmp.path().join("OtherMods"));
         state.apply_saved_settings(new_paths.clone());
 
         assert!(state.try_cached_paths().is_none());
         assert!(state.is_current_index(&idx_arc));
-        assert_eq!(state.get_cached_description(&desc_key).as_deref(), Some("# README"));
+        assert_eq!(
+            state.get_cached_description(&desc_key).as_deref(),
+            Some("# README")
+        );
 
-        // Changing index sources invalidates index + descriptions.
         let mut new_sources = new_paths;
         new_sources.use_thunderstore = !new_sources.use_thunderstore;
         state.apply_saved_settings(new_sources);
@@ -1192,7 +2018,6 @@ mod tests {
         let st1 = state.compute_status(paths.clone());
         assert!(st1.game_found);
 
-        // Remove game executable and verify compute_status catches it.
         if cfg!(target_os = "macos") {
             std::fs::remove_dir_all(game_dir.join("Balatro.app")).unwrap();
         } else {
@@ -1209,7 +2034,10 @@ mod tests {
         let k2 = ("ts:Owner-Mod".to_string(), "2.0.0".to_string());
         state.put_cached_description(k1.clone(), "v1 docs".into());
 
-        assert_eq!(state.get_cached_description(&k1).as_deref(), Some("v1 docs"));
+        assert_eq!(
+            state.get_cached_description(&k1).as_deref(),
+            Some("v1 docs")
+        );
         assert_eq!(state.get_cached_description(&k2), None);
 
         for i in 0..=MAX_CACHED_DESCRIPTIONS {
@@ -1237,18 +2065,32 @@ mod tests {
         assert!(state.has_recent_backup_cached(now + 10));
         assert!(!state.has_recent_backup_cached(now + AUTO_BACKUP_COOLDOWN_SECS + 1));
 
-        // Older timestamps must not overwrite newer ones.
         state.record_backup_at(now - 5000);
         assert!(state.has_recent_backup_cached(now + 10));
+
+        // A far-future stamp must not replace a real backup or count as recent.
+        state.record_backup_at(now + 10_000);
+        assert!(state.has_recent_backup_cached(now + 10));
+        let future_only = AppState::new(Settings::default());
+        future_only.record_backup_at(now + 10_000);
+        assert!(!future_only.has_recent_backup_cached(now));
+        future_only.record_backup_at(now + 60);
+        assert!(future_only.has_recent_backup_cached(now));
     }
 
     #[test]
     fn is_current_index_detects_superseded_writes() {
         let state = AppState::new(Settings::default());
-        let arc_a = state.set_index(synthetic_index(5, now_unix())).index.clone();
+        let arc_a = state
+            .set_index(synthetic_index(5, now_unix()))
+            .index
+            .clone();
         assert!(state.is_current_index(&arc_a));
 
-        let arc_b = state.set_index(synthetic_index(6, now_unix())).index.clone();
+        let arc_b = state
+            .set_index(synthetic_index(6, now_unix()))
+            .index
+            .clone();
         assert!(!state.is_current_index(&arc_a));
         assert!(state.is_current_index(&arc_b));
     }
@@ -1269,18 +2111,28 @@ mod tests {
             mods_dir: Some(mods_dir),
             ..Settings::default()
         });
-        let fresh_arc = state.set_index(synthetic_index(25, now_unix())).index.clone();
+        let fresh_arc = state
+            .set_index(synthetic_index(25, now_unix()))
+            .index
+            .clone();
 
         let data = tauri::async_runtime::block_on(bootstrap_inner(state.clone())).unwrap();
         assert!(data.status.game_found);
         assert_eq!(data.installed.len(), 2);
-        assert!(data.installed.iter().any(|m| m.folder == "ModAlpha" && m.enabled));
-        assert!(data.installed.iter().any(|m| m.folder == "ModBeta" && !m.enabled));
+        assert!(
+            data.installed
+                .iter()
+                .any(|m| m.folder == "ModAlpha" && m.enabled)
+        );
+        assert!(
+            data.installed
+                .iter()
+                .any(|m| m.folder == "ModBeta" && !m.enabled)
+        );
         assert!(data.index_fresh);
         assert!(Arc::ptr_eq(data.cached_index.as_ref().unwrap(), &fresh_arc));
         assert!(Arc::ptr_eq(&data.settings, &state.settings()));
 
-        // Verify exact serialized JSON keys expected by frontend BootstrapData contract.
         let json = serde_json::to_value(&data).unwrap();
         for key in [
             "status",
@@ -1294,12 +2146,14 @@ mod tests {
             assert!(json.get(key).is_some(), "missing BootstrapData key {key}");
         }
 
-        // Stale index must still be returned immediately with index_fresh == false.
         let stale_ts = now_unix() - INDEX_MAX_AGE_SECS - 120;
         let stale_arc = state.set_index(synthetic_index(25, stale_ts)).index.clone();
         let stale_data = tauri::async_runtime::block_on(bootstrap_inner(state)).unwrap();
         assert!(!stale_data.index_fresh);
-        assert!(Arc::ptr_eq(stale_data.cached_index.as_ref().unwrap(), &stale_arc));
+        assert!(Arc::ptr_eq(
+            stale_data.cached_index.as_ref().unwrap(),
+            &stale_arc
+        ));
     }
 
     #[test]
@@ -1307,9 +2161,8 @@ mod tests {
         let ok: usize = tauri::async_runtime::block_on(run_blocking(|| 21 * 2)).unwrap();
         assert_eq!(ok, 42);
 
-        let err: Result<()> = tauri::async_runtime::block_on(run_blocking_result(|| {
-            Err(Error::msg("boom"))
-        }));
+        let err: Result<()> =
+            tauri::async_runtime::block_on(run_blocking_result(|| Err(Error::msg("boom"))));
         assert!(err.is_err());
     }
 
@@ -1329,7 +2182,6 @@ mod tests {
             }
         }
 
-        // 1. Repeated game::detect (100 calls) vs AppState::paths() cached
         let state_auto = AppState::new(Settings::default());
         let t0 = Instant::now();
         for _ in 0..100 {
@@ -1337,14 +2189,13 @@ mod tests {
         }
         let detect_before = t0.elapsed();
 
-        let _ = state_auto.paths(); // warm cache once
+        let _ = state_auto.paths();
         let t0 = Instant::now();
         for _ in 0..100 {
             let _ = std::hint::black_box(state_auto.paths());
         }
         let detect_after = t0.elapsed();
 
-        // 2. 10,000 mod lookups in a 1,000-mod index (linear vs O(1) HashMap)
         let idx = synthetic_index(1000, now_unix());
         let cached_idx = CachedIndex::new(idx.clone());
         let probes: Vec<String> = (0..100)
@@ -1367,7 +2218,6 @@ mod tests {
         }
         let lookup_after = t0.elapsed();
 
-        // 3. 10,000 Settings reads with 100 favorites (deep clone vs Arc clone)
         let mut big_settings = Settings {
             game_dir: Some(game_dir),
             mods_dir: Some(mods_dir),
@@ -1388,7 +2238,6 @@ mod tests {
         }
         let settings_after = t0.elapsed();
 
-        // 4. Startup data assembly: sequential 6-call equivalent (3x detect + clone) vs parallel bootstrap
         let t0 = Instant::now();
         for _ in 0..20 {
             let s = big_settings.clone();
@@ -1404,7 +2253,7 @@ mod tests {
         let startup_before = t0.elapsed();
 
         let _ = state.set_index(idx.clone());
-        let _ = state.paths(); // pre-warmed during .setup()
+        let _ = state.paths();
         let t0 = Instant::now();
         tauri::async_runtime::block_on(async {
             for _ in 0..20 {
@@ -1414,7 +2263,6 @@ mod tests {
         });
         let startup_after = t0.elapsed();
 
-        // 5. Auto-backup recency check (100 calls): disk dir scan vs in-memory timestamp
         let t0 = Instant::now();
         for _ in 0..100 {
             let _ = std::hint::black_box(saves::list_backups());
@@ -1429,7 +2277,6 @@ mod tests {
         }
         let backup_check_after = t0.elapsed();
 
-        // 6. Blocking JSON serialize of 1,000-mod index (removed from load_index return path)
         let t0 = Instant::now();
         let bytes = serde_json::to_vec(&idx).unwrap();
         let serialize_1000 = t0.elapsed();
@@ -1460,5 +2307,521 @@ mod tests {
         assert!(lookup_after < lookup_before);
         assert!(settings_after < settings_before);
         assert!(backup_check_after < backup_check_before);
+    }
+
+    #[test]
+    fn external_url_allows_only_safe_https_urls() {
+        assert_eq!(
+            validate_external_url("https://github.com/Steamodded/smods").unwrap(),
+            "https://github.com/Steamodded/smods"
+        );
+        assert_eq!(
+            validate_external_url("  https://example.com/mod.zip?v=1#top  ").unwrap(),
+            "https://example.com/mod.zip?v=1#top"
+        );
+        assert!(validate_external_url("steam://uninstall/2379780").is_err());
+        assert!(validate_external_url("steam://run/2379780//--evil").is_err());
+        assert!(validate_external_url("http://example.com/mod.zip").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https://.zip").is_err());
+        assert!(validate_external_url("https://user:pass@example.com/mod.zip").is_err());
+        assert!(validate_external_url("https://user@example.com/mod.zip").is_err());
+        assert!(validate_external_url("https://example.com/mod\n.zip").is_err());
+        assert!(validate_external_url("https://example.com/mod\0.zip").is_err());
+    }
+
+    #[test]
+    fn launch_game_url_uses_steam_protocol_directly() {
+        assert_eq!(launch_game_url(false), "steam://rungameid/2379780");
+        assert_eq!(
+            launch_game_url(true),
+            "steam://run/2379780//--disable-mods/"
+        );
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "bmm-tauri-test-{}-{}-{}",
+                label,
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn mod_folder_validation_blocks_reserved_hidden_and_traversal() {
+        let tmp = TestDir::new("mod-folder");
+        let mods = tmp.path();
+        for dir in [
+            "Cryptid",
+            "lovely",
+            "Lovely",
+            ".mm-tmp",
+            ".git",
+            "Space Mod 日本語",
+        ] {
+            std::fs::create_dir_all(mods.join(dir)).unwrap();
+        }
+        assert!(validate_mod_folder(mods, "Cryptid").is_ok());
+        assert!(validate_mod_folder(mods, "Space Mod 日本語").is_ok());
+        assert!(validate_mod_folder(mods, "lovely").is_err());
+        assert!(validate_mod_folder(mods, "Lovely").is_err());
+        assert!(validate_mod_folder(mods, ".mm-tmp").is_err());
+        assert!(validate_mod_folder(mods, ".git").is_err());
+        assert!(validate_mod_folder(mods, "..").is_err());
+        assert!(validate_mod_folder(mods, ".").is_err());
+        assert!(validate_mod_folder(mods, "Cryptid/../lovely").is_err());
+        assert!(validate_mod_folder(mods, "C:Cryptid").is_err());
+        assert!(validate_mod_folder(mods, "Cryptid\0").is_err());
+    }
+
+    #[test]
+    fn lovelyignore_handles_dir_and_file_edge_cases() {
+        let tmp = TestDir::new("lovelyignore");
+        let mod_dir = tmp.path().join("MyMod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+
+        toggle_lovelyignore(&mod_dir, false).unwrap();
+        assert!(mod_dir.join(install::IGNORE).is_file());
+        toggle_lovelyignore(&mod_dir, true).unwrap();
+        assert!(!mod_dir.join(install::IGNORE).exists());
+        toggle_lovelyignore(&mod_dir, true).unwrap();
+
+        std::fs::create_dir_all(mod_dir.join(install::IGNORE).join("nested")).unwrap();
+        toggle_lovelyignore(&mod_dir, true).unwrap();
+        assert!(!mod_dir.join(install::IGNORE).exists());
+
+        std::fs::create_dir_all(mod_dir.join(install::IGNORE)).unwrap();
+        toggle_lovelyignore(&mod_dir, false).unwrap();
+        assert!(mod_dir.join(install::IGNORE).is_file());
+
+        let victim = tmp.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let ignore = mod_dir.join(install::IGNORE);
+        std::fs::remove_file(&ignore).unwrap();
+        #[cfg(unix)]
+        let sym_res = std::os::unix::fs::symlink(&victim, &ignore);
+        #[cfg(windows)]
+        let sym_res = std::os::windows::fs::symlink_file(&victim, &ignore);
+        if sym_res.is_ok() {
+            toggle_lovelyignore(&mod_dir, false).unwrap();
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+            assert!(
+                !std::fs::symlink_metadata(&ignore)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+
+            std::fs::remove_file(&ignore).unwrap();
+            let missing = tmp.path().join("does-not-exist");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&missing, &ignore).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(&missing, &ignore).unwrap();
+            toggle_lovelyignore(&mod_dir, true).unwrap();
+            assert!(std::fs::symlink_metadata(&ignore).is_err());
+        }
+    }
+
+    #[test]
+    fn command_parameter_validators_block_traversal_and_reserved_names() {
+        assert!(validate_backup_file("1700000000_manual.zip").is_ok());
+        assert!(validate_backup_file("C:evil.zip").is_err());
+        assert!(validate_backup_file("../evil.zip").is_err());
+        assert!(validate_backup_file("foo\0.zip").is_err());
+        assert!(validate_backup_file("notazip.txt").is_err());
+
+        assert!(validate_mod_id("Cryptid").is_ok());
+        assert!(validate_mod_id("my_mod-1").is_ok());
+        assert!(validate_mod_id("author.mod").is_ok());
+        assert!(validate_mod_id(".hidden").is_err());
+        assert!(validate_mod_id("trail.").is_err());
+        assert!(validate_mod_id("a..b").is_err());
+        assert!(validate_mod_id(" lead").is_err());
+        assert!(validate_mod_id("trail ").is_err());
+        assert!(validate_mod_id("CON").is_err());
+        assert!(validate_mod_id("C:evil").is_err());
+        assert!(validate_mod_id("foo:bar").is_err());
+        assert!(validate_mod_id("../evil").is_err());
+        assert!(validate_mod_id("a\0b").is_err());
+
+        assert!(validate_pack_name("Cryptid Run").is_ok());
+        assert!(validate_pack_name("").is_err());
+        assert!(validate_pack_name("   ").is_err());
+        assert!(validate_pack_name("../escape").is_err());
+        assert!(validate_pack_name("a/b").is_err());
+
+        assert!(validate_profile_name("Modded Run").is_ok());
+        assert!(validate_profile_name("").is_err());
+        assert!(validate_profile_name("   ").is_err());
+        assert!(validate_profile_name("..").is_err());
+        assert!(validate_profile_name("a/b").is_err());
+        assert!(validate_profile_name("C:evil").is_err());
+        assert!(validate_profile_name("CON").is_err());
+        assert!(validate_profile_name("nul").is_err());
+    }
+
+    #[test]
+    fn require_game_dir_rejects_non_game_directory() {
+        let tmp = TestDir::new("gamedir");
+        let empty = GamePaths {
+            platform: game::Platform::current(),
+            game_dir: Some(tmp.path().to_path_buf()),
+            mods_dir: None,
+            proton: false,
+        };
+        assert!(require_game_dir(&empty).is_err());
+
+        let exe_name = if cfg!(target_os = "macos") {
+            "Balatro.app"
+        } else {
+            "Balatro.exe"
+        };
+        std::fs::write(tmp.path().join(exe_name), b"").unwrap();
+        assert_eq!(require_game_dir(&empty).unwrap(), tmp.path());
+    }
+
+    #[test]
+    fn freshness_and_backup_recency_handle_skew_and_overflow() {
+        let now = 1_700_000_000;
+        assert!(is_index_fresh(now - 10, now));
+        assert!(!is_index_fresh(now - INDEX_MAX_AGE_SECS, now));
+        assert!(!is_index_fresh(i64::MIN, now));
+        assert!(!is_index_fresh(now + 10_000, now));
+
+        assert!(is_backup_recent(now - 60, now));
+        assert!(!is_backup_recent(now - 600, now));
+        assert!(!is_backup_recent(i64::MIN, now));
+        assert!(!is_backup_recent(now + 10_000, now));
+    }
+
+    #[test]
+    fn settings_validation_normalizes_paths_and_rejects_bad_sources() {
+        let s = Settings {
+            game_dir: Some(PathBuf::from("   ")),
+            mods_dir: Some(PathBuf::from("  /tmp/Mods  ")),
+            index_url: "https://raw.githubusercontent.com/ayedat/balatro-mod-menu/index/index.json"
+                .into(),
+            bmi_repo: "skyline69/balatro-mod-index".into(),
+            ..Default::default()
+        };
+        let clean = normalize_and_validate_settings(s).unwrap();
+        assert!(clean.game_dir.is_none());
+        assert_eq!(clean.mods_dir, Some(PathBuf::from("/tmp/Mods")));
+
+        let bad_url = Settings {
+            index_url: "http://insecure.example.com/index.json".into(),
+            ..Default::default()
+        };
+        assert!(normalize_and_validate_settings(bad_url).is_err());
+
+        let bad_repo = Settings {
+            bmi_repo: "../../etc/passwd".into(),
+            ..Default::default()
+        };
+        assert!(normalize_and_validate_settings(bad_repo).is_err());
+
+        let old = Settings::default();
+        let changed = Settings {
+            use_thunderstore: !old.use_thunderstore,
+            ..Default::default()
+        };
+        assert!(index_sources_changed(&old, &changed));
+    }
+
+    #[test]
+    fn load_index_stale_disk_fallback_populates_memory_state() {
+        let state = AppState::new(Settings::default());
+        let stale = ModIndex {
+            generated_at: 1,
+            mods: vec![],
+        };
+        let got = tauri::async_runtime::block_on(state.load_index_with(
+            false,
+            || Some(stale.clone()),
+            |_| {},
+            |_| async { Err(Error::msg("offline")) },
+        ))
+        .unwrap();
+        assert_eq!(got.generated_at, 1);
+        assert!(state.cached_index().is_some());
+    }
+
+    #[test]
+    fn load_index_coalesces_concurrent_fetches_and_respects_settings_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = Arc::new(AppState::new(Settings::default()));
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let s1 = state.clone();
+        let s2 = state.clone();
+        let f1 = fetches.clone();
+        let f2 = fetches.clone();
+
+        tauri::async_runtime::block_on(async move {
+            let h1 = tauri::async_runtime::spawn(async move {
+                s1.load_index_with(
+                    false,
+                    || None,
+                    |_| {},
+                    move |_| async move {
+                        f1.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        Ok(ModIndex {
+                            generated_at: now_unix(),
+                            mods: vec![],
+                        })
+                    },
+                )
+                .await
+            });
+            let h2 = tauri::async_runtime::spawn(async move {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                s2.load_index_with(
+                    false,
+                    || None,
+                    |_| {},
+                    move |_| async move {
+                        f2.fetch_add(1, Ordering::SeqCst);
+                        Ok(ModIndex {
+                            generated_at: now_unix(),
+                            mods: vec![],
+                        })
+                    },
+                )
+                .await
+            });
+            h1.await.unwrap().unwrap();
+            h2.await.unwrap().unwrap();
+        });
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        state.clear_index();
+        let saved = Arc::new(AtomicUsize::new(0));
+        let saved_c = saved.clone();
+        let state_ref = state.clone();
+        tauri::async_runtime::block_on(state.load_index_with(
+            true,
+            || None,
+            move |_| {
+                saved_c.fetch_add(1, Ordering::SeqCst);
+            },
+            move |_| async move {
+                let mut guard = state_ref
+                    .inner
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut next = (**guard).clone();
+                next.use_thunderstore = false;
+                *guard = Arc::new(next);
+                Ok(ModIndex {
+                    generated_at: now_unix(),
+                    mods: vec![],
+                })
+            },
+        ))
+        .unwrap();
+        assert_eq!(saved.load(Ordering::SeqCst), 0);
+        assert!(state.cached_index().is_none());
+    }
+
+    #[test]
+    fn fs_mutations_are_strictly_serialized() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = Arc::new(AppState::new(Settings::default()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+
+        tauri::async_runtime::block_on(async {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let st = state.clone();
+                let act = active.clone();
+                let max = max_active.clone();
+                handles.push(tauri::async_runtime::spawn(async move {
+                    st.run_fs_op(|| async move {
+                        let cur = act.fetch_add(1, Ordering::SeqCst) + 1;
+                        max.fetch_max(cur, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        act.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await
+                }));
+            }
+            for h in handles {
+                h.await.unwrap().unwrap();
+            }
+        });
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn percent_decode_handles_valid_and_malformed_inputs() {
+        assert_eq!(
+            percent_decode_utf8("https%3A%2F%2Fgithub.com%2Ffoo%2Fbar").unwrap(),
+            "https://github.com/foo/bar"
+        );
+        assert_eq!(percent_decode_utf8("plain+text").unwrap(), "plain+text");
+        assert_eq!(
+            percent_decode_utf8("mod%20%E6%97%A5%E6%9C%AC%E8%AA%9E").unwrap(),
+            "mod 日本語"
+        );
+        assert!(percent_decode_utf8("abc%").is_err());
+        assert!(percent_decode_utf8("abc%2").is_err());
+        assert!(percent_decode_utf8("abc%ZZ").is_err());
+        assert!(percent_decode_utf8("%FF%FE").is_err());
+    }
+
+    #[test]
+    fn deep_link_validation_accepts_supported_formats_and_rejects_unsafe_urls() {
+        assert!(
+            validate_deep_link(
+                "balatro-mod-menu://install?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_deep_link(
+                "balatro-mod-menu://install/?url=https%3A%2F%2Fexample.com%2Fmod.zip"
+            )
+            .is_ok()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://install/bmi:Steamodded@smods").is_ok());
+        assert!(
+            validate_deep_link("balatro-mod-menu://link/https%3A%2F%2Fgithub.com%2Ffoo%2Fbar")
+                .is_ok()
+        );
+        assert!(
+            validate_deep_link("balatro-mod-menu://link/https://example.com/mod.zip?v=1").is_ok()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://pack/BMM1-abc123").is_ok());
+        assert!(validate_deep_link("BALATRO-MOD-MENU://install/bmi:Foo@Bar").is_ok());
+        assert!(validate_deep_link("balatro-mod-menu:///install/bmi:Foo@Bar").is_ok());
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?utm=1&url=https://github.com/foo/bar")
+                .is_ok()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://install?id=bmi:Steamodded@smods").is_ok());
+        assert!(validate_deep_link("balatro-mod-menu://install/?id=bmi%3AFoo%40Bar").is_ok());
+        assert!(
+            validate_deep_link("balatro-mod-menu://link?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar")
+                .is_ok()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://pack?code=BMM1-abc123").is_ok());
+        assert!(
+            validate_deep_link("balatro-mod-menu://link/https://example.com/mod%2520v1.zip")
+                .is_ok()
+        );
+        assert!(
+            validate_deep_link("balatro-mod-menu://link/https://example.com/mod.zip?raw=%FF")
+                .is_ok()
+        );
+
+        assert!(validate_deep_link("balatro-mod-menu://link?url=javascript:alert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://link?url=http://evil.com/a.zip").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install?id=").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://pack?code=").is_err());
+        assert!(
+            validate_deep_link(
+                "balatro-mod-menu://install?id=bmi:A@B&url=https://github.com/foo/bar"
+            )
+            .is_err()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://link/http://evil.com/a.zip").is_err());
+        assert!(validate_deep_link("https://example.com/mod.zip").is_err());
+        assert!(validate_deep_link("javascript:alert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install?url=javascript:alert(1)").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install?url=file:///etc/passwd").is_err());
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?url=http://evil.com/mod.zip").is_err()
+        );
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?url=steam://uninstall/2379780").is_err()
+        );
+        assert!(
+            validate_deep_link("balatro-mod-menu://install?url=https://user:pass@evil.com/a.zip")
+                .is_err()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://install?url=").is_err());
+        assert!(
+            validate_deep_link(
+                "balatro-mod-menu://install?url=https://a.com/a.zip&url=https://b.com/b.zip"
+            )
+            .is_err()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://link/javascript%3Aalert(1)").is_err());
+        assert!(
+            validate_deep_link("balatro-mod-menu://link/http%3A%2F%2Fevil.com%2Fa.zip").is_err()
+        );
+        assert!(validate_deep_link("balatro-mod-menu://install/").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://pack/").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://unknown/foo").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install/bmi:a\nfoo").is_err());
+        assert!(validate_deep_link("balatro-mod-menu://install/bmi%ZZ").is_err());
+    }
+
+    #[test]
+    fn extract_deep_links_handles_multi_arg_cli_and_filters_invalid() {
+        let argv = [
+            "balatro-mod-menu.exe",
+            "--",
+            "balatro-mod-menu://install?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar",
+            "balatro-mod-menu://install?url=javascript:alert(1)",
+            "not-a-link",
+            "balatro-mod-menu://pack/BMM1-xyz",
+            "balatro-mod-menu://pack/BMM1-xyz",
+        ];
+        let links = extract_deep_links_from_argv(&argv);
+        assert_eq!(
+            links,
+            vec![
+                "balatro-mod-menu://install?url=https%3A%2F%2Fgithub.com%2Ffoo%2Fbar",
+                "balatro-mod-menu://pack/BMM1-xyz",
+            ]
+        );
+    }
+
+    #[test]
+    fn pending_deep_links_buffers_until_ready_dedups_and_stops_after_drain() {
+        let mut q = PendingDeepLinks::default();
+        assert!(q.push("balatro-mod-menu://install/bmi:A@B"));
+        assert!(!q.push("balatro-mod-menu://install/bmi:A@B"));
+        assert!(!q.push("balatro-mod-menu://install?url=javascript:alert(1)"));
+        assert!(q.push("balatro-mod-menu://pack/BMM1-abc"));
+
+        let drained = q.drain_and_mark_ready();
+        assert_eq!(
+            drained,
+            vec![
+                "balatro-mod-menu://install/bmi:A@B",
+                "balatro-mod-menu://pack/BMM1-abc",
+            ]
+        );
+        assert!(q.drain_and_mark_ready().is_empty());
+        assert!(!q.push("balatro-mod-menu://install/bmi:C@D"));
+        assert!(q.drain_and_mark_ready().is_empty());
     }
 }

@@ -4,7 +4,7 @@
   const MAX_DESC_CACHE = 64;
   const descHtmlCache = new Map<string, string>();
   let cachedIndexRef: ModIndex | null = null;
-  const IGNORED_DEPS = new Set(["lovely", "balatro"]);
+  const IGNORED_DEPS = new Set(["lovely", "balatro", "love", "love2d"]);
 
   function syncCacheEpoch(index: ModIndex | null) {
     if (index !== cachedIndexRef) {
@@ -36,7 +36,7 @@
 
 <script lang="ts">
   import { api, errText } from "./api";
-  import { renderMarkdown } from "./markdown";
+  import { isSafeHttpsUrl, renderMarkdownAsync } from "./markdown";
   import ModButton from "./ModButton.svelte";
   import { app, compact, depAlternatives, norm, timeAgo } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
@@ -68,7 +68,7 @@
     descError = null;
     api
       .getDescription(id)
-      .then((md) => Promise.resolve(renderMarkdown(md || summary)))
+      .then((md) => renderMarkdownAsync(md || summary))
       .then((rendered) => {
         if (indexRef === app.index) setCachedHtml(indexRef, cacheKey, rendered);
         if (!cancelled) html = rendered;
@@ -76,7 +76,6 @@
       .catch((e) => {
         if (!cancelled) descError = errText(e);
       });
-
     return () => {
       cancelled = true;
     };
@@ -127,13 +126,22 @@
     return out;
   });
 
+  function openExternal(url: string) {
+    if (!isSafeHttpsUrl(url)) {
+      app.toast("only https:// links can be opened", "err");
+      return;
+    }
+    api.openUrl(url).catch((e) => app.toast(errText(e), "err"));
+  }
+
   // links inside descriptions open in the real browser, not inside the app
   function onLinkClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
-    if (a?.href) {
-      e.preventDefault();
-      api.openUrl(a.href).catch(() => {});
-    }
+    if (e.type === "auxclick" && e.button !== 1) return;
+    const a = e.target instanceof Element ? e.target.closest("a") : null;
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href");
+    if (href) openExternal(href);
   }
 </script>
 
@@ -161,7 +169,7 @@
         </dl>
         <ModButton {mod} wide />
         {#if mod.repo}
-          <button class="btn ghost wide-link" onclick={() => api.openUrl(mod.repo!)}>open project page ↗</button>
+          <button class="btn ghost wide-link" onclick={() => openExternal(mod.repo!)}>open project page ↗</button>
         {/if}
       </div>
     </div>
@@ -186,7 +194,7 @@
       <div class="clash">⚠ doesn't work with {clashes.join(", ")}, which you have turned on.</div>
     {/if}
 
-    <div class="desc" onclick={onLinkClick} role="presentation">
+    <div class="desc" onclick={onLinkClick} onauxclick={onLinkClick} role="presentation">
       {#if html !== null}
         {@html html}
       {:else if descError}

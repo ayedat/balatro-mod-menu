@@ -17,6 +17,8 @@ pub const FORMAT: &str = "balatro-mod-menu/modpack@1";
 /// Share codes start with this so we can tell them apart from random text.
 pub const CODE_PREFIX: &str = "BMM1-";
 
+const MAX_PACK_BYTES: usize = 5 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PackMod {
     /// Index id (`bmi:...`, `ts:...`) or `url:...` for mods added from a link.
@@ -103,6 +105,7 @@ struct SlimModpack<'a> {
 pub fn to_code(pack: &Modpack) -> Result<String> {
     // Borrow directly from `pack` (zero String clones) and stream JSON straight
     // into the deflate encoder without an intermediate JSON Vec<u8>.
+    // Version is omitted: a share code only needs enough to install again.
     let slim = SlimModpack {
         format: &pack.format,
         name: &pack.name,
@@ -127,44 +130,89 @@ pub fn to_code(pack: &Modpack) -> Result<String> {
     Ok(out)
 }
 
+fn decode_share_code(code: &str) -> Result<Modpack> {
+    let bytes = if code.is_ascii() && !code.bytes().any(|b| b.is_ascii_whitespace()) {
+        let code = code.trim_end_matches('=');
+        if code.len() > MAX_PACK_BYTES * 2 {
+            return Err(Error::msg("that modpack is too large"));
+        }
+        URL_SAFE_NO_PAD
+            .decode(code.as_bytes())
+            .map_err(|_| Error::msg("that share code is broken or cut off"))?
+    } else {
+        let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let clean = clean.trim_end_matches('=');
+        if clean.len() > MAX_PACK_BYTES * 2 {
+            return Err(Error::msg("that modpack is too large"));
+        }
+        URL_SAFE_NO_PAD
+            .decode(clean.as_bytes())
+            .map_err(|_| Error::msg("that share code is broken or cut off"))?
+    };
+    let mut json = Vec::new();
+    flate2::read::DeflateDecoder::new(&bytes[..])
+        .take((MAX_PACK_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut json)
+        .map_err(|_| Error::msg("that share code is broken or cut off"))?;
+    if json.len() > MAX_PACK_BYTES {
+        return Err(Error::msg("that modpack is too large"));
+    }
+    serde_json::from_slice(&json).map_err(|_| Error::msg("that share code is broken or cut off"))
+}
+
+fn validate_pack(pack: Modpack) -> Result<Modpack> {
+    if pack.format != FORMAT {
+        return Err(Error::msg("that modpack uses an unsupported format"));
+    }
+    if pack.name.trim().is_empty() {
+        return Err(Error::msg("that modpack has no name"));
+    }
+    if pack.mods.is_empty() {
+        return Err(Error::msg("that modpack has no mods in it"));
+    }
+    if pack.mods.iter().any(|m| m.id.trim().is_empty()) {
+        return Err(Error::msg("that modpack contains an invalid mod entry"));
+    }
+    Ok(pack)
+}
+
 /// Read a share code or a pack file's text.
 pub fn parse(text: &str) -> Result<Modpack> {
-    let t = text.trim();
-    let pack: Modpack = if let Some(code) = t.strip_prefix(CODE_PREFIX) {
-        let bytes = if code.is_ascii() && !code.bytes().any(|b| b.is_ascii_whitespace()) {
-            URL_SAFE_NO_PAD.decode(code.as_bytes())
-        } else {
-            let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-            URL_SAFE_NO_PAD.decode(clean.as_bytes())
-        }
-        .map_err(|_| Error::msg("that share code is broken or cut off"))?;
-        let mut json = Vec::with_capacity(bytes.len().saturating_mul(2));
-        flate2::read::DeflateDecoder::new(&bytes[..])
-            .take(5 * 1024 * 1024)
-            .read_to_end(&mut json)
-            .map_err(|_| Error::msg("that share code is broken or cut off"))?;
-        serde_json::from_slice(&json)?
+    if text.len() > MAX_PACK_BYTES * 2 {
+        return Err(Error::msg("that modpack is too large"));
+    }
+    let t = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
+    let pack = if let Some(code) = t.strip_prefix(CODE_PREFIX) {
+        decode_share_code(code)?
     } else if t.starts_with('{') {
+        if t.len() > MAX_PACK_BYTES {
+            return Err(Error::msg("that modpack is too large"));
+        }
         serde_json::from_str(t).map_err(|_| Error::msg("that file isn't a modpack"))?
     } else {
         return Err(Error::msg(
             "paste a modpack code (starts with BMM1-) or pick a modpack file",
         ));
     };
-    if pack.mods.is_empty() {
-        return Err(Error::msg("that modpack has no mods in it"));
-    }
-    Ok(pack)
+    validate_pack(pack)
 }
 
 fn resolve_url_mod(id: &str) -> Option<ModEntry> {
-    let url = id.strip_prefix("url:")?;
-    if url.starts_with("https://") {
-        crate::install::entry_from_url(url).ok()
-    } else {
-        let full = format!("https://{url}");
-        crate::install::entry_from_url(&full).ok()
+    let url = id.strip_prefix("url:")?.trim();
+    if url.is_empty()
+        || url.starts_with('/')
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
     }
+    let url = if url.starts_with("https://") {
+        url.to_string()
+    } else if url.contains(':') {
+        return None;
+    } else {
+        format!("https://{url}")
+    };
+    crate::install::entry_from_url(&url).ok()
 }
 
 /// Turn a pack entry into something installable.
@@ -191,10 +239,12 @@ pub fn packs_dir() -> PathBuf {
     crate::config::settings_path().with_file_name("modpacks")
 }
 
+/// Safe file stem: no traversal, no dotfiles, no Windows reserved device names,
+/// and capped so a huge pack name cannot blow past path limits.
 fn file_name(name: &str) -> String {
-    let mut clean = String::with_capacity(name.len() + 5);
-    for c in name.chars() {
-        if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+    let mut clean = String::with_capacity(name.len().min(100) + 6);
+    for c in name.chars().take(100) {
+        if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
             clean.push(c);
         } else {
             clean.push('_');
@@ -203,6 +253,13 @@ fn file_name(name: &str) -> String {
     let trimmed = clean.trim();
     if trimmed.is_empty() {
         return "modpack.json".into();
+    }
+    if crate::is_windows_reserved_name(trimmed) {
+        let mut out = String::with_capacity(trimmed.len() + 6);
+        out.push('_');
+        out.push_str(trimmed);
+        out.push_str(".json");
+        return out;
     }
     if trimmed.len() == clean.len() {
         clean.push_str(".json");
@@ -221,8 +278,9 @@ pub fn list_in(dir: &Path) -> Vec<Modpack> {
         .flatten()
         .filter_map(|e| e.ok())
         .filter(|e| {
-            let fname = e.file_name();
-            Path::new(&fname).extension().is_some_and(|x| x == "json")
+            Path::new(&e.file_name())
+                .extension()
+                .is_some_and(|x| x == "json")
         })
         .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
         .collect();
@@ -235,7 +293,7 @@ pub fn save_in(dir: &Path, pack: &Modpack) -> Result<PathBuf> {
         return Err(Error::msg("give the modpack a name"));
     }
     let p = dir.join(file_name(&pack.name));
-    crate::index::atomic_write_json(&p, pack, true)?;
+    crate::write_atomic(&p, &serde_json::to_vec_pretty(pack)?)?;
     Ok(p)
 }
 
@@ -252,15 +310,17 @@ pub fn export_file(pack: &Modpack) -> Result<PathBuf> {
     let dir = dirs::download_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| Error::msg("can't find your downloads folder"))?;
-    let base = file_name(&pack.name).trim_end_matches(".json").to_string();
+    let fname = file_name(&pack.name);
+    let base = fname.strip_suffix(".json").unwrap_or(&fname);
     let p = dir.join(format!("{base}.bmmpack"));
-    std::fs::write(&p, serde_json::to_vec_pretty(pack)?)?;
+    crate::write_atomic(&p, &serde_json::to_vec_pretty(pack)?)?;
     Ok(p)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn pack() -> Modpack {
         Modpack::new(
@@ -342,5 +402,94 @@ mod tests {
         let back = parse(&split).unwrap();
         assert_eq!(back.name, p.name);
         assert_eq!(back.mods.len(), p.mods.len());
+    }
+
+    #[test]
+    fn rejects_decompression_bomb_and_oversized_json() {
+        // 6 MiB of valid JSON compresses to a few KB as a BMM1- share code.
+        let mut bomb = String::with_capacity(6 * 1024 * 1024 + 128);
+        bomb.push_str(r#"{"name":"bomb","description":""#);
+        bomb.extend(std::iter::repeat_n('a', 6 * 1024 * 1024));
+        bomb.push_str(r#"","mods":[{"id":"bmi:a@b","title":"B"}]}"#);
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(bomb.as_bytes()).unwrap();
+        let code = format!(
+            "{CODE_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(enc.finish().unwrap())
+        );
+        let err = parse(&code).unwrap_err().to_string();
+        assert!(
+            err.contains("too large"),
+            "expected size limit error, got: {err}"
+        );
+        let json_err = parse(&bomb).unwrap_err().to_string();
+        assert!(
+            json_err.contains("too large"),
+            "expected size limit error for json, got: {json_err}"
+        );
+    }
+
+    #[test]
+    fn validates_pack_fields_format_and_accepts_bom() {
+        assert!(parse(r#"{"format":"balatro-mod-menu/modpack@99","name":"x","mods":[{"id":"a","title":"a"}]}"#).is_err());
+        assert!(parse(r#"{"name":"   ","mods":[{"id":"a","title":"a"}]}"#).is_err());
+        assert!(parse(r#"{"name":"ok","mods":[{"id":"  ","title":"a"}]}"#).is_err());
+        let bom_pack = "\u{feff}{\"name\":\"ok\",\"mods\":[{\"id\":\"bmi:a@b\",\"title\":\"B\"}]}";
+        assert_eq!(parse(bom_pack).unwrap().name, "ok");
+    }
+
+    #[test]
+    fn resolve_rejects_non_https_and_malformed_urls() {
+        let idx = ModIndex::default();
+        for bad in [
+            "url:http://evil.com/mod.zip",
+            "url:ftp://evil.com/mod.zip",
+            "url:javascript:alert(1)/a.zip",
+            "url:   ",
+            "url:/etc/passwd.zip",
+        ] {
+            let pm = PackMod {
+                id: bad.into(),
+                title: "Bad".into(),
+                version: None,
+            };
+            assert!(resolve(&idx, &pm).is_none(), "should reject {bad}");
+        }
+        let ok = PackMod {
+            id: "url:https://example.com/mod.zip".into(),
+            title: "Ok".into(),
+            version: None,
+        };
+        assert_eq!(
+            resolve(&idx, &ok).unwrap().download_url,
+            "https://example.com/mod.zip"
+        );
+    }
+
+    #[test]
+    fn saves_windows_reserved_and_long_pack_names_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reserved = Modpack::new("CON", pack().mods);
+        let saved = save_in(tmp.path(), &reserved).unwrap();
+        assert!(saved.exists());
+        assert_ne!(
+            saved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_uppercase(),
+            "CON.JSON"
+        );
+        assert_eq!(list_in(tmp.path()).len(), 1);
+        delete_in(tmp.path(), "CON").unwrap();
+        assert!(list_in(tmp.path()).is_empty());
+
+        let long_name = "a".repeat(300);
+        let long_pack = Modpack::new(&long_name, pack().mods);
+        let saved_long = save_in(tmp.path(), &long_pack).unwrap();
+        assert!(saved_long.exists());
+        assert!(saved_long.file_name().unwrap().len() <= 120);
+        delete_in(tmp.path(), &long_name).unwrap();
+        assert!(list_in(tmp.path()).is_empty());
     }
 }

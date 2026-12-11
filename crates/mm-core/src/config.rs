@@ -1,6 +1,4 @@
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +52,9 @@ pub fn cache_dir() -> PathBuf {
     app_dir(dirs::cache_dir())
 }
 
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+fn non_empty_path(p: Option<PathBuf>) -> Option<PathBuf> {
+    p.filter(|p| !p.as_os_str().is_empty())
+}
 
 impl Settings {
     pub fn load() -> Self {
@@ -62,41 +62,25 @@ impl Settings {
     }
 
     /// Load settings from a specific path, falling back to defaults if missing or invalid.
+    /// Empty path overrides are treated as unset so detection can run.
     pub fn load_from(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut s: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        s.game_dir = non_empty_path(s.game_dir);
+        s.mods_dir = non_empty_path(s.mods_dir);
+        s
     }
 
     pub fn save(&self) -> Result<()> {
         self.save_to(&settings_path())
     }
 
-    /// Atomically write settings to `path` using buffered streaming serialization.
+    /// Atomically replace `path`. Uses the shared `write_atomic` helper so a
+    /// crash cannot leave a truncated settings file.
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_file_name(format!(".settings.{}.{seq}.tmp", std::process::id()));
-        let write_result = (|| -> Result<()> {
-            let file = std::fs::File::create(&tmp)?;
-            let mut writer = BufWriter::new(file);
-            serde_json::to_writer_pretty(&mut writer, self)?;
-            writer.flush()?;
-            Ok(())
-        })();
-        if let Err(e) = write_result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        if std::fs::rename(&tmp, path).is_err() {
-            let copy_res = std::fs::copy(&tmp, path);
-            let _ = std::fs::remove_file(&tmp);
-            copy_res?;
-        }
-        Ok(())
+        crate::write_atomic(path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// Async wrapper that loads settings off the Tokio worker threads.
@@ -118,6 +102,37 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_normalizes_empty_path_overrides_and_survives_corrupt_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("settings.json");
+
+        std::fs::write(&p, r#"{"game_dir":"","mods_dir":"","auto_update_mods":true}"#).unwrap();
+        let s = Settings::load_from(&p);
+        assert_eq!(s.game_dir, None);
+        assert_eq!(s.mods_dir, None);
+        assert!(s.auto_update_mods);
+
+        std::fs::write(&p, b"{not valid json").unwrap();
+        let fallback = Settings::load_from(&p);
+        assert_eq!(fallback.index_url, DEFAULT_INDEX_URL);
+    }
+
+    #[test]
+    fn save_round_trips_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("dir").join("settings.json");
+        let s = Settings {
+            game_dir: Some(PathBuf::from("/games/Balatro")),
+            auto_update_mods: true,
+            ..Default::default()
+        };
+        s.save_to(&p).unwrap();
+        let loaded = Settings::load_from(&p);
+        assert_eq!(loaded.game_dir, Some(PathBuf::from("/games/Balatro")));
+        assert!(loaded.auto_update_mods);
+    }
 
     #[test]
     fn settings_round_trip_atomic_save() {

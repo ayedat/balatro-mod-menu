@@ -128,6 +128,20 @@ export function buildIndexCache(index: ModIndex | null): IndexCache {
   };
 }
 
+function sourceRank(source: ModEntry["source"]): number {
+  if (source === "bmi") return 0;
+  if (source === "github") return 1;
+  if (source === "thunderstore") return 2;
+  return 3;
+}
+
+function considerMod(map: Map<string, ModEntry>, key: string, mod: ModEntry) {
+  if (!key) return;
+  const prev = map.get(key);
+  // Lower rank wins. Equal rank keeps the earlier index entry (same as a linear scan).
+  if (!prev || sourceRank(mod.source) < sourceRank(prev.source)) map.set(key, mod);
+}
+
 function getModIdMaps(cache: IndexCache): ModIdMaps {
   if (cache.modIdMaps) return cache.modIdMaps;
   const byModId = new Map<string, ModEntry>();
@@ -137,12 +151,11 @@ function getModIdMaps(cache: IndexCache): ModIdMaps {
     const m = mods[i];
     if (m.mod_ids) {
       for (let j = 0; j < m.mod_ids.length; j++) {
-        const nid = norm(m.mod_ids[j]);
-        if (nid && !byModId.has(nid)) byModId.set(nid, m);
+        considerMod(byModId, norm(m.mod_ids[j]), m);
       }
     }
-    const nt = norm(m.title);
-    if (nt && !byNormTitle.has(nt)) byNormTitle.set(nt, m);
+    considerMod(byNormTitle, norm(m.title), m);
+    if (m.folder_name) considerMod(byNormTitle, norm(m.folder_name), m);
   }
   return (cache.modIdMaps = { byModId, byNormTitle });
 }
@@ -222,6 +235,24 @@ function scheduleIdle(fn: () => void, timeoutMs = 1500) {
   }
 }
 
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
 class App {
   // Large or immutable backend snapshots use $state.raw to avoid deep Svelte 5 Proxy wrapping.
   index = $state.raw<ModIndex | null>(null);
@@ -239,9 +270,17 @@ class App {
   crash = $state.raw<Crash | null>(null);
   favorites = $derived(new Set(this.settings?.favorites ?? []));
   lovelyBusy = $state(false);
+  updatingAll = $state(false);
+  launchDone = $state(!!readStorage("lovelyLaunchDone"));
+
+  private statusReq = 0;
+  private installedReq = 0;
+  private profilesReq = 0;
+  private indexReq = 0;
+  private indexInFlight: Promise<void> | null = null;
+  private settingsQueue: Promise<unknown> = Promise.resolve();
 
   #initPromise: Promise<void> | null = null;
-  #indexReqId = 0;
 
   // Last filterMods() memoization slot (avoids recomputation on unrelated re-renders).
   #lastFilter: {
@@ -350,37 +389,58 @@ class App {
     setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), kind === "err" ? 7000 : 3500);
   }
 
+  dismissLaunchOption() {
+    writeStorage("lovelyLaunchDone", "1");
+    this.launchDone = true;
+  }
+
   async refreshStatus() {
+    const req = ++this.statusReq;
     try {
-      this.status = await api.status();
+      const s = await api.status();
+      if (req === this.statusReq) this.status = s;
     } catch (e) {
-      this.toast(errText(e), "err");
+      if (req === this.statusReq) this.toast(errText(e), "err");
     }
   }
 
   async refreshInstalled() {
+    const req = ++this.installedReq;
     try {
-      this.installed = await api.listInstalled();
+      const list = await api.listInstalled();
+      if (req === this.installedReq) this.installed = list;
     } catch (e) {
-      this.toast(errText(e), "err");
+      if (req === this.installedReq) this.toast(errText(e), "err");
     }
   }
 
   async loadIndex(force = false, opts?: { background?: boolean }) {
-    const reqId = ++this.#indexReqId;
-    this.loadingIndex = true;
-    if (!opts?.background) this.indexError = null;
-    try {
-      const idx = await api.loadIndex(force);
-      if (reqId !== this.#indexReqId) return;
-      this.index = idx;
-      this.indexError = null;
-    } catch (e) {
-      if (reqId !== this.#indexReqId) return;
-      if (!this.index) this.indexError = errText(e);
-    } finally {
-      if (reqId === this.#indexReqId) this.loadingIndex = false;
+    if (!force && this.indexInFlight) {
+      return this.indexInFlight;
     }
+    const req = ++this.indexReq;
+    const background = !!opts?.background;
+    this.loadingIndex = true;
+    if (!background) this.indexError = null;
+    const task = (async () => {
+      try {
+        const idx = await api.loadIndex(force);
+        if (req !== this.indexReq) return;
+        this.index = idx;
+        this.indexError = null;
+      } catch (e) {
+        if (req !== this.indexReq) return;
+        // A background refresh must not wipe a cached index with an error banner.
+        if (!background || !this.index) this.indexError = errText(e);
+      } finally {
+        if (req === this.indexReq) {
+          this.loadingIndex = false;
+          this.indexInFlight = null;
+        }
+      }
+    })();
+    this.indexInFlight = task;
+    return task;
   }
 
   async init() {
@@ -459,7 +519,7 @@ class App {
 
   #applyCrash(c: Crash | null) {
     // only bring up crashes they haven't seen yet
-    const seen = typeof localStorage !== "undefined" ? Number(localStorage.getItem("crashSeen") ?? 0) : 0;
+    const seen = Number(readStorage("crashSeen") ?? 0);
     this.crash = c && c.time > seen ? c : null;
   }
 
@@ -472,54 +532,75 @@ class App {
   }
 
   dismissCrash() {
-    if (this.crash && typeof localStorage !== "undefined") {
-      localStorage.setItem("crashSeen", String(this.crash.time));
-    }
+    if (this.crash) writeStorage("crashSeen", String(this.crash.time));
     this.crash = null;
   }
 
-  async saveSettings(s: Settings) {
-    const clean: Settings = { ...s, favorites: [...s.favorites] };
-    await api.saveSettings(clean);
-    this.settings = clean;
+  private enqueueSettings<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.settingsQueue.then(fn, fn);
+    this.settingsQueue = next.catch(() => {});
+    return next;
   }
 
-  async toggleFavorite(id: string) {
-    if (!this.settings) return;
-    const favs = new Set(this.favorites);
-    if (favs.has(id)) favs.delete(id);
-    else favs.add(id);
-    try {
-      await this.saveSettings({ ...this.settings, favorites: [...favs] });
-    } catch (e) {
-      this.toast(errText(e), "err");
-    }
+  saveSettings(s: Settings): Promise<void> {
+    const plain = $state.snapshot(s);
+    const clean: Settings = { ...plain, favorites: [...plain.favorites] };
+    return this.enqueueSettings(async () => {
+      await api.saveSettings(clean);
+      this.settings = clean;
+    });
+  }
+
+  toggleFavorite(id: string): Promise<void> {
+    return this.enqueueSettings(async () => {
+      if (!this.settings) return;
+      const cur = $state.snapshot(this.settings);
+      const favs = new Set(cur.favorites);
+      if (favs.has(id)) favs.delete(id);
+      else favs.add(id);
+      const updated: Settings = { ...cur, favorites: [...favs] };
+      try {
+        await api.saveSettings(updated);
+        this.settings = updated;
+      } catch (e) {
+        this.toast(errText(e), "err");
+      }
+    });
   }
 
   async refreshProfiles() {
+    const req = ++this.profilesReq;
     try {
       const r = await api.profilesList();
-      this.profiles = r.profiles;
-      this.activeProfile = r.active ?? null;
+      if (req === this.profilesReq) {
+        this.profiles = r.profiles;
+        this.activeProfile = r.active ?? null;
+      }
     } catch {
       /* no profiles yet */
     }
   }
 
-  async switchProfile(name: string) {
+  async switchProfile(name: string): Promise<boolean> {
+    if (this.busy["profile"]) return false;
     this.busy["profile"] = true;
     try {
       const off = await api.profileSwitch(name);
       this.toast(`switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}. your saves were backed up first.`);
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
     } finally {
       delete this.busy["profile"];
       await Promise.all([this.refreshProfiles(), this.refreshInstalled()]);
     }
   }
 
-  async createProfile(name: string) {
+  async createProfile(name: string): Promise<boolean> {
+    if (this.busy["profile"]) return false;
+    this.busy["profile"] = true;
+    let mirrored = false;
     try {
       const created = await api.profileCreate(name);
       this.toast(`made profile ${name} from your current mods and saves`);
@@ -532,12 +613,16 @@ class App {
           .map((p) => (prevActive && p.name === prevActive ? { ...p, enabled: [...created.enabled] } : p));
         this.profiles = [...updated, created];
         this.activeProfile = created.name;
-        return;
+        mirrored = true;
       }
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
+    } finally {
+      delete this.busy["profile"];
+      if (!mirrored) await this.refreshProfiles();
     }
-    await this.refreshProfiles();
   }
 
   packReport(name: string, r: PackReport) {
@@ -557,7 +642,10 @@ class App {
       const s = await api.installLovely();
       if (this.status) this.status = { ...this.status, lovely: s };
       this.toast(`lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}. mods will load next time you start the game.`);
-      if (s.launch_option && typeof localStorage !== "undefined") localStorage.removeItem("lovelyLaunchDone");
+      if (s.launch_option) {
+        writeStorage("lovelyLaunchDone", null);
+        this.launchDone = false;
+      }
     } catch (e) {
       this.toast(errText(e), "err");
     } finally {
@@ -566,6 +654,7 @@ class App {
   }
 
   async uninstallLovely() {
+    if (this.lovelyBusy) return;
     this.lovelyBusy = true;
     try {
       const s = await api.uninstallLovely();
@@ -584,13 +673,15 @@ class App {
     return i.marker!.version !== m.version ? "update" : "installed";
   }
 
-  async install(id: string, opts?: { skipRefresh?: boolean }) {
-    if (this.busy[id]) return;
+  async install(id: string, opts?: { skipRefresh?: boolean }): Promise<boolean> {
+    if (this.busy[id]) return false;
     this.busy[id] = true;
     try {
       this.report(await api.installMod(id));
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      return false;
     } finally {
       delete this.busy[id];
       if (!opts?.skipRefresh) await this.refreshInstalled();
@@ -606,6 +697,7 @@ class App {
   }
 
   async installFromUrl(url: string): Promise<boolean> {
+    if (this.busy[url]) return false;
     this.busy[url] = true;
     try {
       this.report(await api.installFromUrl(url));
@@ -619,18 +711,21 @@ class App {
     }
   }
 
-  /** Index entry for a Steamodded dependency name, like the backend does it (O(1) lookup). */
+  /** Index entry for a Steamodded dependency name (O(1), source-rank aware). */
   findByModId(id: string): ModEntry | undefined {
     const n = norm(id);
     if (n === "steamodded" || n === "smods") return this.byId.get("bmi:Steamodded@smods");
-    if (n === "talisman") return this.byId.get("builtin:talisman");
+    if (n === "talisman" || n === "amulet" || n === "cdataman") return this.byId.get("builtin:talisman");
     const maps = getModIdMaps(this.#indexCache);
     return maps.byModId.get(n) ?? maps.byNormTitle.get(n);
   }
 
-  async setEnabled(folder: string, enabled: boolean) {
+  async setEnabled(folder: string, enabled: boolean): Promise<boolean> {
+    if (this.busy[folder]) return false;
+    this.busy[folder] = true;
+    const prev = this.installed;
     let changed = false;
-    const next = this.installed.map((m) => {
+    const next = prev.map((m) => {
       if (m.folder !== folder) return m;
       changed = true;
       return m.enabled === enabled ? m : { ...m, enabled };
@@ -639,34 +734,50 @@ class App {
     try {
       await api.setEnabled(folder, enabled);
       if (!changed) await this.refreshInstalled();
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
+      if (changed) this.installed = prev;
       await this.refreshInstalled();
+      return false;
+    } finally {
+      delete this.busy[folder];
     }
   }
 
-  async uninstall(folder: string) {
+  async uninstall(folder: string): Promise<boolean> {
+    if (this.busy[folder]) return false;
     this.busy[folder] = true;
     try {
       await api.uninstall(folder);
       this.installed = this.installed.filter((m) => m.folder !== folder);
       this.toast(`removed ${folder}`);
+      return true;
     } catch (e) {
       this.toast(errText(e), "err");
       await this.refreshInstalled();
+      return false;
     } finally {
       delete this.busy[folder];
     }
   }
 
   async updateAll() {
+    if (this.updatingAll) return;
     const pending = [...this.updates];
     if (!pending.length) return;
+    this.updatingAll = true;
     try {
       for (const i of pending) {
-        if (i.marker) await this.install(i.marker.id, { skipRefresh: true });
+        const id = i.marker?.id;
+        if (!id) continue;
+        const cur = this.installedById.get(id);
+        const entry = this.byId.get(id);
+        if (!cur || !entry || !cur.marker || cur.marker.version === entry.version) continue;
+        await this.install(id, { skipRefresh: true });
       }
     } finally {
+      this.updatingAll = false;
       await this.refreshInstalled();
     }
   }

@@ -31,12 +31,15 @@ pub enum Key {
     Name(String),
 }
 
+const MAX_DEPTH: usize = 128;
+
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+    depth: usize,
 }
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     fn err<T>(&self, what: &str) -> Result<T> {
         Err(Error::msg(format!(
             "can't read these settings ({what} at byte {})",
@@ -53,13 +56,13 @@ impl<'a> Parser<'a> {
                 self.i += 1;
             }
             if self.i + 1 < len && s[self.i] == b'-' && s[self.i + 1] == b'-' {
-                if self.i + 3 < len && s[self.i + 2] == b'[' && s[self.i + 3] == b'[' {
-                    let end = find(&s[self.i..], b"]]")
-                        .map(|p| self.i + p + 2)
+                self.i += 2;
+                if let Some((level, body)) = self.match_long_bracket(self.i) {
+                    let end = find_long_close(&s[body..], level)
+                        .map(|p| body + p + level + 2)
                         .unwrap_or(len);
                     self.i = end;
                 } else {
-                    self.i += 2;
                     while self.i < len && s[self.i] != b'\n' {
                         self.i += 1;
                     }
@@ -67,6 +70,22 @@ impl<'a> Parser<'a> {
                 continue;
             }
             return;
+        }
+    }
+
+    /// If `s[pos..]` starts with `[=*[`, returns `(level, pos_after_opening_bracket)`.
+    fn match_long_bracket(&self, pos: usize) -> Option<(usize, usize)> {
+        if self.s.get(pos) != Some(&b'[') {
+            return None;
+        }
+        let mut j = pos + 1;
+        while self.s.get(j) == Some(&b'=') {
+            j += 1;
+        }
+        if self.s.get(j) == Some(&b'[') {
+            Some((j - pos - 1, j + 1))
+        } else {
+            None
         }
     }
 
@@ -81,8 +100,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    #[inline]
-    fn ident(&mut self) -> Option<&'a str> {
+    /// Byte span of an identifier. The span does not borrow `self`, so callers
+    /// can keep parsing before copying the name.
+    fn ident_span(&mut self) -> Option<(usize, usize)> {
         self.skip_ws();
         let s = self.s;
         let start = self.i;
@@ -95,8 +115,7 @@ impl<'a> Parser<'a> {
             i += 1;
         }
         self.i = i;
-        // Every byte in start..i is ASCII alphanumeric or '_', so always valid UTF-8.
-        std::str::from_utf8(&s[start..i]).ok()
+        Some((start, i))
     }
 
     fn value(&mut self) -> Result<Lua> {
@@ -110,28 +129,40 @@ impl<'a> Parser<'a> {
             Some(c) if c.is_ascii_digit() || *c == b'-' || *c == b'.' => {
                 Ok(Lua::Number(self.number()?))
             }
-            _ => match self.ident() {
-                Some("true") => Ok(Lua::Bool(true)),
-                Some("false") => Ok(Lua::Bool(false)),
-                _ => self.err("only plain values are supported"),
-            },
+            _ => {
+                let kind = if let Some((a, b)) = self.ident_span() {
+                    match &self.s[a..b] {
+                        b"true" => 1u8,
+                        b"false" => 2,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                match kind {
+                    1 => Ok(Lua::Bool(true)),
+                    2 => Ok(Lua::Bool(false)),
+                    _ => self.err("only plain values are supported"),
+                }
+            }
         }
     }
 
     fn number(&mut self) -> Result<f64> {
         let s = self.s;
-        let neg = s[self.i] == b'-';
-        if neg {
+        let start = self.i;
+        if s.get(self.i) == Some(&b'-') {
             self.i += 1;
             self.skip_ws();
         }
         let num_start = self.i;
-        if self.i + 1 < s.len() && s[self.i] == b'0' && matches!(s[self.i + 1], b'x' | b'X') {
+        let neg = s.get(start) == Some(&b'-');
+        if self.i < s.len() && (s[self.i..].starts_with(b"0x") || s[self.i..].starts_with(b"0X")) {
             self.i += 2;
             while self.i < s.len() && s[self.i].is_ascii_hexdigit() {
                 self.i += 1;
             }
-            let v = i64::from_str_radix(
+            let v = u64::from_str_radix(
                 std::str::from_utf8(&s[num_start + 2..self.i]).unwrap_or(""),
                 16,
             )
@@ -169,7 +200,13 @@ impl<'a> Parser<'a> {
             return Ok(if neg { -v } else { v });
         }
         let txt = std::str::from_utf8(&s[num_start..self.i]).unwrap_or("");
+        if txt.is_empty() {
+            return self.err("bad number");
+        }
         let v: f64 = txt.parse().or_else(|_| self.err("bad number"))?;
+        if !v.is_finite() {
+            return self.err("bad number");
+        }
         Ok(if neg { -v } else { v })
     }
 
@@ -179,7 +216,7 @@ impl<'a> Parser<'a> {
         self.i += 1;
         let start = self.i;
 
-        // Fast path: scan for closing quote or backslash; unescaped strings copy once as valid UTF-8.
+        // Fast path: unescaped strings copy once. Any backslash falls through.
         let mut pos = start;
         while pos < s.len() {
             let c = s[pos];
@@ -200,7 +237,6 @@ impl<'a> Parser<'a> {
             return self.err("unfinished text");
         }
 
-        // Slow path: string contains at least one escape sequence.
         let mut out = Vec::with_capacity((pos - start) + 16);
         out.extend_from_slice(&s[start..pos]);
         self.i = pos;
@@ -208,8 +244,7 @@ impl<'a> Parser<'a> {
             let c = s[self.i];
             self.i += 1;
             if c == q {
-                return Ok(String::from_utf8(out)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
+                return Ok(String::from_utf8_lossy(&out).into_owned());
             }
             if c != b'\\' {
                 out.push(c);
@@ -218,13 +253,43 @@ impl<'a> Parser<'a> {
             let Some(&e) = s.get(self.i) else { break };
             self.i += 1;
             match e {
-                b'n' | b'\n' => out.push(b'\n'),
+                b'n' => out.push(b'\n'),
+                b'\n' => {
+                    if s.get(self.i) == Some(&b'\r') {
+                        self.i += 1;
+                    }
+                    out.push(b'\n');
+                }
+                b'\r' => {
+                    if s.get(self.i) == Some(&b'\n') {
+                        self.i += 1;
+                    }
+                    out.push(b'\n');
+                }
                 b't' => out.push(b'\t'),
                 b'r' => out.push(b'\r'),
                 b'a' => out.push(7),
                 b'b' => out.push(8),
                 b'f' => out.push(12),
                 b'v' => out.push(11),
+                b'z' => {
+                    while self.i < s.len() && s[self.i].is_ascii_whitespace() {
+                        self.i += 1;
+                    }
+                }
+                b'x' => {
+                    let Some(hex) = s.get(self.i..self.i + 2) else {
+                        return self.err("bad escape");
+                    };
+                    let Ok(hex_str) = std::str::from_utf8(hex) else {
+                        return self.err("bad escape");
+                    };
+                    let Ok(byte) = u8::from_str_radix(hex_str, 16) else {
+                        return self.err("bad escape");
+                    };
+                    self.i += 2;
+                    out.push(byte);
+                }
                 b'0'..=b'9' => {
                     let mut n: u32 = (e - b'0') as u32;
                     for _ in 0..2 {
@@ -236,7 +301,10 @@ impl<'a> Parser<'a> {
                             _ => break,
                         }
                     }
-                    out.push(n.min(255) as u8);
+                    if n > 255 {
+                        return self.err("bad escape");
+                    }
+                    out.push(n as u8);
                 }
                 other => out.push(other),
             }
@@ -245,36 +313,20 @@ impl<'a> Parser<'a> {
     }
 
     fn long_string(&mut self) -> Result<String> {
-        self.i += 1;
-        let mut level = 0;
-        while self.s.get(self.i) == Some(&b'=') {
-            level += 1;
-            self.i += 1;
-        }
-        if self.s.get(self.i) != Some(&b'[') {
+        let Some((level, body_start)) = self.match_long_bracket(self.i) else {
             return self.err("bad long string");
-        }
-        self.i += 1;
-        let (p, close_len) = if level == 0 {
-            let Some(p) = find(&self.s[self.i..], b"]]") else {
-                return self.err("unfinished text");
-            };
-            (p, 2)
-        } else {
-            let mut close = Vec::with_capacity(level + 2);
-            close.push(b']');
-            close.resize(level + 1, b'=');
-            close.push(b']');
-            let Some(p) = find(&self.s[self.i..], &close) else {
-                return self.err("unfinished text");
-            };
-            (p, close.len())
+        };
+        self.i = body_start;
+        let Some(p) = find_long_close(&self.s[self.i..], level) else {
+            return self.err("unfinished text");
         };
         let mut body = &self.s[self.i..self.i + p];
-        if body.first() == Some(&b'\n') {
+        if body.starts_with(b"\r\n") || body.starts_with(b"\n\r") {
+            body = &body[2..];
+        } else if matches!(body.first(), Some(b'\n' | b'\r')) {
             body = &body[1..];
         }
-        self.i += p + close_len;
+        self.i += p + level + 2;
         Ok(match std::str::from_utf8(body) {
             Ok(valid) => valid.to_owned(),
             Err(_) => String::from_utf8_lossy(body).into_owned(),
@@ -282,27 +334,42 @@ impl<'a> Parser<'a> {
     }
 
     fn table(&mut self) -> Result<Lua> {
+        if self.depth >= MAX_DEPTH {
+            return self.err("table nested too deeply");
+        }
+        self.depth += 1;
         self.i += 1; // {
         let mut entries = Vec::new();
-        loop {
+        let res = loop {
             if self.eat(b'}') {
-                return Ok(Lua::Table(entries));
+                break Ok(Lua::Table(entries));
             }
             self.skip_ws();
             let save = self.i;
-            let key = if self.eat(b'[') {
-                let k = match self.value()? {
-                    Lua::String(s) => Key::Name(s),
-                    Lua::Number(n) if n.fract() == 0.0 => Key::Index(n as i64),
-                    _ => return self.err("unsupported key"),
+            let is_long_str = self.s.get(self.i) == Some(&b'[')
+                && matches!(self.s.get(self.i + 1), Some(b'[') | Some(b'='));
+            let key = if !is_long_str && self.eat(b'[') {
+                let k = match self.value() {
+                    Ok(Lua::String(s)) => Key::Name(s),
+                    Ok(Lua::Number(n))
+                        if n.is_finite()
+                            && n.fract() == 0.0
+                            && n >= (i64::MIN as f64)
+                            && n < (i64::MAX as f64) =>
+                    {
+                        Key::Index(n as i64)
+                    }
+                    Ok(_) => break self.err("unsupported key"),
+                    Err(e) => break Err(e),
                 };
                 if !self.eat(b']') || !self.eat(b'=') {
-                    return self.err("expected ] =");
+                    break self.err("expected ] =");
                 }
                 Some(k)
-            } else if let Some(name) = self.ident() {
+            } else if let Some((a, b)) = self.ident_span() {
                 if self.eat(b'=') {
-                    Some(Key::Name(name.to_owned()))
+                    let name = std::str::from_utf8(&self.s[a..b]).unwrap_or("").to_owned();
+                    Some(Key::Name(name))
                 } else {
                     self.i = save;
                     None
@@ -310,15 +377,20 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let value = self.value()?;
+            let value = match self.value() {
+                Ok(v) => v,
+                Err(e) => break Err(e),
+            };
             entries.push(Entry { key, value });
             if !self.eat(b',') && !self.eat(b';') {
                 if self.eat(b'}') {
-                    return Ok(Lua::Table(entries));
+                    break Ok(Lua::Table(entries));
                 }
-                return self.err("expected , or }");
+                break self.err("expected , or }");
             }
-        }
+        };
+        self.depth -= 1;
+        res
     }
 }
 
@@ -337,14 +409,39 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Index of `]` + `level` equals + `]` inside `hay`.
+fn find_long_close(hay: &[u8], level: usize) -> Option<usize> {
+    if level == 0 {
+        return find(hay, b"]]");
+    }
+    let mut i = 0;
+    while i + level + 1 < hay.len() {
+        if hay[i] == b']'
+            && hay[i + 1 + level] == b']'
+            && hay[i + 1..i + 1 + level].iter().all(|&c| c == b'=')
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Parse `return { ... }` (or a bare table).
 pub fn parse(src: &str) -> Result<Lua> {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut p = Parser {
         s: src.as_bytes(),
         i: 0,
+        depth: 0,
     };
     p.skip_ws();
-    if p.s[p.i..].starts_with(b"return") {
+    if p.s[p.i..].starts_with(b"return")
+        && !p
+            .s
+            .get(p.i + 6)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
         p.i += 6;
     }
     p.skip_ws();
@@ -357,6 +454,21 @@ pub fn parse(src: &str) -> Result<Lua> {
         return p.err("extra text after the settings");
     }
     Ok(v)
+}
+
+/// Check that a Lua value can be safely serialized as plain Steamodded config data.
+pub(crate) fn validate_serializable(v: &Lua) -> Result<()> {
+    match v {
+        Lua::Bool(_) | Lua::String(_) => Ok(()),
+        Lua::Number(n) if n.is_finite() => Ok(()),
+        Lua::Number(_) => Err(Error::msg("settings contain a non-finite number")),
+        Lua::Table(entries) => {
+            for e in entries {
+                validate_serializable(&e.value)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 const TABS: &str = "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
@@ -373,23 +485,36 @@ fn write_indent(depth: usize, out: &mut String) {
     }
 }
 
+/// Decimal escape `\NNN` so a NUL before a digit round-trips (`\0001`, not `\01`).
+fn push_decimal_escape(b: u8, out: &mut String) {
+    out.push('\\');
+    out.push((b'0' + b / 100) as char);
+    out.push((b'0' + (b / 10) % 10) as char);
+    out.push((b'0' + b % 10) as char);
+}
+
 fn write_quoted(s: &str, out: &mut String) {
     out.push('"');
     let bytes = s.as_bytes();
     let mut chunk_start = 0;
     for (i, &b) in bytes.iter().enumerate() {
-        let esc = match b {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            0 => "\\0",
+        let esc: Option<&str> = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            c if c < 0x20 || c == 0x7f => None,
             _ => continue,
         };
         if i > chunk_start {
             out.push_str(&s[chunk_start..i]);
         }
-        out.push_str(esc);
+        if let Some(esc) = esc {
+            out.push_str(esc);
+        } else {
+            push_decimal_escape(b, out);
+        }
         chunk_start = i + 1;
     }
     if chunk_start < s.len() {
@@ -400,6 +525,11 @@ fn write_quoted(s: &str, out: &mut String) {
 
 #[inline]
 fn write_number(n: f64, out: &mut String) {
+    if !n.is_finite() {
+        // Do not emit Lua expressions such as `0/0` or `1/0`.
+        out.push('0');
+        return;
+    }
     if n.fract() == 0.0 && n.abs() < 1e15 {
         let _ = write!(out, "{}", n as i64);
     } else {
@@ -501,6 +631,70 @@ mod tests {
     fn refuses_code() {
         assert!(parse("return { a = function() end }").is_err());
         assert!(parse("return { a = SMODS.x }").is_err());
+    }
+
+    #[test]
+    fn round_trips_nul_before_digit_and_unicode() {
+        let v = Lua::Table(vec![
+            Entry {
+                key: Some(Key::Name("nul_digit".into())),
+                value: Lua::String("\x001\x009\t\x07".into()),
+            },
+            Entry {
+                key: Some(Key::Name("unicode".into())),
+                value: Lua::String("日本語 🃏".into()),
+            },
+        ]);
+        let src = to_source(&v);
+        assert_eq!(parse(&src).unwrap(), v);
+    }
+
+    #[test]
+    fn parses_long_strings_as_list_elements_and_crlf() {
+        let src = "return { [[hello]], [=[a ]] b]=], [[\r\nwin]], [ [[key]] ] = 1 }";
+        let Lua::Table(e) = parse(src).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e.len(), 4);
+        assert_eq!(e[0].key, None);
+        assert_eq!(e[0].value, Lua::String("hello".into()));
+        assert_eq!(e[1].value, Lua::String("a ]] b".into()));
+        assert_eq!(e[2].value, Lua::String("win".into()));
+        assert_eq!(e[3].key, Some(Key::Name("key".into())));
+        assert_eq!(e[3].value, Lua::Number(1.0));
+    }
+
+    #[test]
+    fn parses_leveled_long_comments_and_bom() {
+        let src = "\u{feff}--[=[ comment ]] still comment ]=]\nreturn { a = 1 --[==[\n]=] still comment\n]==] , --[=not a long comment\nb = 2 }";
+        let Lua::Table(e) = parse(src).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0].value, Lua::Number(1.0));
+        assert_eq!(e[1].value, Lua::Number(2.0));
+    }
+
+    #[test]
+    fn parses_crlf_continuation_hex_and_z_escapes() {
+        let src = "return { a = \"x\\\r\ny\", b = \"\\x41\\x42\", c = \"hi\\z  \r\n  there\" }";
+        let Lua::Table(e) = parse(src).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e[0].value, Lua::String("x\ny".into()));
+        assert_eq!(e[1].value, Lua::String("AB".into()));
+        assert_eq!(e[2].value, Lua::String("hithere".into()));
+    }
+
+    #[test]
+    fn rejects_malformed_numbers_escapes_and_deep_nesting() {
+        assert!(parse(r#"return { a = "\999" }"#).is_err());
+        assert!(parse(r#"return { a = "\xZZ" }"#).is_err());
+        assert!(parse("return { a = 1e500 }").is_err());
+        assert!(parse("return { [1e30] = 1 }").is_err());
+        assert!(parse("returnfoo {}").is_err());
+        let deep = format!("{}{}", "{".repeat(200), "}".repeat(200));
+        assert!(parse(&deep).is_err());
     }
 
     #[test]
