@@ -4,6 +4,7 @@
   import HealthCheckDialog from "./HealthCheckDialog.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
   import QuickFoldersMenu from "./QuickFoldersMenu.svelte";
+  import WhatsNew from "./WhatsNew.svelte";
   import { app } from "./state.svelte";
   import type { InstalledMod, ModEntry } from "./types";
 
@@ -181,6 +182,12 @@
             </small>
           </div>
           {#if r.update}
+            <WhatsNew
+              compact
+              modId={r.entry!.id}
+              installedVersion={r.i.marker?.version ?? null}
+              latestVersion={r.entry!.version}
+            />
             <button class="btn gold sm" disabled={!!app.busy[r.entry!.id]} onclick={() => app.install(r.entry!.id)}>
               {app.busy[r.entry!.id] ? "updating..." : `update to ${r.entry!.version}`}
             </button>

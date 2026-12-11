@@ -2,6 +2,7 @@
   import { api, errText } from "./api";
   import { renderMarkdown } from "./markdown";
   import ModButton from "./ModButton.svelte";
+  import WhatsNew from "./WhatsNew.svelte";
   import { app, compact, depAlternatives, norm, timeAgo } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { ModEntry } from "./types";
@@ -74,6 +75,11 @@
           {#if mod.updated_at}<dt>updated</dt><dd>{timeAgo(mod.updated_at)}</dd>{/if}
           {#if mod.downloads}<dt>downloads</dt><dd>{compact(mod.downloads)}</dd>{/if}
         </dl>
+        <WhatsNew
+          modId={mod.id}
+          installedVersion={app.installedById.get(mod.id)?.marker?.version ?? null}
+          latestVersion={mod.version}
+        />
         <ModButton {mod} wide />
         {#if mod.repo}
           <button class="btn ghost wide-link" onclick={() => api.openUrl(mod.repo!)}>open project page ↗</button>

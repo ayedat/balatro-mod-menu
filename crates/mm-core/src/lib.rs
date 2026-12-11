@@ -2,6 +2,7 @@
 //! be tested on its own and reused by the index builder.
 
 pub mod bulk;
+pub mod changelog;
 pub mod config;
 pub mod diagnostics;
 pub mod error;

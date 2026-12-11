@@ -236,6 +236,30 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(["Old"]);
     case "last_crash":
       return r(location.hash === "#crash" ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) } : null);
+    case "mod_changelog":
+      return r({
+        repo: "MathIsFun0/Cryptid",
+        source: "release_notes",
+        installed_version: "0.5.0",
+        latest_version: "0.5.2",
+        url: "https://github.com/MathIsFun0/Cryptid/releases",
+        notes: [
+          {
+            title: "Cryptid 0.5.2",
+            body: "- new **jokers**\n- fixed a crash when selling a negative joker",
+            published_at: Math.floor(Date.now() / 1000) - 86400,
+            url: "https://github.com/MathIsFun0/Cryptid/releases/tag/v0.5.2",
+            version: "v0.5.2",
+          },
+          {
+            title: "Cryptid 0.5.1",
+            body: "balance tweaks for the earlier jokers",
+            published_at: Math.floor(Date.now() / 1000) - 86400 * 9,
+            url: "https://github.com/MathIsFun0/Cryptid/releases/tag/v0.5.1",
+            version: "v0.5.1",
+          },
+        ],
+      });
     case "mod_config_get":
       return r({ mod_id: "x", is_default: false, config: { type: "table", value: [
         { key: "enabled_jokers", value: { type: "bool", value: true } },

@@ -239,6 +239,25 @@ export type FolderTarget =
   | { kind: "saves" }
   | { kind: "mod"; folder: string };
 
+export type ChangelogSource = "release_notes" | "commits";
+
+export interface ChangeNote {
+  title: string;
+  body: string;
+  published_at: number | null;
+  url: string | null;
+  version: string | null;
+}
+
+export interface ModChangelog {
+  repo: string;
+  source: ChangelogSource;
+  installed_version: string | null;
+  latest_version: string | null;
+  url: string | null;
+  notes: ChangeNote[];
+}
+
 export interface PackFromFoldersResult {
   pack: Modpack;
   skipped: string[];

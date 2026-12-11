@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mm_core::bulk::{self, BulkReport, FolderTarget};
+use mm_core::changelog::{self, ModChangelog};
 use mm_core::config::Settings;
 use mm_core::diagnostics::{self, DiagnosticReport};
 use mm_core::game::{self, GamePaths};
@@ -463,6 +464,28 @@ fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) -> Res
     saves::write_config(&state.mods_dir()?, &mod_id, &value)
 }
 
+/// Release notes (or recent commits) between the installed version and what's
+/// on GitHub. Talks only to api.github.com.
+#[tauri::command]
+async fn mod_changelog(state: State<'_, AppState>, id: String) -> Result<ModChangelog> {
+    let idx = state
+        .cached_index()
+        .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
+    let entry = idx
+        .get(&id)
+        .ok_or_else(|| Error::msg("unknown mod"))?
+        .clone();
+    let installed_version = state.paths().mods_dir.and_then(|dir| {
+        install::list_installed(&dir).ok().and_then(|mods| {
+            mods.into_iter().find_map(|m| {
+                let marker = m.marker?;
+                (marker.id == id).then_some(marker.version)
+            })
+        })
+    });
+    changelog::fetch_changelog(&state.client, &entry, installed_version.as_deref()).await
+}
+
 #[tauri::command]
 fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
     match state.mods_dir() {
@@ -577,6 +600,7 @@ pub fn run() {
             profile_delete,
             mod_config_get,
             mod_config_set,
+            mod_changelog,
             last_crash,
             run_diagnostics,
             clean_duplicate_lovely,

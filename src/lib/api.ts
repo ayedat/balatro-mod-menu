@@ -2,6 +2,7 @@ import type {
   Backup,
   BulkReport,
   Crash,
+  ModChangelog,
   FolderTarget,
   DiagnosticReport,
   InstalledMod,
@@ -82,6 +83,7 @@ export const api = {
   modConfigGet: (folder: string) => call<ModConfig>("mod_config_get", { folder }),
   modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
   lastCrash: () => call<Crash | null>("last_crash"),
+  modChangelog: (id: string) => call<ModChangelog>("mod_changelog", { id }),
   runDiagnostics: (lovelyLatest?: string | null) =>
     call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),
   cleanDuplicateLovely: () => call<LovelyStatus>("clean_duplicate_lovely"),

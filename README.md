@@ -48,6 +48,7 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 - **Automatic game detection** through Steam on Windows, macOS and Linux (Proton).
 - **One-click Lovely install.** Lovely is the injector that loads mods into the game, and it can be removed at any time.
 - **Up-to-date mod versions.** The original index stopped updating in September 2026, so a scheduled job re-checks each mod's GitHub repository for its latest release or commit.
+- **What's new.** An update can show that mod's GitHub release notes, or the recent commits when the mod is tracked by branch, both on the mod's page and next to the update button.
 - **Optional automatic mod updates** on launch.
 - **Self-updating app.** New releases are signed and installed from within the app.
 - **No servers.** The mod list is a static `index.json`, rebuilt every 6 hours by a GitHub Actions workflow and published to the `index` branch, with a direct fallback to the index repository.
