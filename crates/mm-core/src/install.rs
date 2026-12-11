@@ -748,11 +748,12 @@ async fn download_wave(
 
     let mut first_err: Option<Error> = None;
     let mut paths: Vec<Option<PathBuf>> = vec![None; wave.len()];
+    let mut failed_paths: Vec<PathBuf> = Vec::new();
     for (idx, title, path, res) in results {
         match res {
             Ok(_) => paths[idx] = Some(path),
             Err(e) => {
-                let _ = std::fs::remove_file(&path);
+                failed_paths.push(path);
                 if first_err.is_none() {
                     first_err = Some(Error::msg(format!("{title}: {e}")));
                 }
@@ -760,14 +761,24 @@ async fn download_wave(
         }
     }
     if let Some(err) = first_err {
-        for p in paths.into_iter().flatten() {
-            let _ = std::fs::remove_file(p);
-        }
+        let mut to_remove: Vec<PathBuf> = paths.into_iter().flatten().collect();
+        to_remove.extend(failed_paths);
         let mods_cleanup = mods_dir.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || cleanup_empty_tmp_root(&mods_cleanup)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            for p in to_remove {
+                let _ = std::fs::remove_file(p);
+            }
+            cleanup_empty_tmp_root(&mods_cleanup);
+        })
+        .await;
         return Err(err);
     }
     Ok(paths.into_iter().map(|p| p.unwrap()).collect())
+}
+
+fn folders_distinct_case_insensitive(folders: &[String]) -> bool {
+    let mut seen: HashSet<String> = HashSet::with_capacity(folders.len());
+    folders.iter().all(|f| seen.insert(f.to_lowercase()))
 }
 
 async fn extract_wave(
@@ -776,10 +787,7 @@ async fn extract_wave(
     folders: &[String],
     zip_paths: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
-    let all_distinct = {
-        let mut seen: HashSet<&str> = HashSet::with_capacity(folders.len());
-        folders.iter().all(|f| seen.insert(f.as_str()))
-    };
+    let all_distinct = folders_distinct_case_insensitive(folders);
 
     if all_distinct && wave.len() > 1 {
         let jobs: Vec<(usize, PathBuf, String, PathBuf, Marker, String)> = wave
@@ -1846,6 +1854,30 @@ mod tests {
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].file_name().unwrap(), "Shared");
         assert_eq!(paths[1].file_name().unwrap(), "M1");
+
+        // Case-insensitive folder collision check + wave download error cleanup
+        assert!(!folders_distinct_case_insensitive(&[
+            "MyMod".to_string(),
+            "mymod".to_string()
+        ]));
+        assert!(folders_distinct_case_insensitive(&[
+            "ModA".to_string(),
+            "ModB".to_string()
+        ]));
+        let err_tmp = tempfile::tempdir().unwrap();
+        let mut bad_entry = index.mods[0].clone();
+        bad_entry.download_url = format!("http://{addr}/does-not-exist.zip");
+        assert!(
+            install_mods_parallel(
+                shared_http_client(),
+                err_tmp.path(),
+                &[index.mods[1].clone(), bad_entry],
+                4
+            )
+            .await
+            .is_err()
+        );
+        assert!(!err_tmp.path().join(".mm-tmp").exists());
 
         stop.store(true, Ordering::Relaxed);
         let _ = srv.join();
