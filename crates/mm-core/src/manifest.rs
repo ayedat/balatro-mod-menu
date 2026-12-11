@@ -340,12 +340,12 @@ pub fn check_deps(deps: &[String], have: &HashSet<String>, index: &ModIndex) -> 
     }
 
     // Batch-resolve all unique non-alias keys in a single O(N) pass over `index.mods`.
+    type BestMatch<'a> = (Option<(u8, &'a ModEntry)>, Option<(u8, &'a ModEntry)>);
     let mut smods_entry: Option<&ModEntry> = None;
     let mut talisman_entry: Option<&ModEntry> = None;
     let mut need_smods = false;
     let mut need_talisman = false;
-    let mut targets: HashMap<&str, (Option<(u8, &ModEntry)>, Option<(u8, &ModEntry)>)> =
-        HashMap::with_capacity(total_alts);
+    let mut targets: HashMap<&str, BestMatch<'_>> = HashMap::with_capacity(total_alts);
 
     for group in &unresolved {
         for (_, key) in group {

@@ -1766,6 +1766,9 @@ mod tests {
     }
 }
 
+/// Repeatable microbenchmarks for index parsing, disk caching, dependency resolution,
+/// manifest scanning, GitHub URL/asset helpers, and modpack hot paths.
+/// Run with: `cargo test -p mm-core --release run_all_benchmarks -- --ignored --nocapture`
 #[cfg(test)]
 mod perf_bench {
     use super::*;
@@ -1906,7 +1909,7 @@ mod perf_bench {
                 _ => format!("ts:Author{}-Mod_{i}", i % 100),
             };
             let mut requires = vec![STEAMODDED_ID.to_string()];
-            if i >= 2 && i < 25 {
+            if (2..25).contains(&i) {
                 requires.push(mods[i].id.clone());
                 if i >= 4 {
                     requires.push(mods[i - 1].id.clone());
@@ -2163,6 +2166,54 @@ mod perf_bench {
             black_box(resolved);
         });
 
+        // 9. New indexed O(1) lookup helpers & atomic cache API
+        let lookup_build_us = bench_fn(2, 30, || {
+            let l = idx_1000.lookup();
+            black_box(l.contains(STEAMODDED_ID));
+        });
+        let lookup = idx_1000.lookup();
+        let find_by_id_lookup_us = bench_fn(2, 30, || {
+            let mut hits = 0usize;
+            for q in &lookup_queries {
+                if lookup.find_by_mod_id(q).is_some() {
+                    hits += 1;
+                }
+            }
+            black_box(hits);
+        });
+        let check_deps_lookup_us = bench_fn(2, 30, || {
+            let mut total = 0usize;
+            for deps in &dep_batches {
+                let r = crate::manifest::check_deps_with_lookup(deps, &have, &lookup);
+                total += r.install.len() + r.missing.len();
+            }
+            black_box(total);
+        });
+        let install_plan_lookup_us = bench_fn(2, 30, || {
+            let mut total = 0usize;
+            for id in &plan_targets {
+                let p = install_plan_with_lookup(&lookup, id).unwrap();
+                total += p.len();
+            }
+            black_box(total);
+        });
+        let pack_resolve_lookup_us = bench_fn(2, 30, || {
+            let mut resolved = 0usize;
+            for pm in &pack.mods {
+                if crate::modpack::resolve_with_lookup(&lookup, pm).is_some() {
+                    resolved += 1;
+                }
+            }
+            black_box(resolved);
+        });
+        let atomic_save_us = bench_fn(2, 15, || {
+            save_cache_to(tmp.path(), &idx_1000).unwrap();
+        });
+        let atomic_load_us = bench_fn(2, 15, || {
+            let c = load_cache_with_freshness_from(tmp.path(), 3600).unwrap();
+            black_box(c.index.mods.len());
+        });
+
         println!("=== MM-CORE BENCHMARK RESULTS (median, microseconds) ===");
         println!("parse_thunderstore (600 pkgs x 15 vers, {:.2} MB): {:.1} us ({:.2} ms)", ts_json.len() as f64 / 1_048_576.0, ts_us, ts_us / 1000.0);
         println!("parse_bmi + summarize (1000 entries): {:.1} us ({:.2} ms)", bmi_us, bmi_us / 1000.0);
@@ -2177,5 +2228,13 @@ mod perf_bench {
         println!("modpack to_code (100 mods): {:.1} us ({:.2} ms)", pack_encode_us, pack_encode_us / 1000.0);
         println!("modpack parse (100 mods): {:.1} us ({:.2} ms)", pack_parse_us, pack_parse_us / 1000.0);
         println!("modpack resolve (100 mods on 1000-mod index): {:.1} us ({:.2} ms)", pack_resolve_us, pack_resolve_us / 1000.0);
+        println!("--- Indexed ModLookup & Atomic Cache API ---");
+        println!("ModLookup::new (1000 mods): {:.1} us ({:.2} ms)", lookup_build_us, lookup_build_us / 1000.0);
+        println!("ModLookup::find_by_mod_id (100 queries): {:.1} us ({:.2} ms)", find_by_id_lookup_us, find_by_id_lookup_us / 1000.0);
+        println!("check_deps_with_lookup (50 x 8 deps): {:.1} us ({:.2} ms)", check_deps_lookup_us, check_deps_lookup_us / 1000.0);
+        println!("install_plan_with_lookup (100 plans): {:.1} us ({:.2} ms)", install_plan_lookup_us, install_plan_lookup_us / 1000.0);
+        println!("modpack::resolve_with_lookup (100 mods): {:.1} us ({:.2} ms)", pack_resolve_lookup_us, pack_resolve_lookup_us / 1000.0);
+        println!("save_cache_to atomic (1000 mods): {:.1} us ({:.2} ms)", atomic_save_us, atomic_save_us / 1000.0);
+        println!("load_cache_with_freshness_from (1000 mods): {:.1} us ({:.2} ms)", atomic_load_us, atomic_load_us / 1000.0);
     }
 }
