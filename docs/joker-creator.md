@@ -1,0 +1,255 @@
+# joker creator (spec v1)
+
+A new **Create** tab where people make their own jokers without writing Lua.
+The app turns what they build into a normal Steamodded mod, installs it into
+the Mods folder, and can export it as a zip to share.
+
+Two people build this at once: **core** (Rust: `crates/mm-core`, `src-tauri`)
+and **ui** (Svelte: `src/`). This file is the contract between them. Don't
+change a type or command here without changing both sides.
+
+Rules for everyone:
+- Don't copy Balatro's art, text or Lua. Steamodded's public API is fine.
+- Keep the existing look (`src/app.css` tokens, `Icon.svelte`, `.btn` etc).
+- CI must pass: `pnpm check`, `pnpm build`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings`.
+
+## scope of v1
+
+In: make mods that hold one or more jokers. Per joker: name, rarity, cost,
+compat flags, art (upload or a generated placeholder), effects built from
+blocks, description (auto from effects, or custom). Save projects, install to
+game, uninstall, export zip, view generated code, a few starter templates.
+
+Out (later): consumables/decks/vouchers, scaling jokers ("gains +1 mult each
+time"), a pixel art editor, importing someone else's zip back into the editor.
+
+## data model
+
+Same JSON on both sides (serde `snake_case`, TS types in `src/lib/types.ts`).
+
+```ts
+type CreatorMod = {
+  id: string;            // stable id, "[a-z0-9_]{1,32}", made from the name on create, never changes
+  name: string;          // "My Jokers"
+  author: string;        // "ayedat"
+  description: string;   // shown in steamodded's mod list
+  version: string;       // "1.0.0"
+  prefix: string;        // steamodded prefix, "[a-z][a-z0-9]{1,9}", unique-ish, default from name
+  badge_colour: string;  // hex "RRGGBB" without '#', default "E5484D"
+  jokers: CustomJoker[];
+  created_at: number;    // unix seconds
+  updated_at: number;
+};
+
+type CustomJoker = {
+  key: string;           // "[a-z0-9_]{1,32}", unique inside the mod, made from the name
+  name: string;
+  rarity: 1 | 2 | 3 | 4; // common, uncommon, rare, legendary
+  cost: number;          // 1..=50
+  blueprint_compat: boolean;
+  eternal_compat: boolean;
+  perishable_compat: boolean;
+  description: string[]; // lines, balatro text tags allowed ({C:mult}...{})
+  description_auto: boolean; // ui regenerates `description` from rules while true
+  placeholder: { bg: string; fg: string; glyph: string }; // used to draw art when there's no upload
+  has_art: boolean;      // true once art pngs were saved for this joker
+  rules: Rule[];
+};
+
+type Rule = { trigger: Trigger; conditions: Condition[]; effects: Effect[] };
+
+type Trigger =
+  | "hand_scored"      // once per played hand, after cards score   (context.joker_main)
+  | "card_scored"      // each scoring card                         (context.individual, G.play)
+  | "card_held"        // each card held in hand while scoring      (context.individual, G.hand, not end_of_round)
+  | "retrigger_scored" // retrigger scoring cards                   (context.repetition, G.play)
+  | "card_discarded"   // each discarded card                       (context.discard)
+  | "blind_selected"   // when a blind is selected                  (context.setting_blind)
+  | "end_of_round";    // cash out                                  (calc_dollar_bonus)
+
+type Condition =
+  | { kind: "hand_type"; hand: PokerHand; mode: "is" | "contains" }
+  | { kind: "card_suit"; suit: "Spades" | "Hearts" | "Clubs" | "Diamonds" }
+  | { kind: "card_rank"; ranks: number[] }      // 2..14 (11 J, 12 Q, 13 K, 14 A)
+  | { kind: "card_face" }
+  | { kind: "hand_size"; op: "lte" | "gte"; n: number } // cards played, 1..5
+  | { kind: "no_discards_left" }
+  | { kind: "chance"; one_in: number };         // 2..1000, uses game probabilities (oops all 6s works)
+
+type PokerHand = "High Card" | "Pair" | "Two Pair" | "Three of a Kind" | "Straight" | "Flush"
+  | "Full House" | "Four of a Kind" | "Straight Flush" | "Five of a Kind" | "Flush House" | "Flush Five";
+
+type Effect =
+  | { kind: "chips"; amount: number }        // +chips
+  | { kind: "mult"; amount: number }         // +mult
+  | { kind: "xmult"; amount: number }        // xmult, > 1 usually, must be > 0
+  | { kind: "dollars"; amount: number }      // +$
+  | { kind: "repetitions"; amount: number }; // retriggers, 1..10
+```
+
+Which blocks fit which trigger (ui only offers these, core rejects others):
+
+| trigger | conditions | effects |
+|---|---|---|
+| hand_scored | hand_type, hand_size, no_discards_left, chance | chips, mult, xmult, dollars |
+| card_scored | card_suit, card_rank, card_face, hand_type, chance | chips, mult, xmult, dollars |
+| card_held | card_suit, card_rank, card_face, chance | chips, mult, xmult |
+| retrigger_scored | card_suit, card_rank, card_face, hand_type | repetitions |
+| card_discarded | card_suit, card_rank, card_face, chance | dollars |
+| blind_selected | chance | dollars |
+| end_of_round | no_discards_left | dollars |
+
+All conditions in a rule must hold (AND). A joker with no rules is allowed
+(does nothing) but the ui warns. Several rules with the same trigger are
+merged: chips/mult/dollars/repetitions add up, xmult multiplies.
+
+## commands (tauri, `src/lib/api.ts`)
+
+Projects live in `<config_dir>/balatro-mod-menu/creator/<id>/project.json`,
+art in `.../creator/<id>/art/<joker_key>.png` (71x95) and `<joker_key>@2x.png`
+(142x190).
+
+| command | args | returns |
+|---|---|---|
+| `creator_list` | | `CreatorMod[]` (newest `updated_at` first) |
+| `creator_save` | `mod: CreatorMod` | `CreatorMod` (validated + normalised, `updated_at` bumped). Error string on bad input, naming the field. |
+| `creator_delete` | `id` | `void` (also uninstalls it) |
+| `creator_set_art` | `id, jokerKey, png1x: string, png2x: string` (base64, no data: prefix) | `void`, sets `has_art` |
+| `creator_get_art` | `id, jokerKey` | `string \| null` (data url of the 2x png) |
+| `creator_build` | `mod: CreatorMod` | `{ main_lua: string, manifest_json: string, warnings: string[] }` (for "view code", no files written) |
+| `creator_install` | `id` | `{ folder: string }` writes the mod into the Mods folder |
+| `creator_uninstall` | `id` | `void` |
+| `creator_status` | `id` | `{ installed: boolean, folder: string \| null, outdated: boolean }` (outdated = project changed since install) |
+| `creator_export` | `id` | `{ path: string }` zip written to the same place setup backups go, then revealed in the file manager |
+
+Renaming a joker key or deleting a joker also renames/deletes its art files
+(core handles it in `creator_save`).
+
+The ui must also implement all of these in `src/lib/mock.ts` so `pnpm dev`
+in a browser works (keep projects in memory, art as data urls).
+
+## generated mod
+
+Folder in Mods: `<sanitised mod name>` (fall back to `<id>`), plus a marker
+file `.bmm-creator.json` `{ "id": "...", "hash": "<hash of project.json at install>" }`.
+Install only replaces a folder that has our marker with the same id; if a
+different mod already owns the folder name, use `<name>_<id>`. Existing
+install/list code should see it as a normal installed mod (check
+`install::list_installed`).
+
+Files:
+
+```
+<Folder>/
+  <id>.json          steamodded manifest
+  main.lua
+  assets/1x/j_<key>.png
+  assets/2x/j_<key>.png
+  .bmm-creator.json
+```
+
+Manifest (check current Steamodded docs for the exact minimum version string):
+
+```json
+{
+  "id": "bmm_<id>",
+  "name": "My Jokers",
+  "author": ["ayedat"],
+  "description": "...",
+  "prefix": "<prefix>",
+  "main_file": "main.lua",
+  "version": "1.0.0",
+  "badge_colour": "E5484D",
+  "dependencies": ["Steamodded (>=1.0.0~BETA)"]
+}
+```
+
+`main.lua` shape (all user strings go through one Lua string escaper; numbers
+are written plainly, never NaN/inf):
+
+```lua
+-- made with Balatro Mod Menu's joker creator
+
+SMODS.Atlas { key = "j_lucky_fan", path = "j_lucky_fan.png", px = 71, py = 95 }
+
+SMODS.Joker {
+  key = "lucky_fan",
+  loc_txt = { name = "Lucky Fan", text = { "{C:mult}+4{} Mult if played", "hand contains a {C:attention}Flush{}" } },
+  rarity = 1,
+  cost = 5,
+  atlas = "j_lucky_fan",
+  pos = { x = 0, y = 0 },
+  blueprint_compat = true,
+  eternal_compat = true,
+  perishable_compat = true,
+  unlocked = true,
+  discovered = true,
+  config = { extra = { odds_1 = 4 } },
+  loc_vars = function(self, info_queue, card)
+    return { vars = { G.GAME.probabilities.normal or 1, card.ability.extra.odds_1 } }
+  end,
+  calculate = function(self, card, context)
+    if context.joker_main then
+      local ret = {}
+      if next(context.poker_hands["Flush"]) then
+        ret.mult = (ret.mult or 0) + 4
+      end
+      if next(ret) then return ret end
+    end
+    if context.individual and context.cardarea == G.play then
+      local c = context.other_card
+      -- ...
+    end
+  end,
+  -- only when there's an end_of_round rule:
+  calc_dollar_bonus = function(self, card)
+    local d = 0
+    -- ...
+    if d > 0 then return d end
+  end,
+}
+```
+
+Probability text: when a rule uses `chance`, `#1#` in the description is the
+game's probability number and `#2#`, `#3#`... are the odds of each chance
+condition in order, matching `loc_vars`. The auto description writes
+`{C:green}#1# in #2#{} chance` for those.
+
+Core should verify the contexts/return keys against the current Steamodded
+source (github.com/Steamodded/smods, `src/utils.lua` calculate_effect and the
+Joker calculate docs) and add Rust unit tests for: the escaper, every trigger,
+merging rules, validation errors, key rename moving art, install marker logic.
+If `luac`/`lua` is on PATH in tests, run `luac -p` on generated output (skip
+the test if not found).
+
+## ui
+
+- New tab **Create** (icon `sparkles`) after Modpacks, lazy loaded like the
+  other views.
+- First screen: your mods as cards (name, joker count, installed / needs
+  reinstall badge) + "new mod". Empty state explains what it does.
+- Mod screen: mod fields (name, author, version, prefix, description, badge
+  colour) and a grid of its jokers + "new joker" (blank or from a starter
+  template: "+4 Mult", "Flush Fan" (+mult if hand contains a flush), "Face
+  Value" (+chips per scored face card), "Lucky Charm" (1 in 4 chance X2 Mult),
+  "Echo" (retrigger aces), "Piggy Bank" ($3 at end of round)). Buttons:
+  install / reinstall, uninstall, export zip, view code, delete.
+- Joker editor: live card preview on the left (art, name, rarity colour,
+  cost, description rendered from balatro tags: `{C:mult}` red,
+  `{C:chips}` blue, `{C:money}` gold, `{C:attention}` orange, `{C:green}`
+  green, `{X:mult,C:white}` white on red, `{}` reset), form on the right:
+  basics, art, effects, description.
+- Art: upload png/jpg/gif/webp; draw it into 71x95 and 142x190 canvases
+  (cover-fit; nearest-neighbour when the source is small pixel art), or the
+  placeholder (bg colour + big glyph/emoji + fg colour). Save both pngs with
+  `creator_set_art` whenever the art changes.
+- Effects builder: list of rules, each reads like a sentence:
+  "When [trigger ▾] if [condition chips +] give [effect chips +]". Only offer
+  blocks from the table. Remove buttons on everything.
+- Description: auto (regenerated from rules, read only, shown in preview) or
+  custom (textarea, one line per line, small tag cheat sheet).
+- Autosave (debounced) via `creator_save`; show field errors from it inline.
+- If Steamodded isn't installed, show a banner with a button to install it
+  (reuse whatever the browse/detail view uses to install a mod by id).
+- After install, refresh the installed list so it shows up in Installed.
