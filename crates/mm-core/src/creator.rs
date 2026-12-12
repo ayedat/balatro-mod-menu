@@ -17,6 +17,44 @@
 //!   reject `context.blueprint`.
 //! - Manifest dependency `Steamodded (>=1.0.0~BETA)` still matches current
 //!   26.x releases (`26.1002.0` > `1.0.0~BETA`). Docs: docs.smods.dev Mod Metadata.
+//!
+//! v2 names were checked against Steamodded `main` on 2026-12-11
+//! (`src/game_object.lua`, `src/utils.lua`):
+//! - `SMODS.Rarity` takes `key`, `loc_txt`, `badge_colour`, `default_weight`,
+//!   `pools`. The key is mod-prefixed (`prefix_mythic`). `pools["Joker"] = true`
+//!   is picked up by `ObjectType:inject` via `SMODS.inject_rarity`; a non-table
+//!   pool value uses `default_weight`. `Joker.rarity` is not in `prefix_config`,
+//!   so a custom rarity is written already prefixed.
+//! - `SMODS.ConsumableType` requires `primary_colour` and `secondary_colour`,
+//!   sets `prefix_config.key = false` (the `set` string stays unprefixed), and
+//!   copies `shop_rate` into the run as `<key>_rate`.
+//! - `SMODS.Consumable` has `class_prefix = "c"`. `can_use(self, card)` and
+//!   `use(self, card, area, copier)` are the hooks. `config.extra` is the
+//!   per-card table, same as jokers.
+//! - `SMODS.change_base(card, suit, rank, manual_sprites)` — suit then rank.
+//!   `SMODS.modify_rank(card, amount, manual_sprites)` walks `rank.next` and
+//!   stops when that list is empty (Ace). `SMODS.add_card(t)` takes `set`,
+//!   `area`, `key_append`. `SMODS.destroy_cards(cards, args)` already calls
+//!   `SMODS.calculate_context({ remove_playing_cards = true, removed = ... })`,
+//!   so generated `use` calls `destroy_cards` only.
+//! - `card:set_edition(edition, immediate, silent)` and
+//!   `card:set_seal(seal, silent, immediate)` — silent and immediate are
+//!   swapped between the two (see `SMODS.create_card`). Enhancements are
+//!   `G.P_CENTERS.m_bonus`, `m_mult`, `m_wild`, `m_glass`, `m_steel`,
+//!   `m_stone`, `m_gold`, `m_lucky`. Editions are `{ foil = true }`,
+//!   `{ holo = true }`, `{ polychrome = true }`.
+//! - `level_up_hand(card, hand, instant, amount)` is what
+//!   `SMODS.smart_level_up_hand` calls. `ease_dollars(mod, instant)` is the
+//!   patched global. `copy_card(other, new_card, card_scale, playing_card)`
+//!   is Balatro's; the 4th argument is the playing-card id.
+//! - `context.before` is "before scoring". `context.blueprint` is a number
+//!   (truthy while Blueprint copies `calculate`). `context.end_of_round` plus
+//!   `context.main_eval` is the cash-out joker pass.
+//! - `SMODS.scale_card` / `SMODS.reset_card` show `localize('k_upgrade_ex')`
+//!   and `localize('k_reset')`. Generated jokers mutate `s_*` themselves and
+//!   return those same keys, so grow/reset, blueprint, and `give_stored` stay
+//!   in one `calculate` result. `scale_card` also bails when `G.deck` is nil
+//!   and opens a nested `calculate_context`.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -50,6 +88,15 @@ pub struct CreatorMod {
     pub prefix: String,
     pub badge_colour: String,
     pub jokers: Vec<CustomJoker>,
+    /// Custom shop rarities. Missing on v1 projects.
+    #[serde(default)]
+    pub rarities: Vec<CustomRarity>,
+    /// Custom consumable sets. Missing on v1 projects.
+    #[serde(default)]
+    pub consumable_types: Vec<CustomConsumableType>,
+    /// Custom tarot/planet/spectral-style cards. Missing on v1 projects.
+    #[serde(default)]
+    pub consumables: Vec<CustomConsumable>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -58,7 +105,9 @@ pub struct CreatorMod {
 pub struct CustomJoker {
     pub key: String,
     pub name: String,
-    pub rarity: u8,
+    /// `1`..`4`, or the key of a [`CustomRarity`] in this mod.
+    #[serde(default)]
+    pub rarity: JokerRarity,
     pub cost: i64,
     pub blueprint_compat: bool,
     pub eternal_compat: bool,
@@ -67,6 +116,9 @@ pub struct CustomJoker {
     pub description_auto: bool,
     pub placeholder: Placeholder,
     pub has_art: bool,
+    /// Starting values of this joker's counters. `None` means unused.
+    #[serde(default)]
+    pub stored: Stored,
     pub rules: Vec<Rule>,
 }
 
@@ -94,6 +146,7 @@ pub enum Trigger {
     CardDiscarded,
     BlindSelected,
     EndOfRound,
+    BeforeScoring,
 }
 
 impl Trigger {
@@ -106,13 +159,16 @@ impl Trigger {
             Self::CardDiscarded => "card_discarded",
             Self::BlindSelected => "blind_selected",
             Self::EndOfRound => "end_of_round",
+            Self::BeforeScoring => "before_scoring",
         }
     }
 
     fn allows_condition(self, kind: CondKind) -> bool {
         use CondKind::*;
         match self {
-            Self::HandScored => matches!(kind, HandType | HandSize | NoDiscardsLeft | Chance),
+            Self::HandScored | Self::BeforeScoring => {
+                matches!(kind, HandType | HandSize | NoDiscardsLeft | Chance)
+            }
             Self::CardScored => matches!(kind, CardSuit | CardRank | CardFace | HandType | Chance),
             Self::CardHeld => matches!(kind, CardSuit | CardRank | CardFace | Chance),
             Self::RetriggerScored => matches!(kind, CardSuit | CardRank | CardFace | HandType),
@@ -122,17 +178,40 @@ impl Trigger {
         }
     }
 
-    fn allows_effect(self, kind: EffKind) -> bool {
-        use EffKind::*;
-        match self {
-            Self::HandScored | Self::CardScored => {
-                matches!(kind, Chips | Mult | Xmult | Dollars)
-            }
-            Self::CardHeld => matches!(kind, Chips | Mult | Xmult),
-            Self::RetriggerScored => matches!(kind, Repetitions),
-            Self::CardDiscarded | Self::BlindSelected | Self::EndOfRound => {
-                matches!(kind, Dollars)
-            }
+    /// Whether this effect is legal on this trigger, including `give_stored`'s
+    /// per-trigger stat limits.
+    fn allows_effect(self, effect: &Effect) -> bool {
+        match (self, effect) {
+            (
+                Self::HandScored | Self::CardScored,
+                Effect::Chips { .. }
+                | Effect::Mult { .. }
+                | Effect::Xmult { .. }
+                | Effect::Dollars { .. }
+                | Effect::Grow { .. }
+                | Effect::Reset { .. }
+                | Effect::GiveStored { .. },
+            ) => true,
+            (
+                Self::CardHeld,
+                Effect::Chips { .. }
+                | Effect::Mult { .. }
+                | Effect::Xmult { .. }
+                | Effect::Grow { .. }
+                | Effect::Reset { .. },
+            ) => true,
+            (Self::CardHeld, Effect::GiveStored { stat }) => *stat != Stat::Dollars,
+            (Self::RetriggerScored, Effect::Repetitions { .. }) => true,
+            (
+                Self::CardDiscarded | Self::BlindSelected | Self::EndOfRound,
+                Effect::Dollars { .. } | Effect::Grow { .. } | Effect::Reset { .. },
+            ) => true,
+            (
+                Self::CardDiscarded | Self::BlindSelected | Self::EndOfRound,
+                Effect::GiveStored { stat },
+            ) => *stat == Stat::Dollars,
+            (Self::BeforeScoring, Effect::Grow { .. } | Effect::Reset { .. }) => true,
+            _ => false,
         }
     }
 
@@ -153,15 +232,6 @@ enum CondKind {
     HandSize,
     NoDiscardsLeft,
     Chance,
-}
-
-#[derive(Clone, Copy)]
-enum EffKind {
-    Chips,
-    Mult,
-    Xmult,
-    Dollars,
-    Repetitions,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -290,19 +360,12 @@ pub enum Effect {
     Xmult { amount: f64 },
     Dollars { amount: f64 },
     Repetitions { amount: u32 },
+    Grow { stat: Stat, amount: f64 },
+    Reset { stat: Stat },
+    GiveStored { stat: Stat },
 }
 
 impl Effect {
-    fn kind(&self) -> EffKind {
-        match self {
-            Self::Chips { .. } => EffKind::Chips,
-            Self::Mult { .. } => EffKind::Mult,
-            Self::Xmult { .. } => EffKind::Xmult,
-            Self::Dollars { .. } => EffKind::Dollars,
-            Self::Repetitions { .. } => EffKind::Repetitions,
-        }
-    }
-
     fn kind_name(&self) -> &'static str {
         match self {
             Self::Chips { .. } => "chips",
@@ -310,6 +373,320 @@ impl Effect {
             Self::Xmult { .. } => "xmult",
             Self::Dollars { .. } => "dollars",
             Self::Repetitions { .. } => "repetitions",
+            Self::Grow { .. } => "grow",
+            Self::Reset { .. } => "reset",
+            Self::GiveStored { .. } => "give_stored",
+        }
+    }
+
+    /// Label used in validation errors. Scaling effects name their stat.
+    fn error_label(&self) -> String {
+        match self {
+            Self::Grow { stat, .. } => format!("grow {}", stat.as_str()),
+            Self::Reset { stat } => format!("reset {}", stat.as_str()),
+            Self::GiveStored { stat } => format!("give_stored {}", stat.as_str()),
+            other => other.kind_name().to_string(),
+        }
+    }
+
+    fn scale_stat(&self) -> Option<Stat> {
+        match self {
+            Self::Grow { stat, .. } | Self::Reset { stat } | Self::GiveStored { stat } => {
+                Some(*stat)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `1`..`4` or a custom rarity key. Untagged so v1 numbers stay numbers.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum JokerRarity {
+    Vanilla(u8),
+    Custom(String),
+}
+
+impl Default for JokerRarity {
+    fn default() -> Self {
+        Self::Vanilla(1)
+    }
+}
+
+/// Counter the joker stores on `config.extra`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Stat {
+    Chips,
+    Mult,
+    Xmult,
+    Dollars,
+}
+
+impl Stat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Chips => "chips",
+            Self::Mult => "mult",
+            Self::Xmult => "xmult",
+            Self::Dollars => "dollars",
+        }
+    }
+
+    fn extra_field(self) -> &'static str {
+        match self {
+            Self::Chips => "s_chips",
+            Self::Mult => "s_mult",
+            Self::Xmult => "s_xmult",
+            Self::Dollars => "s_dollars",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Chips => 0,
+            Self::Mult => 1,
+            Self::Xmult => 2,
+            Self::Dollars => 3,
+        }
+    }
+
+    fn each() -> [Self; 4] {
+        [Self::Chips, Self::Mult, Self::Xmult, Self::Dollars]
+    }
+}
+
+/// Starting values. `null` / missing means the counter is unused.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Stored {
+    #[serde(default)]
+    pub chips: Option<f64>,
+    #[serde(default)]
+    pub mult: Option<f64>,
+    #[serde(default)]
+    pub xmult: Option<f64>,
+    #[serde(default)]
+    pub dollars: Option<f64>,
+}
+
+impl Stored {
+    fn get(&self, stat: Stat) -> Option<f64> {
+        match stat {
+            Stat::Chips => self.chips,
+            Stat::Mult => self.mult,
+            Stat::Xmult => self.xmult,
+            Stat::Dollars => self.dollars,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomRarity {
+    pub key: String,
+    pub name: String,
+    pub badge_colour: String,
+    pub weight: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomConsumableType {
+    pub key: String,
+    pub name: String,
+    pub primary_colour: String,
+    pub secondary_colour: String,
+    pub shop_rate: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomConsumable {
+    pub key: String,
+    pub name: String,
+    pub set: String,
+    pub cost: i64,
+    pub description: Vec<String>,
+    pub description_auto: bool,
+    pub placeholder: Placeholder,
+    pub has_art: bool,
+    pub select: SelectRange,
+    pub actions: Vec<Action>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SelectRange {
+    pub min: u8,
+    pub max: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Enhancement {
+    Bonus,
+    Mult,
+    Wild,
+    Glass,
+    Steel,
+    Stone,
+    Gold,
+    Lucky,
+}
+
+impl Enhancement {
+    /// `G.P_CENTERS` key. Vanilla centers, unchanged by Steamodded.
+    fn center_key(self) -> &'static str {
+        match self {
+            Self::Bonus => "m_bonus",
+            Self::Mult => "m_mult",
+            Self::Wild => "m_wild",
+            Self::Glass => "m_glass",
+            Self::Steel => "m_steel",
+            Self::Stone => "m_stone",
+            Self::Gold => "m_gold",
+            Self::Lucky => "m_lucky",
+        }
+    }
+
+    fn display_name(self, plural: bool) -> &'static str {
+        match (self, plural) {
+            (Self::Bonus, false) => "Bonus Card",
+            (Self::Bonus, true) => "Bonus Cards",
+            (Self::Mult, false) => "Mult Card",
+            (Self::Mult, true) => "Mult Cards",
+            (Self::Wild, false) => "Wild Card",
+            (Self::Wild, true) => "Wild Cards",
+            (Self::Glass, false) => "Glass Card",
+            (Self::Glass, true) => "Glass Cards",
+            (Self::Steel, false) => "Steel Card",
+            (Self::Steel, true) => "Steel Cards",
+            (Self::Stone, false) => "Stone Card",
+            (Self::Stone, true) => "Stone Cards",
+            (Self::Gold, false) => "Gold Card",
+            (Self::Gold, true) => "Gold Cards",
+            (Self::Lucky, false) => "Lucky Card",
+            (Self::Lucky, true) => "Lucky Cards",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seal {
+    Gold,
+    Red,
+    Blue,
+    Purple,
+}
+
+impl Seal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Gold => "Gold",
+            Self::Red => "Red",
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition {
+    Foil,
+    Holo,
+    Polychrome,
+}
+
+impl Edition {
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Foil => "Foil",
+            Self::Holo => "Holographic",
+            Self::Polychrome => "Polychrome",
+        }
+    }
+
+    /// Table passed to `card:set_edition`.
+    fn lua_table(self) -> &'static str {
+        match self {
+            Self::Foil => "{ foil = true }",
+            Self::Holo => "{ holo = true }",
+            Self::Polychrome => "{ polychrome = true }",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EditionTarget {
+    Selected,
+    RandomJoker,
+}
+
+/// Hand argument of `level_up_hand`: a poker hand, or `"most_played"`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum LevelHand {
+    MostPlayed(MostPlayedHand),
+    Hand(PokerHand),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MostPlayedHand {
+    #[serde(rename = "most_played")]
+    MostPlayed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Action {
+    Enhance {
+        enhancement: Enhancement,
+    },
+    SetSuit {
+        suit: Suit,
+    },
+    RankUp {
+        amount: u32,
+    },
+    AddSeal {
+        seal: Seal,
+    },
+    AddEdition {
+        edition: Edition,
+        target: EditionTarget,
+    },
+    DestroySelected,
+    CopySelected {
+        copies: u32,
+    },
+    Money {
+        amount: f64,
+    },
+    DoubleMoney {
+        max: u32,
+    },
+    LevelUpHand {
+        hand: LevelHand,
+        levels: u32,
+    },
+    Create {
+        set: String,
+        count: u32,
+    },
+}
+
+impl Action {
+    fn needs_selection(&self) -> bool {
+        match self {
+            Self::Enhance { .. }
+            | Self::SetSuit { .. }
+            | Self::RankUp { .. }
+            | Self::AddSeal { .. }
+            | Self::DestroySelected
+            | Self::CopySelected { .. } => true,
+            Self::AddEdition { target, .. } => *target == EditionTarget::Selected,
+            Self::Money { .. }
+            | Self::DoubleMoney { .. }
+            | Self::LevelUpHand { .. }
+            | Self::Create { .. } => false,
         }
     }
 }
@@ -504,36 +881,130 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     m.badge_colour = normalise_hex(&m.badge_colour)
         .ok_or_else(|| field_err("badge_colour", "must be RRGGBB"))?;
 
+    let mut rarity_keys = HashSet::new();
+    for (i, r) in m.rarities.iter_mut().enumerate() {
+        normalise_rarity(i, r, &mut rarity_keys)?;
+    }
+    let mut type_keys = HashSet::new();
+    for (i, t) in m.consumable_types.iter_mut().enumerate() {
+        normalise_consumable_type(i, t, &mut type_keys)?;
+    }
+
     let mut seen = HashSet::new();
     for (i, j) in m.jokers.iter_mut().enumerate() {
-        normalise_joker(i, j, &mut seen)?;
+        normalise_joker(i, j, &mut seen, &rarity_keys)?;
+    }
+    for (i, c) in m.consumables.iter_mut().enumerate() {
+        normalise_consumable(i, c, &mut seen, &type_keys)?;
     }
     Ok(())
 }
 
-fn normalise_joker(i: usize, j: &mut CustomJoker, seen: &mut HashSet<String>) -> Result<()> {
+fn check_key(path: &str, key: &str, seen: &mut HashSet<String>) -> Result<()> {
+    if !is_id(key) {
+        return Err(field_err(path, "must match [a-z0-9_]{1,32}"));
+    }
+    if crate::is_windows_reserved_name(key) {
+        return Err(field_err(path, "must not be a reserved file name"));
+    }
+    if !seen.insert(key.to_string()) {
+        return Err(field_err(path, "duplicate key"));
+    }
+    Ok(())
+}
+
+fn check_display_name(path: &str, name: &str) -> Result<()> {
+    if name.is_empty() || name.chars().count() > 64 || has_control(name) {
+        return Err(field_err(path, "must be 1..64 characters"));
+    }
+    Ok(())
+}
+
+fn normalise_rarity(i: usize, r: &mut CustomRarity, seen: &mut HashSet<String>) -> Result<()> {
+    let p = format!("rarities[{i}]");
+    r.key = r.key.trim().to_string();
+    r.name = r.name.trim().to_string();
+    r.badge_colour = r.badge_colour.trim().to_string();
+    check_key(&format!("{p}.key"), &r.key, seen)?;
+    check_display_name(&format!("{p}.name"), &r.name)?;
+    r.badge_colour = normalise_hex(&r.badge_colour)
+        .ok_or_else(|| field_err(&format!("{p}.badge_colour"), "must be RRGGBB"))?;
+    if !r.weight.is_finite() || r.weight <= 0.0 || r.weight > 1.0 {
+        return Err(field_err(&format!("{p}.weight"), "must be > 0 and <= 1"));
+    }
+    Ok(())
+}
+
+fn normalise_consumable_type(
+    i: usize,
+    t: &mut CustomConsumableType,
+    seen: &mut HashSet<String>,
+) -> Result<()> {
+    let p = format!("consumable_types[{i}]");
+    t.key = t.key.trim().to_string();
+    t.name = t.name.trim().to_string();
+    t.primary_colour = t.primary_colour.trim().to_string();
+    t.secondary_colour = t.secondary_colour.trim().to_string();
+    check_key(&format!("{p}.key"), &t.key, seen)?;
+    check_display_name(&format!("{p}.name"), &t.name)?;
+    t.primary_colour = normalise_hex(&t.primary_colour)
+        .ok_or_else(|| field_err(&format!("{p}.primary_colour"), "must be RRGGBB"))?;
+    t.secondary_colour = normalise_hex(&t.secondary_colour)
+        .ok_or_else(|| field_err(&format!("{p}.secondary_colour"), "must be RRGGBB"))?;
+    if !t.shop_rate.is_finite() || !(0.0..=10.0).contains(&t.shop_rate) {
+        return Err(field_err(&format!("{p}.shop_rate"), "must be 0..10"));
+    }
+    Ok(())
+}
+
+fn normalise_joker(
+    i: usize,
+    j: &mut CustomJoker,
+    seen: &mut HashSet<String>,
+    rarity_keys: &HashSet<String>,
+) -> Result<()> {
     let p = format!("jokers[{i}]");
     j.key = j.key.trim().to_string();
     j.name = j.name.trim().to_string();
     j.placeholder.glyph = j.placeholder.glyph.trim().to_string();
 
-    if !is_id(&j.key) {
-        return Err(field_err(&format!("{p}.key"), "must match [a-z0-9_]{1,32}"));
+    check_key(&format!("{p}.key"), &j.key, seen)?;
+    check_display_name(&format!("{p}.name"), &j.name)?;
+    match &mut j.rarity {
+        JokerRarity::Vanilla(n) => {
+            if !(1..=4).contains(n) {
+                return Err(field_err(&format!("{p}.rarity"), "must be 1..4"));
+            }
+        }
+        JokerRarity::Custom(key) => {
+            *key = key.trim().to_string();
+            if !is_id(key) {
+                return Err(field_err(
+                    &format!("{p}.rarity"),
+                    "must be 1..4 or a rarity key",
+                ));
+            }
+            // A joker pointing at a rarity that isn't in the list is the
+            // "can't delete a rarity that's in use" case. The field path is
+            // the missing rarity slot, not the joker.
+            if !rarity_keys.contains(key) {
+                let slot = rarity_keys.len();
+                return Err(field_err(
+                    &format!("rarities[{slot}]"),
+                    &format!("cannot remove rarity \"{key}\" while {p}.rarity uses it"),
+                ));
+            }
+        }
     }
-    if crate::is_windows_reserved_name(&j.key) {
-        return Err(field_err(
-            &format!("{p}.key"),
-            "must not be a reserved file name",
-        ));
-    }
-    if !seen.insert(j.key.clone()) {
-        return Err(field_err(&format!("{p}.key"), "duplicate key"));
-    }
-    if j.name.is_empty() || j.name.chars().count() > 64 || has_control(&j.name) {
-        return Err(field_err(&format!("{p}.name"), "must be 1..64 characters"));
-    }
-    if !(1..=4).contains(&j.rarity) {
-        return Err(field_err(&format!("{p}.rarity"), "must be 1..4"));
+    for stat in Stat::each() {
+        if let Some(v) = j.stored.get(stat)
+            && !v.is_finite()
+        {
+            return Err(field_err(
+                &format!("{p}.stored.{}", stat.as_str()),
+                "must be a finite number",
+            ));
+        }
     }
     if !(1..=50).contains(&j.cost) {
         return Err(field_err(&format!("{p}.cost"), "must be 1..50"));
@@ -551,6 +1022,22 @@ fn normalise_joker(i: usize, j: &mut CustomJoker, seen: &mut HashSet<String>) ->
 
     for (ri, rule) in j.rules.iter_mut().enumerate() {
         normalise_rule(&p, ri, rule)?;
+    }
+    let mut needed = [false; 4];
+    for rule in &j.rules {
+        for effect in &rule.effects {
+            if let Some(stat) = effect.scale_stat() {
+                needed[stat.index()] = true;
+            }
+        }
+    }
+    for stat in Stat::each() {
+        if needed[stat.index()] && j.stored.get(stat).is_none() {
+            return Err(field_err(
+                &format!("{p}.stored.{}", stat.as_str()),
+                "must be set",
+            ));
+        }
     }
     if j.description_auto {
         j.description = auto_description(j);
@@ -613,18 +1100,21 @@ fn normalise_rule(p: &str, ri: usize, rule: &mut Rule) -> Result<()> {
     }
     for (ei, effect) in rule.effects.iter().enumerate() {
         let ep = format!("{rp}.effects[{ei}]");
-        if !rule.trigger.allows_effect(effect.kind()) {
+        if !rule.trigger.allows_effect(effect) {
             return Err(field_err(
                 &ep,
                 &format!(
                     "{} is not valid for {}",
-                    effect.kind_name(),
+                    effect.error_label(),
                     rule.trigger.as_str()
                 ),
             ));
         }
         match effect {
-            Effect::Chips { amount } | Effect::Mult { amount } | Effect::Dollars { amount } => {
+            Effect::Chips { amount }
+            | Effect::Mult { amount }
+            | Effect::Dollars { amount }
+            | Effect::Grow { amount, .. } => {
                 if !amount.is_finite() {
                     return Err(field_err(
                         &format!("{ep}.amount"),
@@ -648,7 +1138,150 @@ fn normalise_rule(p: &str, ri: usize, rule: &mut Rule) -> Result<()> {
                     return Err(field_err(&format!("{ep}.amount"), "must be 1..10"));
                 }
             }
+            Effect::Reset { .. } | Effect::GiveStored { .. } => {}
         }
+    }
+    Ok(())
+}
+
+const VANILLA_SETS: [&str; 3] = ["Tarot", "Planet", "Spectral"];
+const CREATE_SETS: [&str; 4] = ["Tarot", "Planet", "Spectral", "Joker"];
+
+fn known_set(set: &str, type_keys: &HashSet<String>) -> bool {
+    VANILLA_SETS.contains(&set) || type_keys.contains(set)
+}
+
+fn known_create_set(set: &str, type_keys: &HashSet<String>) -> bool {
+    CREATE_SETS.contains(&set) || type_keys.contains(set)
+}
+
+fn normalise_consumable(
+    i: usize,
+    c: &mut CustomConsumable,
+    seen: &mut HashSet<String>,
+    type_keys: &HashSet<String>,
+) -> Result<()> {
+    let p = format!("consumables[{i}]");
+    c.key = c.key.trim().to_string();
+    c.name = c.name.trim().to_string();
+    c.set = c.set.trim().to_string();
+    c.placeholder.glyph = c.placeholder.glyph.trim().to_string();
+
+    check_key(&format!("{p}.key"), &c.key, seen)?;
+    check_display_name(&format!("{p}.name"), &c.name)?;
+    if !known_set(&c.set, type_keys) {
+        return Err(field_err(
+            &format!("{p}.set"),
+            "must be Tarot, Planet, Spectral, or a consumable type key",
+        ));
+    }
+    if !(1..=20).contains(&c.cost) {
+        return Err(field_err(&format!("{p}.cost"), "must be 1..20"));
+    }
+    c.placeholder.bg = normalise_hex(&c.placeholder.bg)
+        .ok_or_else(|| field_err(&format!("{p}.placeholder.bg"), "must be RRGGBB"))?;
+    c.placeholder.fg = normalise_hex(&c.placeholder.fg)
+        .ok_or_else(|| field_err(&format!("{p}.placeholder.fg"), "must be RRGGBB"))?;
+    if c.placeholder.glyph.chars().count() > 32 || has_control(&c.placeholder.glyph) {
+        return Err(field_err(
+            &format!("{p}.placeholder.glyph"),
+            "must be at most 32 characters",
+        ));
+    }
+    if c.select.min > 5 {
+        return Err(field_err(&format!("{p}.select.min"), "must be 0..5"));
+    }
+    if c.select.max > 5 {
+        return Err(field_err(&format!("{p}.select.max"), "must be 0..5"));
+    }
+    if c.select.min > c.select.max {
+        return Err(field_err(
+            &format!("{p}.select.min"),
+            "must be <= select.max",
+        ));
+    }
+    if c.actions.is_empty() {
+        return Err(field_err(
+            &format!("{p}.actions"),
+            "add at least one action",
+        ));
+    }
+    let select_max = c.select.max;
+    for (ai, action) in c.actions.iter_mut().enumerate() {
+        normalise_action(&p, ai, action, select_max, type_keys)?;
+    }
+    let needs_sel = c.actions.iter().any(Action::needs_selection);
+    if needs_sel && c.select.min < 1 {
+        return Err(field_err(
+            &format!("{p}.select.min"),
+            "must be at least 1 when an action uses the selection",
+        ));
+    }
+    if c.description_auto {
+        c.description = auto_consumable_description(c);
+    }
+    if c.description.len() > 200 {
+        return Err(field_err(&format!("{p}.description"), "too many lines"));
+    }
+    for (li, line) in c.description.iter().enumerate() {
+        if line.chars().count() > 400 || has_control(line) {
+            return Err(field_err(
+                &format!("{p}.description[{li}]"),
+                "must be at most 400 characters",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn normalise_action(
+    p: &str,
+    ai: usize,
+    action: &mut Action,
+    select_max: u8,
+    type_keys: &HashSet<String>,
+) -> Result<()> {
+    let ap = format!("{p}.actions[{ai}]");
+    match action {
+        Action::RankUp { amount } if !(1..=12).contains(amount) => {
+            return Err(field_err(&format!("{ap}.amount"), "must be 1..12"));
+        }
+        Action::CopySelected { copies } if !(1..=5).contains(copies) => {
+            return Err(field_err(&format!("{ap}.copies"), "must be 1..5"));
+        }
+        Action::Money { amount } => {
+            if !amount.is_finite() || *amount < -50.0 || *amount > 100.0 {
+                return Err(field_err(&format!("{ap}.amount"), "must be -50..100"));
+            }
+        }
+        Action::DoubleMoney { max } if !(1..=100).contains(max) => {
+            return Err(field_err(&format!("{ap}.max"), "must be 1..100"));
+        }
+        Action::LevelUpHand { levels, .. } if !(1..=10).contains(levels) => {
+            return Err(field_err(&format!("{ap}.levels"), "must be 1..10"));
+        }
+        Action::Create { set, count } => {
+            *set = set.trim().to_string();
+            if !known_create_set(set, type_keys) {
+                return Err(field_err(
+                    &format!("{ap}.set"),
+                    "must be Tarot, Planet, Spectral, Joker, or a consumable type key",
+                ));
+            }
+            if !(1..=5).contains(count) {
+                return Err(field_err(&format!("{ap}.count"), "must be 1..5"));
+            }
+        }
+        Action::AddEdition {
+            target: EditionTarget::Selected,
+            ..
+        } if select_max < 1 => {
+            return Err(field_err(
+                &format!("{ap}.target"),
+                "selected needs select.max >= 1",
+            ));
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -676,7 +1309,31 @@ fn auto_description(j: &CustomJoker) -> Vec<String> {
             lines.push(format!("{phrase} if {}", conds.join(" and ")));
         }
     }
+    // `#1#` is the probability. Chance odds take the next slots. Counters
+    // follow, in chips, mult, xmult, dollars order.
+    let mut slot = 2 + chance_count(j);
+    for stat in Stat::each() {
+        if joker_uses_stat(j, stat) {
+            lines.push(currently_line(stat, slot));
+            slot += 1;
+        }
+    }
     lines
+}
+
+fn chance_count(j: &CustomJoker) -> u32 {
+    j.rules
+        .iter()
+        .flat_map(|r| &r.conditions)
+        .filter(|c| matches!(c, Condition::Chance { .. }))
+        .count() as u32
+}
+
+fn joker_uses_stat(j: &CustomJoker, stat: Stat) -> bool {
+    j.rules
+        .iter()
+        .flat_map(|r| &r.effects)
+        .any(|e| e.scale_stat() == Some(stat))
 }
 
 fn trigger_phrase(t: Trigger) -> &'static str {
@@ -688,6 +1345,7 @@ fn trigger_phrase(t: Trigger) -> &'static str {
         Trigger::CardDiscarded => "when a card is discarded",
         Trigger::BlindSelected => "when a blind is selected",
         Trigger::EndOfRound => "at end of round",
+        Trigger::BeforeScoring => "before the hand scores",
     }
 }
 
@@ -706,6 +1364,121 @@ fn describe_effect(e: &Effect) -> String {
         Effect::Repetitions { amount } => {
             let word = if *amount == 1 { "time" } else { "times" };
             format!("Retrigger {{C:attention}}{amount}{{}} {word}")
+        }
+        Effect::Grow { stat, amount } => match stat {
+            Stat::Chips => format!(
+                "This Joker gains {{C:chips}}{}{{}} Chips",
+                signed_amount(*amount)
+            ),
+            Stat::Mult => format!(
+                "This Joker gains {{C:mult}}{}{{}} Mult",
+                signed_amount(*amount)
+            ),
+            Stat::Xmult => {
+                let word = if *amount < 0.0 { "loses" } else { "gains" };
+                format!(
+                    "This Joker {word} {{X:mult,C:white}}X{}{{}} Mult",
+                    format_number(amount.abs())
+                )
+            }
+            Stat::Dollars => format!(
+                "This Joker gains {{C:money}}{}{{}}",
+                signed_dollars(*amount)
+            ),
+        },
+        Effect::Reset { stat } => match stat {
+            Stat::Chips => "Resets its {C:chips}Chips{}".into(),
+            Stat::Mult => "Resets its {C:mult}Mult{}".into(),
+            Stat::Xmult => "Resets its {X:mult,C:white}XMult{}".into(),
+            Stat::Dollars => "Resets its {C:money}money{}".into(),
+        },
+        Effect::GiveStored { stat } => match stat {
+            Stat::Chips => "Gives its {C:chips}Chips{}".into(),
+            Stat::Mult => "Gives its {C:mult}Mult{}".into(),
+            Stat::Xmult => "Gives its {X:mult,C:white}XMult{}".into(),
+            Stat::Dollars => "Gives its {C:money}money{}".into(),
+        },
+    }
+}
+
+fn currently_line(stat: Stat, slot: u32) -> String {
+    match stat {
+        Stat::Chips => {
+            format!("{{C:inactive}}(Currently {{C:chips}}+#{slot}#{{C:inactive}} Chips){{}}")
+        }
+        Stat::Mult => {
+            format!("{{C:inactive}}(Currently {{C:mult}}+#{slot}#{{C:inactive}} Mult){{}}")
+        }
+        Stat::Xmult => {
+            format!("{{C:inactive}}(Currently {{X:mult,C:white}}X#{slot}#{{C:inactive}} Mult){{}}")
+        }
+        Stat::Dollars => {
+            format!("{{C:inactive}}(Currently {{C:money}}$#{slot}#{{C:inactive}}){{}}")
+        }
+    }
+}
+
+fn auto_consumable_description(c: &CustomConsumable) -> Vec<String> {
+    c.actions.iter().map(|a| describe_action(c, a)).collect()
+}
+
+fn describe_action(c: &CustomConsumable, a: &Action) -> String {
+    let n = c.select.max;
+    match a {
+        Action::Enhance { enhancement } => format!(
+            "Enhances up to {{C:attention}}{n}{{}} selected cards to {{C:attention}}{}{{}}",
+            enhancement.display_name(n != 1)
+        ),
+        Action::SetSuit { suit } => format!(
+            "Converts up to {{C:attention}}{n}{{}} selected cards to {{C:attention}}{}{{}}",
+            suit.as_str()
+        ),
+        Action::RankUp { amount } => format!(
+            "Increases the rank of up to {{C:attention}}{n}{{}} selected cards by {{C:attention}}{amount}{{}}"
+        ),
+        Action::AddSeal { seal } => format!(
+            "Adds a {{C:attention}}{} Seal{{}} to up to {{C:attention}}{n}{{}} selected cards",
+            seal.as_str()
+        ),
+        Action::AddEdition { edition, target } => match target {
+            EditionTarget::Selected => format!(
+                "Adds {{C:attention}}{}{{}} to up to {{C:attention}}{n}{{}} selected cards",
+                edition.display_name()
+            ),
+            EditionTarget::RandomJoker => format!(
+                "Adds {{C:attention}}{}{{}} to a random Joker",
+                edition.display_name()
+            ),
+        },
+        Action::DestroySelected => {
+            format!("Destroys up to {{C:attention}}{n}{{}} selected cards")
+        }
+        Action::CopySelected { copies } => format!(
+            "Creates {{C:attention}}{copies}{{}} copies of up to {{C:attention}}{n}{{}} selected cards"
+        ),
+        Action::Money { amount } => {
+            if *amount < 0.0 {
+                format!("Loses {{C:money}}${}{{}}", format_number(-amount))
+            } else {
+                format!("Gives {{C:money}}${}{{}}", format_number(*amount))
+            }
+        }
+        Action::DoubleMoney { max } => {
+            format!("Doubles your money, up to {{C:money}}${max}{{}}")
+        }
+        Action::LevelUpHand { hand, levels } => {
+            let name = match hand {
+                LevelHand::MostPlayed(_) => "most played hand",
+                LevelHand::Hand(h) => h.as_str(),
+            };
+            format!("Levels up {{C:attention}}{name}{{}} by {{C:attention}}{levels}{{}}")
+        }
+        Action::Create { set, count } => {
+            if *count == 1 {
+                format!("Creates a random {{C:attention}}{set}{{}}")
+            } else {
+                format!("Creates up to {{C:attention}}{count}{{}} random {{C:attention}}{set}{{}}")
+            }
         }
     }
 }
@@ -858,6 +1631,16 @@ struct Bucket {
     has_dollars: bool,
     reps: u32,
     has_reps: bool,
+    /// Grow / reset / give_stored in rule order. Not collapsed, so a grow
+    /// that sits before a give is applied first.
+    ops: Vec<ScaleOp>,
+}
+
+#[derive(Clone, Debug)]
+enum ScaleOp {
+    Grow(Stat, f64),
+    Reset(Stat),
+    Give(Stat),
 }
 
 impl Bucket {
@@ -875,9 +1658,20 @@ impl Bucket {
             has_dollars: false,
             reps: 0,
             has_reps: false,
+            ops: Vec::new(),
         };
         b.absorb(rule);
         b
+    }
+
+    fn has_mutate(&self) -> bool {
+        self.ops
+            .iter()
+            .any(|op| matches!(op, ScaleOp::Grow(_, _) | ScaleOp::Reset(_)))
+    }
+
+    fn has_give(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, ScaleOp::Give(_)))
     }
 
     fn absorb(&mut self, rule: &Rule) {
@@ -906,6 +1700,9 @@ impl Bucket {
                     self.reps = self.reps.saturating_add(*amount);
                     self.has_reps = true;
                 }
+                Effect::Grow { stat, amount } => self.ops.push(ScaleOp::Grow(*stat, *amount)),
+                Effect::Reset { stat } => self.ops.push(ScaleOp::Reset(*stat)),
+                Effect::GiveStored { stat } => self.ops.push(ScaleOp::Give(*stat)),
             }
         }
     }
@@ -1003,7 +1800,85 @@ fn context_test(t: Trigger) -> &'static str {
         Trigger::RetriggerScored => "context.repetition and context.cardarea == G.play",
         Trigger::CardDiscarded => "context.discard",
         Trigger::BlindSelected => "context.setting_blind",
-        Trigger::EndOfRound => "false",
+        Trigger::BeforeScoring => "context.before",
+        Trigger::EndOfRound => {
+            "context.end_of_round and context.main_eval and not context.blueprint"
+        }
+    }
+}
+
+fn stat_colour(stat: Stat) -> &'static str {
+    match stat {
+        Stat::Chips => "G.C.CHIPS",
+        Stat::Mult | Stat::Xmult => "G.C.MULT",
+        Stat::Dollars => "G.C.MONEY",
+    }
+}
+
+fn emit_under_conds(
+    buf: &mut Buf,
+    indent: usize,
+    b: &Bucket,
+    seed_prefix: &str,
+    emit: impl FnOnce(&mut Buf, usize),
+) {
+    if b.conditions.is_empty() {
+        emit(buf, indent);
+    } else {
+        buf.line(indent, &format!("if {} then", conds_src(b, seed_prefix)));
+        emit(buf, indent + 1);
+        buf.line(indent, "end");
+    }
+}
+
+fn emit_mutate(buf: &mut Buf, indent: usize, b: &Bucket, j: &CustomJoker) {
+    for op in &b.ops {
+        match op {
+            ScaleOp::Grow(stat, amount) => {
+                let field = stat.extra_field();
+                buf.line(
+                    indent,
+                    &format!(
+                        "card.ability.extra.{field} = card.ability.extra.{field} + {}",
+                        lua_amount(*amount)
+                    ),
+                );
+                buf.line(indent, "ret.message = localize('k_upgrade_ex')");
+                buf.line(indent, &format!("ret.colour = {}", stat_colour(*stat)));
+            }
+            ScaleOp::Reset(stat) => {
+                let field = stat.extra_field();
+                let start = j.stored.get(*stat).unwrap_or(0.0);
+                buf.line(
+                    indent,
+                    &format!("card.ability.extra.{field} = {}", lua_amount(start)),
+                );
+                buf.line(indent, "ret.message = localize('k_reset')");
+                buf.line(indent, &format!("ret.colour = {}", stat_colour(*stat)));
+            }
+            ScaleOp::Give(_) => {}
+        }
+    }
+}
+
+fn emit_give(buf: &mut Buf, indent: usize, b: &Bucket) {
+    for op in &b.ops {
+        let ScaleOp::Give(stat) = op else {
+            continue;
+        };
+        let field = stat.extra_field();
+        buf.line(indent, "do");
+        buf.line(indent + 1, &format!("local v = card.ability.extra.{field}"));
+        let (guard, apply) = match stat {
+            Stat::Xmult => ("if v > 1 then", "ret.xmult = (ret.xmult or 1) * v"),
+            Stat::Chips => ("if v ~= 0 then", "ret.chips = (ret.chips or 0) + v"),
+            Stat::Mult => ("if v ~= 0 then", "ret.mult = (ret.mult or 0) + v"),
+            Stat::Dollars => ("if v ~= 0 then", "ret.dollars = (ret.dollars or 0) + v"),
+        };
+        buf.line(indent + 1, guard);
+        buf.line(indent + 2, apply);
+        buf.line(indent + 1, "end");
+        buf.line(indent, "end");
     }
 }
 
@@ -1037,11 +1912,25 @@ fn emit_score_effects(buf: &mut Buf, indent: usize, b: &Bucket) {
     }
 }
 
-fn emit_calculate(buf: &mut Buf, groups: &[(Trigger, Vec<Bucket>)], seed_prefix: &str) {
+fn emit_calculate(
+    buf: &mut Buf,
+    groups: &[(Trigger, Vec<Bucket>)],
+    seed_prefix: &str,
+    j: &CustomJoker,
+) {
     buf.line(1, "calculate = function(self, card, context)");
     for (trigger, buckets) in groups {
-        if *trigger == Trigger::EndOfRound {
+        let mutate = buckets.iter().any(Bucket::has_mutate);
+        if *trigger == Trigger::EndOfRound && !mutate {
             continue;
+        }
+        if *trigger != Trigger::EndOfRound && *trigger != Trigger::RetriggerScored && !mutate {
+            let any_score = buckets
+                .iter()
+                .any(|b| b.has_chips || b.has_mult || b.has_xmult || b.has_dollars || b.has_give());
+            if !any_score && buckets.iter().all(|b| !b.has_reps) {
+                continue;
+            }
         }
         buf.line(2, &format!("if {} then", context_test(*trigger)));
         let inner = if trigger.needs_card() { 4 } else { 3 };
@@ -1052,24 +1941,35 @@ fn emit_calculate(buf: &mut Buf, groups: &[(Trigger, Vec<Bucket>)], seed_prefix:
         if *trigger == Trigger::RetriggerScored {
             buf.line(inner, "local reps = 0");
             for b in buckets {
-                if b.conditions.is_empty() {
-                    buf.line(inner, &format!("reps = reps + {}", b.reps));
-                } else {
-                    buf.line(inner, &format!("if {} then", conds_src(b, seed_prefix)));
-                    buf.line(inner + 1, &format!("reps = reps + {}", b.reps));
-                    buf.line(inner, "end");
-                }
+                emit_under_conds(buf, inner, b, seed_prefix, |buf, at| {
+                    buf.line(at, &format!("reps = reps + {}", b.reps));
+                });
             }
             buf.line(inner, "if reps > 0 then return { repetitions = reps } end");
         } else {
             buf.line(inner, "local ret = {}");
-            for b in buckets {
-                if b.conditions.is_empty() {
-                    emit_score_effects(buf, inner, b);
-                } else {
-                    buf.line(inner, &format!("if {} then", conds_src(b, seed_prefix)));
-                    emit_score_effects(buf, inner + 1, b);
+            if mutate {
+                // end_of_round already requires `not context.blueprint`.
+                let guard = *trigger != Trigger::EndOfRound;
+                if guard {
+                    buf.line(inner, "if not context.blueprint then");
+                }
+                let at = if guard { inner + 1 } else { inner };
+                for b in buckets {
+                    emit_under_conds(buf, at, b, seed_prefix, |buf, line| {
+                        emit_mutate(buf, line, b, j);
+                    });
+                }
+                if guard {
                     buf.line(inner, "end");
+                }
+            }
+            if *trigger != Trigger::EndOfRound {
+                for b in buckets {
+                    emit_under_conds(buf, inner, b, seed_prefix, |buf, at| {
+                        emit_score_effects(buf, at, b);
+                        emit_give(buf, at, b);
+                    });
                 }
             }
             buf.line(inner, "if next(ret) then return ret end");
@@ -1082,20 +1982,37 @@ fn emit_calculate(buf: &mut Buf, groups: &[(Trigger, Vec<Bucket>)], seed_prefix:
     buf.line(1, "end,");
 }
 
+fn bucket_pays(b: &Bucket) -> bool {
+    b.has_dollars
+        || b.ops
+            .iter()
+            .any(|op| matches!(op, ScaleOp::Give(Stat::Dollars)))
+}
+
 fn emit_dollar_bonus(buf: &mut Buf, buckets: &[Bucket], seed_prefix: &str) {
     buf.line(1, "calc_dollar_bonus = function(self, card)");
     buf.line(2, "local d = 0");
     for b in buckets {
-        if b.conditions.is_empty() {
-            buf.line(2, &format!("d = d + {}", lua_amount(b.dollars)));
-        } else {
-            buf.line(2, &format!("if {} then", conds_src(b, seed_prefix)));
-            buf.line(3, &format!("d = d + {}", lua_amount(b.dollars)));
-            buf.line(2, "end");
+        if !bucket_pays(b) {
+            continue;
         }
+        emit_under_conds(buf, 2, b, seed_prefix, |buf, at| {
+            if b.has_dollars {
+                buf.line(at, &format!("d = d + {}", lua_amount(b.dollars)));
+            }
+            for op in &b.ops {
+                if matches!(op, ScaleOp::Give(Stat::Dollars)) {
+                    buf.line(at, "do");
+                    buf.line(at + 1, "local v = card.ability.extra.s_dollars");
+                    buf.line(at + 1, "if v ~= 0 then");
+                    buf.line(at + 2, "d = d + v");
+                    buf.line(at + 1, "end");
+                    buf.line(at, "end");
+                }
+            }
+        });
     }
-    // `~= 0` so a negative payout still returns. The spec's `d > 0` is the
-    // positive case of the same function.
+    // Positive payout matches the spec snippet. A zero total returns nothing.
     buf.line(2, "if d > 0 then return d end");
     buf.line(1, "end,");
 }
@@ -1125,7 +2042,10 @@ fn emit_joker(buf: &mut Buf, m: &CreatorMod, j: &CustomJoker) {
     }
     buf.line(2, "},");
     buf.line(1, "},");
-    buf.line(1, &format!("rarity = {},", j.rarity));
+    buf.line(
+        1,
+        &format!("rarity = {},", rarity_lua(&m.prefix, &j.rarity)),
+    );
     buf.line(1, &format!("cost = {},", j.cost));
     buf.line(1, &format!("atlas = {},", lua_quote(&atlas)));
     buf.line(1, "pos = { x = 0, y = 0 },");
@@ -1144,37 +2064,78 @@ fn emit_joker(buf: &mut Buf, m: &CreatorMod, j: &CustomJoker) {
     buf.line(1, "unlocked = true,");
     buf.line(1, "discovered = true,");
 
-    let (chances, _) = chance_table(j);
-    if !chances.is_empty() {
-        let odds = chances
-            .iter()
-            .enumerate()
-            .map(|(i, n)| format!("odds_{} = {n}", i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        buf.line(1, &format!("config = {{ extra = {{ {odds} }} }},"));
-        let vars = (1..=chances.len())
-            .map(|i| format!("card.ability.extra.odds_{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        buf.line(1, "loc_vars = function(self, info_queue, card)");
+    let extra = extra_fields(j);
+    if !extra.is_empty() {
         buf.line(
-            2,
-            &format!("return {{ vars = {{ G.GAME.probabilities.normal or 1, {vars} }} }}"),
+            1,
+            &format!("config = {{ extra = {{ {} }} }},", extra.join(", ")),
         );
+    }
+    let vars = loc_var_exprs(j);
+    if !vars.is_empty() {
+        buf.line(1, "loc_vars = function(self, info_queue, card)");
+        buf.line(2, &format!("return {{ vars = {{ {} }} }}", vars.join(", ")));
         buf.line(1, "end,");
     }
 
     let groups = merge_rules(j);
     let seed_prefix = format!("{}_{}", m.prefix, j.key);
-    let has_calc = groups.iter().any(|(t, _)| *t != Trigger::EndOfRound);
+    let has_calc = groups.iter().any(|(t, buckets)| {
+        if *t == Trigger::EndOfRound {
+            buckets.iter().any(Bucket::has_mutate)
+        } else {
+            true
+        }
+    });
     if has_calc {
-        emit_calculate(buf, &groups, &seed_prefix);
+        emit_calculate(buf, &groups, &seed_prefix, j);
     }
-    if let Some((_, buckets)) = groups.iter().find(|(t, _)| *t == Trigger::EndOfRound) {
+    if let Some((_, buckets)) = groups.iter().find(|(t, _)| *t == Trigger::EndOfRound)
+        && buckets.iter().any(bucket_pays)
+    {
         emit_dollar_bonus(buf, buckets, &seed_prefix);
     }
     buf.line(0, "}");
+}
+
+fn rarity_lua(prefix: &str, rarity: &JokerRarity) -> String {
+    match rarity {
+        JokerRarity::Vanilla(n) => n.to_string(),
+        JokerRarity::Custom(key) => lua_quote(&format!("{prefix}_{key}")),
+    }
+}
+
+fn extra_fields(j: &CustomJoker) -> Vec<String> {
+    let (chances, _) = chance_table(j);
+    let mut parts = Vec::new();
+    for (i, n) in chances.iter().enumerate() {
+        parts.push(format!("odds_{} = {n}", i + 1));
+    }
+    for stat in Stat::each() {
+        if let Some(v) = j.stored.get(stat) {
+            parts.push(format!("{} = {}", stat.extra_field(), lua_amount(v)));
+        }
+    }
+    parts
+}
+
+fn loc_var_exprs(j: &CustomJoker) -> Vec<String> {
+    let (chances, _) = chance_table(j);
+    let mut rest = Vec::new();
+    for i in 1..=chances.len() {
+        rest.push(format!("card.ability.extra.odds_{i}"));
+    }
+    for stat in Stat::each() {
+        if joker_uses_stat(j, stat) {
+            rest.push(format!("card.ability.extra.{}", stat.extra_field()));
+        }
+    }
+    if rest.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec!["G.GAME.probabilities.normal or 1".to_string()];
+    out.append(&mut rest);
+    out
 }
 
 fn lua_bool(v: bool) -> &'static str {
@@ -1183,7 +2144,7 @@ fn lua_bool(v: bool) -> &'static str {
 
 fn warnings_for(m: &CreatorMod) -> Vec<String> {
     let mut w = Vec::new();
-    if m.jokers.is_empty() {
+    if m.jokers.is_empty() && m.consumables.is_empty() {
         w.push("mod: no jokers".into());
     }
     for (i, j) in m.jokers.iter().enumerate() {
@@ -1192,6 +2153,11 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
         }
         if !j.has_art {
             w.push(format!("jokers[{i}]: no art"));
+        }
+    }
+    for (i, c) in m.consumables.iter().enumerate() {
+        if !c.has_art {
+            w.push(format!("consumables[{i}]: no art"));
         }
     }
     w
@@ -1224,15 +2190,388 @@ fn manifest_json(m: &CreatorMod) -> Result<String> {
     Ok(serde_json::to_string_pretty(&manifest)?)
 }
 
+fn emit_rarity(buf: &mut Buf, r: &CustomRarity) {
+    buf.line(0, "SMODS.Rarity {");
+    buf.line(1, &format!("key = {},", lua_quote(&r.key)));
+    buf.line(1, "loc_txt = {");
+    buf.line(2, &format!("name = {},", lua_quote(&r.name)));
+    buf.line(1, "},");
+    buf.line(
+        1,
+        &format!("badge_colour = HEX({}),", lua_quote(&r.badge_colour)),
+    );
+    buf.line(1, &format!("default_weight = {},", format_number(r.weight)));
+    buf.line(1, "pools = { [\"Joker\"] = true },");
+    buf.line(0, "}");
+}
+
+fn emit_consumable_type(buf: &mut Buf, t: &CustomConsumableType) {
+    buf.line(0, "SMODS.ConsumableType {");
+    buf.line(1, &format!("key = {},", lua_quote(&t.key)));
+    buf.line(1, "loc_txt = {");
+    buf.line(2, &format!("name = {},", lua_quote(&t.name)));
+    buf.line(
+        2,
+        &format!("collection = {},", lua_quote(&format!("{} Cards", t.name))),
+    );
+    buf.line(1, "},");
+    buf.line(
+        1,
+        &format!("primary_colour = HEX({}),", lua_quote(&t.primary_colour)),
+    );
+    buf.line(
+        1,
+        &format!(
+            "secondary_colour = HEX({}),",
+            lua_quote(&t.secondary_colour)
+        ),
+    );
+    buf.line(1, &format!("shop_rate = {},", format_number(t.shop_rate)));
+    buf.line(0, "}");
+}
+
+fn emit_loc_text(buf: &mut Buf, name: &str, lines: &[String]) {
+    buf.line(1, "loc_txt = {");
+    buf.line(2, &format!("name = {},", lua_quote(name)));
+    buf.line(2, "text = {");
+    if lines.is_empty() {
+        buf.line(3, "\"\",");
+    } else {
+        for line in lines {
+            buf.line(3, &format!("{},", lua_quote(line)));
+        }
+    }
+    buf.line(2, "},");
+    buf.line(1, "},");
+}
+
+fn consumable_needs_flip(c: &CustomConsumable) -> bool {
+    c.actions.iter().any(Action::needs_selection)
+}
+
+fn emit_consumable(buf: &mut Buf, m: &CreatorMod, c: &CustomConsumable) {
+    let atlas = format!("c_{}", c.key);
+    buf.line(
+        0,
+        &format!(
+            "SMODS.Atlas {{ key = {}, path = {}, px = 71, py = 95 }}",
+            lua_quote(&atlas),
+            lua_quote(&format!("{atlas}.png"))
+        ),
+    );
+    buf.line(0, "");
+    buf.line(0, "SMODS.Consumable {");
+    buf.line(1, &format!("key = {},", lua_quote(&c.key)));
+    buf.line(1, &format!("set = {},", lua_quote(&c.set)));
+    emit_loc_text(buf, &c.name, &c.description);
+    buf.line(1, &format!("cost = {},", c.cost));
+    buf.line(1, &format!("atlas = {},", lua_quote(&atlas)));
+    buf.line(1, "pos = { x = 0, y = 0 },");
+    buf.line(1, "unlocked = true,");
+    buf.line(1, "discovered = true,");
+    buf.line(1, "config = { extra = {} },");
+    buf.line(1, "loc_vars = function(self, info_queue, card)");
+    buf.line(2, "return { vars = {} }");
+    buf.line(1, "end,");
+    emit_can_use(buf, c);
+    emit_use(buf, m, c);
+    buf.line(0, "}");
+}
+
+fn emit_can_use(buf: &mut Buf, c: &CustomConsumable) {
+    buf.line(1, "can_use = function(self, card)");
+    if c.select.max > 0 {
+        buf.line(
+            2,
+            "local n = (G.hand and G.hand.highlighted and #G.hand.highlighted) or 0",
+        );
+        buf.line(
+            2,
+            &format!(
+                "if n < {} or n > {} then return false end",
+                c.select.min, c.select.max
+            ),
+        );
+    } else if c.actions.iter().any(|a| matches!(a, Action::Create { .. })) {
+        let needs_joker = c
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Create { set, .. } if set == "Joker"));
+        let needs_cons = c
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Create { set, .. } if set != "Joker"));
+        if needs_joker {
+            buf.line(
+                2,
+                "local jroom = (G.jokers and G.jokers.config and G.jokers.cards and (G.jokers.config.card_limit - #G.jokers.cards)) or 0",
+            );
+            buf.line(2, "if jroom < 1 then return false end");
+        }
+        if needs_cons {
+            buf.line(
+                2,
+                "local croom = (G.consumeables and G.consumeables.config and G.consumeables.cards and (G.consumeables.config.card_limit - #G.consumeables.cards)) or 0",
+            );
+            buf.line(2, "if croom < 1 then return false end");
+        }
+    }
+    buf.line(2, "return true");
+    buf.line(1, "end,");
+}
+
+fn emit_use(buf: &mut Buf, m: &CreatorMod, c: &CustomConsumable) {
+    let seed = format!("{}_{}", m.prefix, c.key);
+    buf.line(1, "use = function(self, card, area, copier)");
+    buf.line(2, "local highlighted = {}");
+    buf.line(2, "if G.hand and G.hand.highlighted then");
+    buf.line(3, "for i = 1, #G.hand.highlighted do");
+    buf.line(4, "highlighted[i] = G.hand.highlighted[i]");
+    buf.line(3, "end");
+    buf.line(2, "end");
+    emit_event(buf, "0.2", |buf| {
+        buf.line(4, "card:juice_up(0.3, 0.5)");
+    });
+    if consumable_needs_flip(c) {
+        emit_event(buf, "0.15", |buf| {
+            buf.line(4, "for i = 1, #highlighted do");
+            buf.line(5, "local c = highlighted[i]");
+            buf.line(5, "if c then");
+            buf.line(6, "c:flip()");
+            buf.line(6, "c:juice_up(0.3, 0.3)");
+            buf.line(5, "end");
+            buf.line(4, "end");
+        });
+    }
+    emit_event(buf, "0.15", |buf| {
+        for action in &c.actions {
+            emit_action(buf, 4, action, &seed);
+        }
+    });
+    if consumable_needs_flip(c) {
+        emit_event(buf, "0.15", |buf| {
+            buf.line(4, "for i = 1, #highlighted do");
+            buf.line(5, "local c = highlighted[i]");
+            buf.line(
+                5,
+                "if c and not c.destroyed and not c.shattered and not c.removed then",
+            );
+            buf.line(6, "c:flip()");
+            buf.line(5, "end");
+            buf.line(4, "end");
+        });
+    }
+    buf.line(1, "end,");
+}
+
+fn emit_event(buf: &mut Buf, delay: &str, body: impl FnOnce(&mut Buf)) {
+    buf.line(2, "G.E_MANAGER:add_event(Event({");
+    buf.line(3, "trigger = \"after\",");
+    buf.line(3, &format!("delay = {delay},"));
+    buf.line(3, "func = function()");
+    body(buf);
+    buf.line(4, "return true");
+    buf.line(3, "end");
+    buf.line(2, "}))");
+}
+
+fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
+    match action {
+        Action::Enhance { enhancement } => {
+            emit_for_selected(buf, indent, |buf, at| {
+                buf.line(
+                    at,
+                    &format!("c:set_ability(G.P_CENTERS.{})", enhancement.center_key()),
+                );
+            });
+        }
+        Action::SetSuit { suit } => {
+            emit_for_selected(buf, indent, |buf, at| {
+                buf.line(
+                    at,
+                    &format!("assert(SMODS.change_base(c, {}))", lua_quote(suit.as_str())),
+                );
+            });
+        }
+        Action::RankUp { amount } => {
+            emit_for_selected(buf, indent, |buf, at| {
+                buf.line(at, &format!("assert(SMODS.modify_rank(c, {amount}))"));
+            });
+        }
+        Action::AddSeal { seal } => {
+            emit_for_selected(buf, indent, |buf, at| {
+                buf.line(
+                    at,
+                    &format!("c:set_seal({}, nil, true)", lua_quote(seal.as_str())),
+                );
+            });
+        }
+        Action::AddEdition { edition, target } => match target {
+            EditionTarget::Selected => {
+                emit_for_selected(buf, indent, |buf, at| {
+                    buf.line(at, &format!("c:set_edition({}, true)", edition.lua_table()));
+                });
+            }
+            EditionTarget::RandomJoker => {
+                buf.line(indent, "do");
+                buf.line(
+                    indent + 1,
+                    "if G.jokers and G.jokers.cards and #G.jokers.cards > 0 then",
+                );
+                buf.line(
+                    indent + 2,
+                    &format!(
+                        "local j = pseudorandom_element(G.jokers.cards, pseudoseed({}))",
+                        lua_quote(&format!("{seed}_edition"))
+                    ),
+                );
+                buf.line(indent + 2, "if j then");
+                buf.line(
+                    indent + 3,
+                    &format!("j:set_edition({}, true)", edition.lua_table()),
+                );
+                buf.line(indent + 3, "j:juice_up(0.3, 0.5)");
+                buf.line(indent + 2, "end");
+                buf.line(indent + 1, "end");
+                buf.line(indent, "end");
+            }
+        },
+        Action::DestroySelected => {
+            buf.line(indent, "SMODS.destroy_cards(highlighted)");
+        }
+        Action::CopySelected { copies } => {
+            buf.line(indent, &format!("for _copy = 1, {copies} do"));
+            emit_for_selected(buf, indent + 1, |buf, at| {
+                buf.line(at, "G.playing_card = (G.playing_card or 0) + 1");
+                buf.line(at, "local copy = copy_card(c, nil, nil, G.playing_card)");
+                buf.line(at, "if copy then");
+                buf.line(at + 1, "copy:add_to_deck()");
+                buf.line(at + 1, "if G.deck and G.deck.config then");
+                buf.line(
+                    at + 2,
+                    "G.deck.config.card_limit = G.deck.config.card_limit + 1",
+                );
+                buf.line(at + 1, "end");
+                buf.line(at + 1, "if G.playing_cards then");
+                buf.line(at + 2, "G.playing_cards[#G.playing_cards + 1] = copy");
+                buf.line(at + 1, "end");
+                buf.line(at + 1, "if G.hand then");
+                buf.line(at + 2, "G.hand:emplace(copy)");
+                buf.line(at + 1, "end");
+                buf.line(at + 1, "copy:start_materialize()");
+                buf.line(at, "end");
+            });
+            buf.line(indent, "end");
+        }
+        Action::Money { amount } => {
+            buf.line(indent, &format!("ease_dollars({})", lua_amount(*amount)));
+        }
+        Action::DoubleMoney { max } => {
+            buf.line(indent, "do");
+            buf.line(indent + 1, "local have = (G.GAME and G.GAME.dollars) or 0");
+            buf.line(indent + 1, "if have < 0 then have = 0 end");
+            buf.line(
+                indent + 1,
+                &format!("if have > {max} then have = {max} end"),
+            );
+            buf.line(indent + 1, "ease_dollars(have)");
+            buf.line(indent, "end");
+        }
+        Action::LevelUpHand { hand, levels } => match hand {
+            LevelHand::Hand(h) => {
+                buf.line(
+                    indent,
+                    &format!(
+                        "level_up_hand(card, {}, nil, {levels})",
+                        lua_quote(h.as_str())
+                    ),
+                );
+            }
+            LevelHand::MostPlayed(_) => {
+                buf.line(indent, "do");
+                buf.line(indent + 1, "local best, best_n = \"High Card\", -1");
+                buf.line(indent + 1, "if G.GAME and G.GAME.hands then");
+                buf.line(indent + 2, "for k, v in pairs(G.GAME.hands) do");
+                buf.line(
+                    indent + 3,
+                    "if type(v) == \"table\" and type(v.played) == \"number\" and v.played > best_n then",
+                );
+                buf.line(indent + 4, "best = k");
+                buf.line(indent + 4, "best_n = v.played");
+                buf.line(indent + 3, "end");
+                buf.line(indent + 2, "end");
+                buf.line(indent + 1, "end");
+                buf.line(
+                    indent + 1,
+                    &format!("level_up_hand(card, best, nil, {levels})"),
+                );
+                buf.line(indent, "end");
+            }
+        },
+        Action::Create { set, count } => {
+            let area = if set == "Joker" {
+                "G.jokers"
+            } else {
+                "G.consumeables"
+            };
+            buf.line(indent, "do");
+            buf.line(indent + 1, &format!("local area = {area}"));
+            buf.line(indent + 1, "local room = 0");
+            buf.line(indent + 1, "if area and area.config and area.cards then");
+            buf.line(indent + 2, "room = area.config.card_limit - #area.cards");
+            buf.line(indent + 1, "end");
+            buf.line(indent + 1, "if room < 0 then room = 0 end");
+            buf.line(indent + 1, &format!("local n = math.min({count}, room)"));
+            buf.line(indent + 1, "for _i = 1, n do");
+            buf.line(
+                indent + 2,
+                &format!(
+                    "SMODS.add_card({{ set = {}, area = area, key_append = {} }})",
+                    lua_quote(set),
+                    lua_quote(seed)
+                ),
+            );
+            buf.line(indent + 1, "end");
+            buf.line(indent, "end");
+        }
+    }
+}
+
+fn emit_for_selected(buf: &mut Buf, indent: usize, body: impl FnOnce(&mut Buf, usize)) {
+    buf.line(indent, "for i = 1, #highlighted do");
+    buf.line(indent + 1, "local c = highlighted[i]");
+    buf.line(indent + 1, "if c then");
+    body(buf, indent + 2);
+    buf.line(indent + 1, "end");
+    buf.line(indent, "end");
+}
+
 fn generate(m: &CreatorMod) -> Result<GeneratedMod> {
     let mut buf = Buf { s: String::new() };
     buf.line(0, "-- made with Balatro Mod Menu's joker creator");
     buf.line(0, "");
-    for (i, j) in m.jokers.iter().enumerate() {
-        if i > 0 {
+    let mut started = false;
+    let mut sep = |buf: &mut Buf| {
+        if started {
             buf.line(0, "");
         }
+        started = true;
+    };
+    for r in &m.rarities {
+        sep(&mut buf);
+        emit_rarity(&mut buf, r);
+    }
+    for t in &m.consumable_types {
+        sep(&mut buf);
+        emit_consumable_type(&mut buf, t);
+    }
+    for j in &m.jokers {
+        sep(&mut buf);
         emit_joker(&mut buf, m, j);
+    }
+    for c in &m.consumables {
+        sep(&mut buf);
+        emit_consumable(&mut buf, m, c);
     }
     Ok(GeneratedMod {
         main_lua: buf.s,
@@ -1479,12 +2818,18 @@ impl Store {
             return Err(field_err("joker_key", "must match [a-z0-9_]{1,32}"));
         }
         let mut m = self.load(id)?;
-        let Some(j) = m.jokers.iter_mut().find(|j| j.key == joker_key) else {
-            return Err(Error::msg(format!("jokers: no joker with key {joker_key}")));
-        };
+        let joker_idx = m.jokers.iter().position(|j| j.key == joker_key);
+        let card_idx = m.consumables.iter().position(|c| c.key == joker_key);
+        if joker_idx.is_none() && card_idx.is_none() {
+            return Err(Error::msg(format!("no item with key {joker_key}")));
+        }
         let b1 = decode_png_b64("png1x", png1x)?;
         let b2 = decode_png_b64("png2x", png2x)?;
-        j.has_art = true;
+        if let Some(i) = joker_idx {
+            m.jokers[i].has_art = true;
+        } else if let Some(i) = card_idx {
+            m.consumables[i].has_art = true;
+        }
         m.updated_at = now_unix();
         let art = self.art_dir(id);
         std::fs::create_dir_all(&art)?;
@@ -1496,8 +2841,10 @@ impl Store {
 
     pub fn get_art(&self, id: &str, joker_key: &str) -> Result<Option<String>> {
         let m = self.load(id)?;
-        if !m.jokers.iter().any(|j| j.key == joker_key) {
-            return Err(Error::msg(format!("jokers: no joker with key {joker_key}")));
+        let known = m.jokers.iter().any(|j| j.key == joker_key)
+            || m.consumables.iter().any(|c| c.key == joker_key);
+        if !known {
+            return Err(Error::msg(format!("no item with key {joker_key}")));
         }
         let path = self.art_dir(id).join(format!("{joker_key}@2x.png"));
         match std::fs::read(&path) {
@@ -1658,20 +3005,40 @@ fn move_art(dir: &Path, from: &str, to: &str) -> Result<()> {
 
 /// Keys that still exist keep their files. Keys that disappeared are paired in
 /// order with keys that appeared (a rename). Leftover old keys lose their art.
+/// Jokers and consumables are paired separately so a new card doesn't take a
+/// renamed joker's art.
 fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Result<()> {
-    let old_jokers: &[CustomJoker] = old.map(|m| m.jokers.as_slice()).unwrap_or(&[]);
-    let old_keys: HashSet<&str> = old_jokers.iter().map(|j| j.key.as_str()).collect();
-    let new_keys: HashSet<&str> = new.jokers.iter().map(|j| j.key.as_str()).collect();
-    let removed: Vec<&str> = old_jokers
+    let old_jokers: Vec<&str> = old
+        .map(|m| m.jokers.iter().map(|j| j.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_jokers: Vec<&str> = new.jokers.iter().map(|j| j.key.as_str()).collect();
+    sync_key_group(art, &old_jokers, &new_jokers)?;
+    let old_cards: Vec<&str> = old
+        .map(|m| m.consumables.iter().map(|c| c.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_cards: Vec<&str> = new.consumables.iter().map(|c| c.key.as_str()).collect();
+    sync_key_group(art, &old_cards, &new_cards)?;
+    for j in &mut new.jokers {
+        j.has_art = art_exists(art, &j.key);
+    }
+    for c in &mut new.consumables {
+        c.has_art = art_exists(art, &c.key);
+    }
+    Ok(())
+}
+
+fn sync_key_group(art: &Path, old_keys: &[&str], new_keys: &[&str]) -> Result<()> {
+    let old_set: HashSet<&str> = old_keys.iter().copied().collect();
+    let new_set: HashSet<&str> = new_keys.iter().copied().collect();
+    let removed: Vec<&str> = old_keys
         .iter()
-        .map(|j| j.key.as_str())
-        .filter(|k| !new_keys.contains(k))
+        .copied()
+        .filter(|k| !new_set.contains(k))
         .collect();
-    let added: Vec<&str> = new
-        .jokers
+    let added: Vec<&str> = new_keys
         .iter()
-        .map(|j| j.key.as_str())
-        .filter(|k| !old_keys.contains(k))
+        .copied()
+        .filter(|k| !old_set.contains(k))
         .collect();
     let pairs = removed.len().min(added.len());
     for i in 0..pairs {
@@ -1679,9 +3046,6 @@ fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Resul
     }
     for key in removed.iter().skip(pairs) {
         remove_art(art, key)?;
-    }
-    for j in &mut new.jokers {
-        j.has_art = art_exists(art, &j.key);
     }
     Ok(())
 }
@@ -1714,6 +3078,21 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
         };
         files.push((format!("assets/1x/j_{}.png", j.key), b1));
         files.push((format!("assets/2x/j_{}.png", j.key), b2));
+    }
+    for c in &m.consumables {
+        let (p1, p2) = art_paths(art, &c.key);
+        let b1 = if p1.is_file() {
+            std::fs::read(&p1)?
+        } else {
+            placeholder_png(71, 95, &c.placeholder)?
+        };
+        let b2 = if p2.is_file() {
+            std::fs::read(&p2)?
+        } else {
+            placeholder_png(142, 190, &c.placeholder)?
+        };
+        files.push((format!("assets/1x/c_{}.png", c.key), b1));
+        files.push((format!("assets/2x/c_{}.png", c.key), b2));
     }
     Ok(files)
 }
@@ -1902,6 +3281,9 @@ mod tests {
             prefix: "myjokers".into(),
             badge_colour: "e5484d".into(),
             jokers: vec![joker("lucky_fan", vec![])],
+            rarities: vec![],
+            consumable_types: vec![],
+            consumables: vec![],
             created_at: 10,
             updated_at: 10,
         }
@@ -1911,7 +3293,7 @@ mod tests {
         CustomJoker {
             key: key.into(),
             name: "Lucky Fan".into(),
-            rarity: 1,
+            rarity: JokerRarity::Vanilla(1),
             cost: 5,
             blueprint_compat: true,
             eternal_compat: true,
@@ -1924,6 +3306,7 @@ mod tests {
                 glyph: "*".into(),
             },
             has_art: false,
+            stored: Stored::default(),
             rules,
         }
     }
@@ -2297,16 +3680,16 @@ p("unrelated", J.calculate(J, card, { before = true }))
             "jokers[2].cost: must be 1..50"
         );
         m.jokers[2].cost = 5;
-        m.jokers[0].rarity = 0;
+        m.jokers[0].rarity = JokerRarity::Vanilla(0);
         assert!(
             build(&m)
                 .unwrap_err()
                 .to_string()
                 .contains("jokers[0].rarity")
         );
-        m.jokers[0].rarity = 5;
+        m.jokers[0].rarity = JokerRarity::Vanilla(5);
         assert!(build(&m).unwrap_err().to_string().contains("must be 1..4"));
-        m.jokers[0].rarity = 1;
+        m.jokers[0].rarity = JokerRarity::Vanilla(1);
         m.jokers[0].rules = vec![rule(
             Trigger::HandScored,
             vec![Condition::CardSuit { suit: Suit::Hearts }],
@@ -2608,6 +3991,808 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert_eq!(&px[0..3], &[255, 0, 0]);
         let mid = ((h / 2) * w + (w / 2)) as usize * 3;
         assert_eq!(&px[mid..mid + 3], &[0, 0, 255]);
+    }
+
+    fn rarity(key: &str) -> CustomRarity {
+        CustomRarity {
+            key: key.into(),
+            name: "Mythic".into(),
+            badge_colour: "8a2be2".into(),
+            weight: 0.02,
+        }
+    }
+
+    fn card_type(key: &str) -> CustomConsumableType {
+        CustomConsumableType {
+            key: key.into(),
+            name: "Rune".into(),
+            primary_colour: "aa00ff".into(),
+            secondary_colour: "440066".into(),
+            shop_rate: 4.0,
+        }
+    }
+
+    fn card(key: &str, set: &str, select: (u8, u8), actions: Vec<Action>) -> CustomConsumable {
+        CustomConsumable {
+            key: key.into(),
+            name: "Gild".into(),
+            set: set.into(),
+            cost: 4,
+            description: vec![],
+            description_auto: true,
+            placeholder: Placeholder {
+                bg: "112233".into(),
+                fg: "FFEEDD".into(),
+                glyph: "*".into(),
+            },
+            has_art: false,
+            select: SelectRange {
+                min: select.0,
+                max: select.1,
+            },
+            actions,
+        }
+    }
+
+    fn must_err(m: &CreatorMod, needle: &str) {
+        let err = build(m).unwrap_err().to_string();
+        assert!(err.contains(needle), "expected {needle:?} in {err}");
+    }
+
+    #[test]
+    fn v1_project_json_still_loads() {
+        let raw = r#"{
+            "id": "my_jokers",
+            "name": "My Jokers",
+            "author": "ayedat",
+            "description": "desc",
+            "version": "1.0.0",
+            "prefix": "myjokers",
+            "badge_colour": "E5484D",
+            "created_at": 1,
+            "updated_at": 1,
+            "jokers": [{
+                "key": "lucky_fan",
+                "name": "Lucky Fan",
+                "rarity": 1,
+                "cost": 5,
+                "blueprint_compat": true,
+                "eternal_compat": true,
+                "perishable_compat": true,
+                "description": ["{C:mult}+4{} Mult"],
+                "description_auto": false,
+                "placeholder": {"bg": "111111", "fg": "E5484D", "glyph": "A"},
+                "has_art": false,
+                "rules": [{
+                    "trigger": "hand_scored",
+                    "conditions": [],
+                    "effects": [{"kind": "mult", "amount": 4}]
+                }]
+            }]
+        }"#;
+        let m: CreatorMod = serde_json::from_str(raw).unwrap();
+        assert!(m.rarities.is_empty());
+        assert!(m.consumable_types.is_empty());
+        assert!(m.consumables.is_empty());
+        assert_eq!(m.jokers[0].rarity, JokerRarity::Vanilla(1));
+        assert_eq!(m.jokers[0].stored, Stored::default());
+        let lua = build(&m).unwrap().main_lua;
+        assert!(lua.contains("rarity = 1,"));
+        assert!(!lua.contains("SMODS.Rarity"));
+        assert!(!lua.contains("SMODS.Consumable"));
+        assert_eq!(
+            serde_json::to_value(JokerRarity::Vanilla(2)).unwrap(),
+            serde_json::json!(2)
+        );
+        assert_eq!(
+            serde_json::to_value(JokerRarity::Custom("mythic".into())).unwrap(),
+            serde_json::json!("mythic")
+        );
+    }
+
+    #[test]
+    fn scaling_and_custom_rarity_are_emitted_and_blueprint_skips_grow() {
+        let mut m = sample("my_jokers");
+        m.rarities = vec![rarity("mythic")];
+        m.jokers[0].name = "Snowball".into();
+        m.jokers[0].rarity = JokerRarity::Custom("mythic".into());
+        m.jokers[0].description_auto = true;
+        m.jokers[0].stored = Stored {
+            chips: Some(0.0),
+            mult: Some(4.0),
+            xmult: Some(3.0),
+            dollars: Some(2.0),
+        };
+        m.jokers[0].rules = vec![
+            rule(
+                Trigger::HandScored,
+                vec![],
+                vec![
+                    Effect::Grow {
+                        stat: Stat::Mult,
+                        amount: 2.0,
+                    },
+                    Effect::GiveStored { stat: Stat::Mult },
+                    Effect::GiveStored { stat: Stat::Xmult },
+                    Effect::GiveStored { stat: Stat::Chips },
+                ],
+            ),
+            rule(
+                Trigger::BeforeScoring,
+                vec![],
+                vec![Effect::Grow {
+                    stat: Stat::Chips,
+                    amount: 5.0,
+                }],
+            ),
+            rule(
+                Trigger::CardScored,
+                vec![],
+                vec![Effect::Reset { stat: Stat::Mult }],
+            ),
+            rule(
+                Trigger::EndOfRound,
+                vec![],
+                vec![
+                    Effect::Grow {
+                        stat: Stat::Dollars,
+                        amount: 1.0,
+                    },
+                    Effect::GiveStored {
+                        stat: Stat::Dollars,
+                    },
+                ],
+            ),
+        ];
+        let lua = build(&m).unwrap().main_lua;
+        assert!(lua.contains("SMODS.Rarity {"));
+        assert!(lua.contains("key = \"mythic\""));
+        assert!(lua.contains("badge_colour = HEX(\"8A2BE2\")"));
+        assert!(lua.contains("default_weight = 0.02"));
+        assert!(lua.contains("pools = { [\"Joker\"] = true }"));
+        assert!(lua.contains("rarity = \"myjokers_mythic\""));
+        assert!(lua.contains("s_chips = 0"));
+        assert!(lua.contains("s_mult = 4"));
+        assert!(lua.contains("s_xmult = 3"));
+        assert!(lua.contains("s_dollars = 2"));
+        assert!(lua.contains("context.before"));
+        assert!(
+            lua.contains("context.end_of_round and context.main_eval and not context.blueprint")
+        );
+        assert!(lua.contains("if not context.blueprint then"));
+        assert!(lua.contains("localize('k_upgrade_ex')"));
+        assert!(lua.contains("localize('k_reset')"));
+        assert!(lua.contains("if v > 1 then"));
+        assert!(lua.contains("if v ~= 0 then"));
+        assert!(lua.contains("card.ability.extra.s_mult = card.ability.extra.s_mult + 2"));
+        assert!(lua.contains("card.ability.extra.s_mult = 4"));
+        assert!(lua.contains(
+            "G.GAME.probabilities.normal or 1, card.ability.extra.s_chips, card.ability.extra.s_mult, card.ability.extra.s_xmult, card.ability.extra.s_dollars"
+        ));
+        assert!(lua.contains("{C:inactive}(Currently {C:mult}+#3#{C:inactive} Mult)"));
+        assert!(lua.contains("This Joker gains {C:mult}+2{} Mult"));
+        syntax_check(&lua);
+        run_scaling(&lua);
+    }
+
+    fn run_scaling(source: &str) {
+        let Some(bin) = ["lua", "lua5.4", "lua5.1", "luajit"]
+            .into_iter()
+            .find(|b| tool_on_path(b))
+        else {
+            eprintln!("skipping scaling fake game; lua not on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.lua");
+        std::fs::write(&main, source).unwrap();
+        let harness = dir.path().join("harness.lua");
+        std::fs::write(&harness, SCALE_HARNESS).unwrap();
+        let out = std::process::Command::new(bin)
+            .arg(&harness)
+            .arg(&main)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "scaling run failed: {}\n{stdout}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for line in [
+            "rarity\tmyjokers_mythic",
+            "hand\tcolour=MULT,message=k_upgrade_ex,mult=6,xmult=3\ts_chips=0,s_dollars=2,s_mult=6,s_xmult=3",
+            "hand_bp\tmult=6,xmult=3\ts_chips=0,s_dollars=2,s_mult=6,s_xmult=3",
+            "before\tcolour=CHIPS,message=k_upgrade_ex\ts_chips=5,s_dollars=2,s_mult=6,s_xmult=3",
+            "before_bp\tnil\ts_chips=5,s_dollars=2,s_mult=6,s_xmult=3",
+            "hand2\tchips=5,colour=MULT,message=k_upgrade_ex,mult=8,xmult=3\ts_chips=5,s_dollars=2,s_mult=8,s_xmult=3",
+            "reset\tcolour=MULT,message=k_reset\ts_chips=5,s_dollars=2,s_mult=4,s_xmult=3",
+            "reset_bp\tnil\ts_chips=5,s_dollars=2,s_mult=4,s_xmult=3",
+            "eor\tcolour=MONEY,message=k_upgrade_ex\ts_chips=5,s_dollars=3,s_mult=4,s_xmult=3",
+            "pay\t3",
+            "eor_bp\tnil\ts_chips=5,s_dollars=3,s_mult=4,s_xmult=3",
+            "eor_nomain\tnil\ts_chips=5,s_dollars=3,s_mult=4,s_xmult=3",
+            "xskip\tchips=5,mult=4\ts_chips=5,s_dollars=3,s_mult=4,s_xmult=1",
+        ] {
+            assert!(
+                stdout.lines().any(|l| l == line),
+                "missing {line:?} in:\n{stdout}"
+            );
+        }
+    }
+
+    const SCALE_HARNESS: &str = r#"
+local J, R
+SMODS = {
+  Atlas = function() end,
+  Rarity = function(t) R = t end,
+  Joker = function(t) J = t end,
+  ConsumableType = function() end,
+  Consumable = function() end,
+}
+function localize(k) return k end
+G = {
+  play = "play", hand = "hand",
+  C = { CHIPS = "CHIPS", MULT = "MULT", MONEY = "MONEY" },
+  GAME = { probabilities = { normal = 1 }, current_round = { discards_left = 0 } },
+}
+dofile(arg[1])
+local card = { ability = { extra = {} } }
+for k, v in pairs(J.config.extra) do card.ability.extra[k] = v end
+local function show(t)
+  if t == nil then return "nil" end
+  if type(t) ~= "table" then return tostring(t) end
+  local o = {}
+  for k, v in pairs(t) do o[#o + 1] = k .. "=" .. tostring(v) end
+  table.sort(o)
+  return table.concat(o, ",")
+end
+local function extra()
+  local o = {}
+  for k, v in pairs(card.ability.extra) do o[#o + 1] = k .. "=" .. tostring(v) end
+  table.sort(o)
+  return table.concat(o, ",")
+end
+local function call(name, ctx)
+  print(name .. "\t" .. show(J.calculate(J, card, ctx)) .. "\t" .. extra())
+end
+print("rarity\t" .. tostring(J.rarity))
+assert(R.key == "mythic")
+assert(#J.loc_vars(J, {}, card).vars == 5)
+local pc = {}
+call("hand", { joker_main = true })
+call("hand_bp", { joker_main = true, blueprint = 1 })
+call("before", { before = true })
+call("before_bp", { before = true, blueprint = 1 })
+call("hand2", { joker_main = true })
+call("reset", { individual = true, cardarea = "play", other_card = pc })
+call("reset_bp", { individual = true, cardarea = "play", other_card = pc, blueprint = 1 })
+call("eor", { end_of_round = true, main_eval = true })
+print("pay\t" .. tostring(J.calc_dollar_bonus(J, card)))
+call("eor_bp", { end_of_round = true, main_eval = true, blueprint = 1 })
+call("eor_nomain", { end_of_round = true })
+card.ability.extra.s_xmult = 1
+call("xskip", { joker_main = true, blueprint = 1 })
+"#;
+
+    #[test]
+    fn consumable_runs_every_action_and_can_use_checks_selection() {
+        let mut m = sample("my_jokers");
+        m.jokers.clear();
+        m.consumable_types = vec![card_type("rune")];
+        m.consumables = vec![
+            card(
+                "kit",
+                "Tarot",
+                (1, 2),
+                vec![
+                    Action::Enhance {
+                        enhancement: Enhancement::Gold,
+                    },
+                    Action::SetSuit { suit: Suit::Hearts },
+                    Action::RankUp { amount: 2 },
+                    Action::AddSeal { seal: Seal::Gold },
+                    Action::AddEdition {
+                        edition: Edition::Foil,
+                        target: EditionTarget::Selected,
+                    },
+                    Action::CopySelected { copies: 1 },
+                    Action::DestroySelected,
+                    Action::Money { amount: 10.0 },
+                    Action::DoubleMoney { max: 20 },
+                    Action::LevelUpHand {
+                        hand: LevelHand::Hand(PokerHand::Flush),
+                        levels: 2,
+                    },
+                    Action::LevelUpHand {
+                        hand: LevelHand::MostPlayed(MostPlayedHand::MostPlayed),
+                        levels: 1,
+                    },
+                    Action::Create {
+                        set: "Joker".into(),
+                        count: 1,
+                    },
+                    Action::AddEdition {
+                        edition: Edition::Holo,
+                        target: EditionTarget::RandomJoker,
+                    },
+                ],
+            ),
+            card("cash", "rune", (0, 0), vec![Action::Money { amount: 10.0 }]),
+            card(
+                "summon",
+                "Spectral",
+                (0, 0),
+                vec![Action::Create {
+                    set: "Joker".into(),
+                    count: 1,
+                }],
+            ),
+        ];
+        let lua = build(&m).unwrap().main_lua;
+        for needle in [
+            "SMODS.ConsumableType {",
+            "key = \"rune\"",
+            "primary_colour = HEX(\"AA00FF\")",
+            "secondary_colour = HEX(\"440066\")",
+            "shop_rate = 4",
+            "collection = \"Rune Cards\"",
+            "SMODS.Atlas { key = \"c_kit\", path = \"c_kit.png\", px = 71, py = 95 }",
+            "SMODS.Consumable {",
+            "set = \"Tarot\"",
+            "set = \"rune\"",
+            "config = { extra = {} }",
+            "can_use = function(self, card)",
+            "use = function(self, card, area, copier)",
+            "G.E_MANAGER:add_event(Event({",
+            "card:juice_up(0.3, 0.5)",
+            "c:flip()",
+            "c:set_ability(G.P_CENTERS.m_gold)",
+            "assert(SMODS.change_base(c, \"Hearts\"))",
+            "assert(SMODS.modify_rank(c, 2))",
+            "c:set_seal(\"Gold\", nil, true)",
+            "c:set_edition({ foil = true }, true)",
+            "SMODS.destroy_cards(highlighted)",
+            "copy_card(c, nil, nil, G.playing_card)",
+            "G.hand:emplace(copy)",
+            "ease_dollars(10)",
+            "ease_dollars(have)",
+            "level_up_hand(card, \"Flush\", nil, 2)",
+            "level_up_hand(card, best, nil, 1)",
+            "SMODS.add_card({ set = \"Joker\", area = area, key_append = \"myjokers_kit\" })",
+            "j:set_edition({ holo = true }, true)",
+            "Enhances up to {C:attention}2{} selected cards to {C:attention}Gold Cards{}",
+            "Gives {C:money}$10{}",
+        ] {
+            assert!(lua.contains(needle), "missing {needle}");
+        }
+        syntax_check(&lua);
+        run_consumable(&lua);
+    }
+
+    fn run_consumable(source: &str) {
+        let Some(bin) = ["lua", "lua5.4", "lua5.1", "luajit"]
+            .into_iter()
+            .find(|b| tool_on_path(b))
+        else {
+            eprintln!("skipping consumable fake game; lua not on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.lua");
+        std::fs::write(&main, source).unwrap();
+        let harness = dir.path().join("harness.lua");
+        std::fs::write(&harness, CARD_HARNESS).unwrap();
+        let out = std::process::Command::new(bin)
+            .arg(&harness)
+            .arg(&main)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "consumable run failed: {}\n{stdout}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expect = [
+            "type\trune\t4",
+            "can_kit\t0\tfalse",
+            "can_kit\t1\ttrue",
+            "can_kit\t3\tfalse",
+            "can_cash\t0\ttrue",
+            "can_summon_full\tfalse",
+            "can_summon_room\ttrue",
+            "juice_self",
+            "flip",
+            "juice_card",
+            "set_ability:m_gold",
+            "change_base:Hearts:nil",
+            "modify_rank:2",
+            "set_seal:Gold:nil:true",
+            "set_edition:foil:true",
+            "copy_card:1",
+            "emplace",
+            "destroy:1",
+            "ease_dollars:10",
+            "ease_dollars:20",
+            "level_up_hand:Flush:2",
+            "level_up_hand:Flush:1",
+            "add_card:Joker:myjokers_kit",
+            "joker_edition:holo:true",
+            "joker_juice",
+        ];
+        for line in expect {
+            assert!(
+                stdout.lines().any(|l| l == line),
+                "missing {line:?} in:\n{stdout}"
+            );
+        }
+        assert!(
+            !stdout.lines().any(|l| l == "calculate_context"),
+            "destroy_cards already calculates context; use must not call it again:\n{stdout}"
+        );
+    }
+
+    const CARD_HARNESS: &str = r#"
+local cons, types = {}, {}
+SMODS = {
+  Atlas = function() end,
+  Rarity = function() end,
+  Joker = function() end,
+  ConsumableType = function(t) types[#types + 1] = t end,
+  Consumable = function(t) cons[#cons + 1] = t end,
+  change_base = function(_, suit, rank)
+    print("change_base:" .. tostring(suit) .. ":" .. tostring(rank))
+    return true
+  end,
+  modify_rank = function(_, amount)
+    print("modify_rank:" .. tostring(amount))
+    return true
+  end,
+  destroy_cards = function(cards)
+    print("destroy:" .. tostring(#cards))
+    if cards[1] then cards[1].destroyed = true end
+  end,
+  add_card = function(t)
+    print("add_card:" .. tostring(t.set) .. ":" .. tostring(t.key_append))
+  end,
+  calculate_context = function()
+    print("calculate_context")
+  end,
+}
+function localize(k) return k end
+function ease_dollars(n) print("ease_dollars:" .. tostring(n)) end
+function level_up_hand(_, hand, _, amount)
+  print("level_up_hand:" .. tostring(hand) .. ":" .. tostring(amount))
+end
+function copy_card(_, _, _, id)
+  print("copy_card:" .. tostring(id))
+  return {
+    add_to_deck = function() end,
+    start_materialize = function() end,
+  }
+end
+function pseudorandom_element(t) return t[1] end
+function pseudoseed(s) return s end
+function Event(t) return t end
+local events = {}
+local function playing()
+  return {
+    destroyed = false,
+    flip = function() print("flip") end,
+    juice_up = function() print("juice_card") end,
+    set_ability = function(_, a) print("set_ability:" .. tostring(a)) end,
+    set_seal = function(_, seal, silent, immediate)
+      print("set_seal:" .. tostring(seal) .. ":" .. tostring(silent) .. ":" .. tostring(immediate))
+    end,
+    set_edition = function(_, ed, immediate)
+      local name = "?"
+      if ed.foil then name = "foil" elseif ed.holo then name = "holo" elseif ed.polychrome then name = "polychrome" end
+      print("set_edition:" .. name .. ":" .. tostring(immediate))
+    end,
+  }
+end
+G = {
+  C = {},
+  GAME = {
+    dollars = 40,
+    hands = { ["High Card"] = { played = 1 }, Flush = { played = 9 }, Pair = { played = 3 } },
+    probabilities = { normal = 1 },
+  },
+  hand = {
+    highlighted = {},
+    emplace = function() print("emplace") end,
+  },
+  deck = { config = { card_limit = 52 } },
+  playing_cards = {},
+  playing_card = 0,
+  jokers = {
+    cards = {
+      {
+        set_edition = function(_, ed, immediate)
+          local name = ed.holo and "holo" or "?"
+          print("joker_edition:" .. name .. ":" .. tostring(immediate))
+        end,
+        juice_up = function() print("joker_juice") end,
+      },
+    },
+    config = { card_limit = 1 },
+  },
+  consumeables = { cards = { 1, 2 }, config = { card_limit = 2 } },
+  E_MANAGER = { add_event = function(_, e) events[#events + 1] = e end },
+  P_CENTERS = {
+    m_bonus = "m_bonus", m_mult = "m_mult", m_wild = "m_wild", m_glass = "m_glass",
+    m_steel = "m_steel", m_stone = "m_stone", m_gold = "m_gold", m_lucky = "m_lucky",
+  },
+}
+dofile(arg[1])
+print("type\t" .. types[1].key .. "\t" .. tostring(types[1].shop_rate))
+local function find(key)
+  for _, c in ipairs(cons) do if c.key == key then return c end end
+end
+local kit, cash, summon = find("kit"), find("cash"), find("summon")
+local function can(name, c, n)
+  G.hand.highlighted = {}
+  for i = 1, n do G.hand.highlighted[i] = playing() end
+  print(name .. "\t" .. tostring(n) .. "\t" .. tostring(c.can_use(c, {})))
+end
+can("can_kit", kit, 0)
+can("can_kit", kit, 1)
+can("can_kit", kit, 3)
+G.hand.highlighted = {}
+print("can_cash\t0\t" .. tostring(cash.can_use(cash, {})))
+print("can_summon_full\t" .. tostring(summon.can_use(summon, {})))
+G.jokers.config.card_limit = 5
+print("can_summon_room\t" .. tostring(summon.can_use(summon, {})))
+G.hand.highlighted = { playing() }
+events = {}
+kit.use(kit, { juice_up = function() print("juice_self") end }, nil, nil)
+for _, e in ipairs(events) do e.func() end
+"#;
+
+    #[test]
+    fn v2_validation_errors_name_the_field() {
+        let mut m = sample("my_jokers");
+        m.jokers[0].rules = vec![rule(
+            Trigger::HandScored,
+            vec![],
+            vec![Effect::Grow {
+                stat: Stat::Mult,
+                amount: 2.0,
+            }],
+        )];
+        must_err(&m, "jokers[0].stored.mult: must be set");
+        m.jokers[0].stored.mult = Some(f64::NAN);
+        must_err(&m, "jokers[0].stored.mult: must be a finite number");
+        m.jokers[0].stored.mult = Some(0.0);
+        m.jokers[0].rules[0].effects = vec![Effect::Grow {
+            stat: Stat::Mult,
+            amount: f64::INFINITY,
+        }];
+        must_err(
+            &m,
+            "jokers[0].rules[0].effects[0].amount: must be a finite number",
+        );
+
+        m.jokers[0].stored = Stored::default();
+        m.jokers[0].rules = vec![rule(
+            Trigger::RetriggerScored,
+            vec![],
+            vec![Effect::Grow {
+                stat: Stat::Mult,
+                amount: 1.0,
+            }],
+        )];
+        must_err(&m, "grow mult is not valid for retrigger_scored");
+        m.jokers[0].rules = vec![rule(
+            Trigger::CardHeld,
+            vec![],
+            vec![Effect::GiveStored {
+                stat: Stat::Dollars,
+            }],
+        )];
+        must_err(&m, "give_stored dollars is not valid for card_held");
+        m.jokers[0].rules = vec![rule(
+            Trigger::EndOfRound,
+            vec![],
+            vec![Effect::GiveStored { stat: Stat::Chips }],
+        )];
+        must_err(&m, "give_stored chips is not valid for end_of_round");
+        m.jokers[0].rules = vec![rule(
+            Trigger::BeforeScoring,
+            vec![],
+            vec![Effect::GiveStored { stat: Stat::Mult }],
+        )];
+        must_err(&m, "give_stored mult is not valid for before_scoring");
+        m.jokers[0].rules = vec![rule(
+            Trigger::BeforeScoring,
+            vec![Condition::CardSuit { suit: Suit::Hearts }],
+            vec![Effect::Grow {
+                stat: Stat::Chips,
+                amount: 1.0,
+            }],
+        )];
+        must_err(&m, "card_suit is not valid for before_scoring");
+
+        m.jokers[0].rules = vec![];
+        m.jokers[0].rarity = JokerRarity::Custom("nope".into());
+        must_err(
+            &m,
+            "rarities[0]: cannot remove rarity \"nope\" while jokers[0].rarity uses it",
+        );
+        m.rarities = vec![rarity("mythic")];
+        m.jokers[0].rarity = JokerRarity::Custom("mythic".into());
+        assert!(build(&m).is_ok());
+        m.jokers[0].rarity = JokerRarity::Custom("gone".into());
+        must_err(&m, "rarities[1]:");
+        m.jokers[0].rarity = JokerRarity::Custom("Bad".into());
+        must_err(&m, "jokers[0].rarity: must be 1..4 or a rarity key");
+
+        m.jokers[0].rarity = JokerRarity::Vanilla(1);
+        m.rarities.push(rarity("mythic"));
+        must_err(&m, "rarities[1].key: duplicate key");
+        m.rarities.pop();
+        m.rarities[0].weight = 0.0;
+        must_err(&m, "rarities[0].weight: must be > 0 and <= 1");
+        m.rarities[0].weight = 1.5;
+        must_err(&m, "rarities[0].weight");
+        m.rarities[0].weight = 0.02;
+
+        m.consumables = vec![card(
+            "lucky_fan",
+            "Tarot",
+            (0, 0),
+            vec![Action::Money { amount: 1.0 }],
+        )];
+        must_err(&m, "consumables[0].key: duplicate key");
+        m.consumables[0].key = "gild".into();
+        m.consumables[0].cost = 0;
+        must_err(&m, "consumables[0].cost: must be 1..20");
+        m.consumables[0].cost = 21;
+        must_err(&m, "consumables[0].cost: must be 1..20");
+        m.consumables[0].cost = 4;
+        m.consumables[0].set = "Rune".into();
+        must_err(&m, "consumables[0].set:");
+        m.consumables[0].set = "Tarot".into();
+        m.consumables[0].select = SelectRange { min: 3, max: 1 };
+        must_err(&m, "consumables[0].select.min: must be <= select.max");
+        m.consumables[0].select = SelectRange { min: 0, max: 6 };
+        must_err(&m, "consumables[0].select.max: must be 0..5");
+        m.consumables[0].select = SelectRange { min: 0, max: 2 };
+        m.consumables[0].actions = vec![Action::Enhance {
+            enhancement: Enhancement::Gold,
+        }];
+        must_err(
+            &m,
+            "consumables[0].select.min: must be at least 1 when an action uses the selection",
+        );
+        m.consumables[0].select = SelectRange { min: 0, max: 0 };
+        m.consumables[0].actions = vec![Action::AddEdition {
+            edition: Edition::Foil,
+            target: EditionTarget::Selected,
+        }];
+        must_err(
+            &m,
+            "consumables[0].actions[0].target: selected needs select.max >= 1",
+        );
+        m.consumables[0].actions.clear();
+        must_err(&m, "consumables[0].actions: add at least one action");
+        m.consumables[0].select = SelectRange { min: 1, max: 1 };
+        m.consumables[0].actions = vec![Action::RankUp { amount: 13 }];
+        must_err(&m, "consumables[0].actions[0].amount: must be 1..12");
+        m.consumables[0].actions = vec![Action::CopySelected { copies: 6 }];
+        must_err(&m, "consumables[0].actions[0].copies: must be 1..5");
+        m.consumables[0].actions = vec![Action::Money { amount: -51.0 }];
+        must_err(&m, "consumables[0].actions[0].amount: must be -50..100");
+        m.consumables[0].actions = vec![Action::Money { amount: 101.0 }];
+        must_err(&m, "must be -50..100");
+        m.consumables[0].actions = vec![Action::DoubleMoney { max: 0 }];
+        must_err(&m, "consumables[0].actions[0].max: must be 1..100");
+        m.consumables[0].actions = vec![Action::LevelUpHand {
+            hand: LevelHand::MostPlayed(MostPlayedHand::MostPlayed),
+            levels: 11,
+        }];
+        must_err(&m, "consumables[0].actions[0].levels: must be 1..10");
+        m.consumables[0].actions = vec![Action::Create {
+            set: "nope".into(),
+            count: 1,
+        }];
+        must_err(&m, "consumables[0].actions[0].set:");
+        m.consumables[0].actions = vec![Action::Create {
+            set: "Joker".into(),
+            count: 6,
+        }];
+        must_err(&m, "consumables[0].actions[0].count: must be 1..5");
+
+        m.consumables[0].actions = vec![Action::Money { amount: 1.0 }];
+        m.consumables[0].select = SelectRange { min: 0, max: 0 };
+        m.consumable_types = vec![card_type("rune"), card_type("rune")];
+        must_err(&m, "consumable_types[1].key: duplicate key");
+        m.consumable_types.pop();
+        m.consumable_types[0].shop_rate = 11.0;
+        must_err(&m, "consumable_types[0].shop_rate: must be 0..10");
+        m.consumable_types[0].shop_rate = 4.0;
+        m.consumables[0].set = "rune".into();
+        assert!(build(&m).is_ok());
+    }
+
+    #[test]
+    fn consumable_art_renames_and_install_writes_placeholder_pngs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().join("creator"));
+        let mods = tmp.path().join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let mut m = sample("my_jokers");
+        m.jokers.clear();
+        m.consumables = vec![
+            card(
+                "gild",
+                "Tarot",
+                (1, 1),
+                vec![Action::Enhance {
+                    enhancement: Enhancement::Gold,
+                }],
+            ),
+            card(
+                "wind",
+                "Planet",
+                (0, 0),
+                vec![Action::Money { amount: 3.0 }],
+            ),
+        ];
+        store.save(m).unwrap();
+        let png = placeholder_png(
+            71,
+            95,
+            &Placeholder {
+                bg: "112233".into(),
+                fg: "FFEEDD".into(),
+                glyph: "*".into(),
+            },
+        )
+        .unwrap();
+        let png2 = placeholder_png(
+            142,
+            190,
+            &Placeholder {
+                bg: "112233".into(),
+                fg: "FFEEDD".into(),
+                glyph: "*".into(),
+            },
+        )
+        .unwrap();
+        let b1 = BASE64.encode(&png);
+        let b2 = BASE64.encode(&png2);
+        store.set_art("my_jokers", "gild", &b1, &b2).unwrap();
+        assert!(store.load("my_jokers").unwrap().consumables[0].has_art);
+        let art = tmp.path().join("creator").join("my_jokers").join("art");
+        assert!(art.join("gild.png").is_file());
+
+        let mut m = store.load("my_jokers").unwrap();
+        m.consumables[0].key = "gilded".into();
+        let saved = store.save(m).unwrap();
+        assert!(saved.consumables[0].has_art);
+        assert!(!art.join("gild.png").exists());
+        assert!(art.join("gilded.png").is_file());
+        assert!(art.join("gilded@2x.png").is_file());
+        let url = store.get_art("my_jokers", "gilded").unwrap().unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+
+        let mut m = store.load("my_jokers").unwrap();
+        m.consumables.retain(|c| c.key == "wind");
+        let saved = store.save(m).unwrap();
+        assert!(!saved.consumables[0].has_art);
+        assert!(!art.join("gilded.png").exists());
+
+        let installed = store.install("my_jokers", &mods).unwrap();
+        let folder = mods.join(&installed.folder);
+        let one = std::fs::read(folder.join("assets/1x/c_wind.png")).unwrap();
+        let two = std::fs::read(folder.join("assets/2x/c_wind.png")).unwrap();
+        assert!(one.starts_with(PNG_SIG));
+        assert!(two.starts_with(PNG_SIG));
+        assert!(folder.join("main.lua").is_file());
+        let lua = std::fs::read_to_string(folder.join("main.lua")).unwrap();
+        assert!(lua.contains("c_wind.png"));
     }
 
     fn assert_png(bytes: &[u8], w: u32, h: u32) {
