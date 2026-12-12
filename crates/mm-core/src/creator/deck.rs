@@ -8,12 +8,19 @@ use std::collections::HashSet;
 
 use super::lua::{Buf, emit_loc_text, lua_quote};
 use super::{
-    CreatorMod, Deck, Enhancement, ItemRef, ItemSource, RefClass, Result, Suit, check_display_name,
-    check_i64, check_item_ref, check_key, check_lines, check_placeholder, full_item_key,
-    normalise_ranks, normalise_suits, rank_value_name, signed_delta, trim_ref,
+    CreatorMod, Deck, ItemRef, ItemSource, NameBook, RefClass, Result, Suit,
+    book_enhancement_label, check_display_name, check_enhancement_pick, check_i64, check_item_ref,
+    check_key, check_lines, check_placeholder, enhancement_center_key, full_item_key, lua_center,
+    normalise_ranks, normalise_suits, rank_value_name, signed_delta, trim_enhancement_pick,
+    trim_ref,
 };
 
-pub(super) fn normalise_deck(i: usize, d: &mut Deck, seen: &mut HashSet<String>) -> Result<()> {
+pub(super) fn normalise_deck(
+    i: usize,
+    d: &mut Deck,
+    seen: &mut HashSet<String>,
+    names: &NameBook,
+) -> Result<()> {
     let p = format!("decks[{i}]");
     d.key = d.key.trim().to_string();
     d.name = d.name.trim().to_string();
@@ -51,8 +58,11 @@ pub(super) fn normalise_deck(i: usize, d: &mut Deck, seen: &mut HashSet<String>)
     for r in &mut d.start.vouchers {
         trim_ref(r);
     }
+    if let Some(enh) = d.start.enhancement.as_mut() {
+        trim_enhancement_pick(enh);
+    }
     if d.description_auto {
-        d.description = auto_description(d);
+        d.description = auto_description(d, names);
     }
     check_lines(&format!("{p}.description"), &d.description)?;
     Ok(())
@@ -70,11 +80,14 @@ pub(super) fn check_deck_refs(m: &CreatorMod) -> Result<()> {
         for (j, r) in d.start.vouchers.iter().enumerate() {
             check_item_ref(&format!("{p}.vouchers[{j}]"), RefClass::Voucher, r, m)?;
         }
+        if let Some(enh) = &d.start.enhancement {
+            check_enhancement_pick(&format!("{p}.enhancement"), enh, m)?;
+        }
     }
     Ok(())
 }
 
-fn auto_description(d: &Deck) -> Vec<String> {
+fn auto_description(d: &Deck, names: &NameBook) -> Vec<String> {
     let s = &d.start;
     let mut lines = Vec::new();
     if s.dollars != 0 {
@@ -141,10 +154,10 @@ fn auto_description(d: &Deck) -> Vec<String> {
             .join(", ");
         lines.push(format!("Only ranks {{C:attention}}{names}{{}}"));
     }
-    if let Some(enh) = s.enhancement {
+    if let Some(enh) = &s.enhancement {
         lines.push(format!(
             "All cards are {{C:attention}}{}{{}}",
-            enh.display_name(true)
+            book_enhancement_label(names, enh, true)
         ));
     }
     if !s.jokers.is_empty() {
@@ -296,8 +309,8 @@ fn emit_apply(buf: &mut Buf, m: &CreatorMod, d: &Deck) {
                 ),
             );
         }
-        if let Some(enh) = s.enhancement {
-            emit_enhancement(buf, enh);
+        if let Some(enh) = &s.enhancement {
+            emit_enhancement(buf, m, enh);
         }
         buf.line(4, "return true");
         buf.line(3, "end");
@@ -315,15 +328,13 @@ fn consumable_set<'a>(m: &'a CreatorMod, r: &'a ItemRef) -> &'a str {
     "Tarot"
 }
 
-fn emit_enhancement(buf: &mut Buf, enh: Enhancement) {
+fn emit_enhancement(buf: &mut Buf, m: &CreatorMod, enh: &super::EnhancementPick) {
+    let center = lua_center(&enhancement_center_key(m, enh));
     buf.line(4, "if G.playing_cards then");
     buf.line(5, "for i = 1, #G.playing_cards do");
     buf.line(6, "local c = G.playing_cards[i]");
     buf.line(6, "if c then");
-    buf.line(
-        7,
-        &format!("c:set_ability(G.P_CENTERS.{})", enh.center_key()),
-    );
+    buf.line(7, &format!("c:set_ability({center})"));
     buf.line(6, "end");
     buf.line(5, "end");
     buf.line(4, "end");

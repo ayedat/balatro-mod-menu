@@ -94,6 +94,49 @@
 //!   a return value skips the vanilla body. `in_pool` is what
 //!   `SMODS.add_to_pool` calls (`src/utils.lua`). Trigger with `tag:yep`.
 //!   `SMODS.add_card` and `SMODS.change_free_rerolls` are in `src/utils.lua`.
+//!
+//! v3 round 2 (blinds, boosters, enhancements, seals, editions) was checked
+//! against Steamodded `main` on 2026-12-12:
+//! - `src/game_objects/blind.lua`: `SMODS.Blind` `class_prefix = 'bl'`,
+//!   `dollars = 5`, `mult = 2`, `boss_colour`, `atlas = 'blind_chips'`.
+//!   `src/utils/weights.lua` `SMODS.create_blind_pool` keeps a boss when
+//!   `boss.showdown` matches the showdown ante and `boss.min` / `boss.max`
+//!   contain the ante (`max` omitted means no cap).
+//! - `lovely/blind.toml`: `set_blind`, `disable`, `defeat`, `recalc_debuff`
+//!   (preferred over `debuff_card`), `debuff_hand`, `modify_hand`, and
+//!   `press_play` are the hooks. `recalc_debuff` returning true debuffs
+//!   that card. `modify_hand` returns `mult, hand_chips, changed`.
+//! - docs.smods.dev `SMODS.Atlas`: `atlas_table = 'ANIMATION_ATLAS'` and
+//!   `frames` (columns in one animation). docs.smods.dev `SMODS.Blind`: the
+//!   blind atlas has to be that animation atlas; `pos.y` is the row. A boss
+//!   chip icon is one 34×34 frame repeated across `frames = 21`.
+//! - `src/game_object.lua`: `SMODS.Booster` `class_prefix = 'p'`, `weight = 1`,
+//!   `cost = 4`, `config = { extra, choose }`, `draw_hand`, `create_card`,
+//!   `ease_background_colour`. `lovely/booster.toml` passes `create_card`'s
+//!   return table to `SMODS.create_card`. `SMODS.Enhancement`
+//!   `class_prefix = 'm'`; fields `replace_base_card`, `no_suit`, `no_rank`,
+//!   `always_scores`; glass sets `shatters` and `calculate` on
+//!   `context.destroy_card`. `SMODS.Seal` has no `class_prefix` (mod prefix
+//!   only; vanilla keys stay `Gold` / `Red` / `Blue` / `Purple`), requires
+//!   `pos`, `badge_colour`, and `calculate(self, card, context)`.
+//!   `lovely/seal.toml` calls that from `Card:calculate_seal` and
+//!   `get_p_dollars` for end-of-round seal money. `SMODS.Edition`
+//!   `class_prefix = 'e'`, required `shader` (`false` is shaderless),
+//!   `weight`, `in_shop`, `extra_cost`, `config.card_limit` for the extra
+//!   slot. `prefix_config.shader = false` keeps `holo` / `foil` /
+//!   `polychrome` / `negative` unprefixed (`SMODS.add_prefixes` would
+//!   otherwise prefix `shader`).
+//! - `src/utils.lua`: `SMODS.poll_enhancement` reads `G.P_CENTERS[key].weight`
+//!   (default 5). `SMODS.poll_seal` reads `G.P_SEALS[key].weight` (default
+//!   10). `src/overrides.lua` `Card:set_edition`: a string must start with
+//!   `e_`; a table `{ foil = true }` uses the true key. `set_seal` is still
+//!   `(seal, silent, immediate)` at the `SMODS.create_card` call.
+//!   `lovely/pool.toml`: an edition joins the shop pool only when `in_shop`.
+//! - Scoring contexts match the edition `take_ownership` bodies in
+//!   `game_object.lua`: `context.pre_joker` or
+//!   `context.main_scoring and context.cardarea == G.play` for chips/mult,
+//!   `context.post_joker` for xmult on jokers, `context.repetition` for
+//!   retriggers, `context.end_of_round` for held cash.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -112,14 +155,21 @@ const MARKER_FILE: &str = ".bmm-creator.json";
 pub const STEAMODDED_DEPENDENCY: &str = "Steamodded (>=1.0.0~BETA)";
 const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
+/// Vanilla boss-chip animation length. `SMODS.Atlas.frames`.
+const BLIND_FRAMES: u32 = 21;
 
+mod blind;
+mod booster;
 mod card_type;
 mod challenge;
 mod consumable;
 mod deck;
+mod edition;
+mod enhancement;
 mod joker;
 mod lua;
 mod rarity;
+mod seal;
 mod tag;
 mod voucher;
 
@@ -160,6 +210,21 @@ pub struct CreatorMod {
     /// Custom tags. Missing on older projects.
     #[serde(default)]
     pub tags: Vec<Tag>,
+    /// Boss blinds. Missing on older projects.
+    #[serde(default)]
+    pub blinds: Vec<Blind>,
+    /// Booster packs. Missing on older projects.
+    #[serde(default)]
+    pub boosters: Vec<Booster>,
+    /// Playing-card enhancements. Missing on older projects.
+    #[serde(default)]
+    pub enhancements: Vec<CustomEnhancement>,
+    /// Seals. Missing on older projects.
+    #[serde(default)]
+    pub seals: Vec<CustomSeal>,
+    /// Editions. No art. Missing on older projects.
+    #[serde(default)]
+    pub editions: Vec<CustomEdition>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -190,6 +255,16 @@ pub struct Placeholder {
     pub bg: String,
     pub fg: String,
     pub glyph: String,
+}
+
+impl Default for Placeholder {
+    fn default() -> Self {
+        Self {
+            bg: "1A1A1A".into(),
+            fg: "E5484D".into(),
+            glyph: "*".into(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -462,6 +537,84 @@ impl Effect {
     }
 }
 
+/// Which effects a slot on an enhancement or seal may use.
+#[derive(Clone, Copy)]
+pub(super) enum EffectSlot {
+    /// Chips, mult, xmult, dollars.
+    Scored,
+    /// Scored, plus repetitions.
+    ScoredRep,
+    /// Mult, xmult, and dollars (dollars pay at end of round).
+    Held,
+    /// Dollars only.
+    EndDollars,
+}
+
+impl EffectSlot {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Scored | Self::ScoredRep => "scored",
+            Self::Held => "held",
+            Self::EndDollars => "end_of_round_held",
+        }
+    }
+
+    fn allows(self, effect: &Effect) -> bool {
+        match effect {
+            Effect::Chips { .. } => matches!(self, Self::Scored | Self::ScoredRep),
+            Effect::Mult { .. } | Effect::Xmult { .. } => !matches!(self, Self::EndDollars),
+            Effect::Dollars { .. } => true,
+            Effect::Repetitions { .. } => matches!(self, Self::ScoredRep),
+            Effect::Grow { .. } | Effect::Reset { .. } | Effect::GiveStored { .. } => false,
+        }
+    }
+}
+
+pub(super) fn check_effect_amount(path: &str, effect: &Effect) -> Result<()> {
+    match effect {
+        Effect::Chips { amount } | Effect::Mult { amount } | Effect::Dollars { amount } => {
+            if !amount.is_finite() {
+                return Err(field_err(
+                    &format!("{path}.amount"),
+                    "must be a finite number",
+                ));
+            }
+        }
+        Effect::Xmult { amount } => {
+            if !amount.is_finite() {
+                return Err(field_err(
+                    &format!("{path}.amount"),
+                    "must be a finite number",
+                ));
+            }
+            if *amount <= 0.0 {
+                return Err(field_err(&format!("{path}.amount"), "must be > 0"));
+            }
+        }
+        Effect::Repetitions { amount } => {
+            if !(1..=10).contains(amount) {
+                return Err(field_err(&format!("{path}.amount"), "must be 1..10"));
+            }
+        }
+        Effect::Grow { .. } | Effect::Reset { .. } | Effect::GiveStored { .. } => {}
+    }
+    Ok(())
+}
+
+pub(super) fn check_slot_effects(path: &str, slot: EffectSlot, effects: &[Effect]) -> Result<()> {
+    for (i, effect) in effects.iter().enumerate() {
+        let ep = format!("{path}[{i}]");
+        if !slot.allows(effect) {
+            return Err(field_err(
+                &ep,
+                &format!("{} is not valid for {}", effect.error_label(), slot.name()),
+            ));
+        }
+        check_effect_amount(&ep, effect)?;
+    }
+    Ok(())
+}
+
 /// `1`..`4` or a custom rarity key. Untagged so v1 numbers stay numbers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(untagged)]
@@ -600,6 +753,10 @@ pub(super) enum RefClass {
     Blind,
     Tag,
     Booster,
+    Enhancement,
+    /// Seals have no `class_prefix`. The mod prefix is the whole prefix.
+    Seal,
+    Edition,
 }
 
 impl RefClass {
@@ -612,6 +769,9 @@ impl RefClass {
             Self::Blind => "bl",
             Self::Tag => "tag",
             Self::Booster => "p",
+            Self::Enhancement => "m",
+            Self::Seal => "",
+            Self::Edition => "e",
         }
     }
 }
@@ -647,7 +807,7 @@ pub struct DeckStart {
     #[serde(default)]
     pub ranks: Option<Vec<u8>>,
     #[serde(default)]
-    pub enhancement: Option<Enhancement>,
+    pub enhancement: Option<EnhancementPick>,
     #[serde(default)]
     pub jokers: Vec<ItemRef>,
     #[serde(default)]
@@ -818,6 +978,309 @@ pub enum TagReward {
     },
 }
 
+fn default_boss_min() -> i64 {
+    1
+}
+
+fn default_chips_mult() -> i64 {
+    2
+}
+
+fn default_blind_dollars() -> i64 {
+    5
+}
+
+fn default_booster_cost() -> i64 {
+    4
+}
+
+fn default_booster_weight() -> i64 {
+    1
+}
+
+fn default_booster_size() -> i64 {
+    3
+}
+
+fn default_booster_choose() -> i64 {
+    1
+}
+
+fn default_pack_set() -> String {
+    "Joker".into()
+}
+
+fn default_rate_weight() -> i64 {
+    5
+}
+
+fn default_xmult() -> f64 {
+    1.0
+}
+
+fn default_white() -> String {
+    "FFFFFF".into()
+}
+
+fn default_pack_colour() -> String {
+    "4C6EF5".into()
+}
+
+/// How often a boss shows up. `min` / `max` are the SMODS ante fields.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BlindBoss {
+    #[serde(default = "default_boss_min")]
+    pub min_ante: i64,
+    #[serde(default)]
+    pub max_ante: Option<i64>,
+    #[serde(default)]
+    pub showdown: bool,
+}
+
+impl Default for BlindBoss {
+    fn default() -> Self {
+        Self {
+            min_ante: 1,
+            max_ante: None,
+            showdown: false,
+        }
+    }
+}
+
+/// `banned` blocks those hands. `only` blocks every other hand.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HandLimit {
+    Banned,
+    Only,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlindDebuff {
+    Suit {
+        suit: Suit,
+    },
+    Face,
+    Ranks {
+        ranks: Vec<u8>,
+    },
+    HandTypes {
+        hands: Vec<PokerHand>,
+        mode: HandLimit,
+    },
+    MaxCards {
+        n: u8,
+    },
+    MinCards {
+        n: u8,
+    },
+    HandSize {
+        delta: i64,
+    },
+    LoseDollarsPerCard {
+        amount: i64,
+    },
+    HalveBase,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Blind {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Vec<String>,
+    #[serde(default)]
+    pub description_auto: bool,
+    #[serde(default)]
+    pub placeholder: Placeholder,
+    #[serde(default)]
+    pub has_art: bool,
+    #[serde(default)]
+    pub boss: BlindBoss,
+    /// Score requirement relative to the ante base. SMODS field `mult`.
+    #[serde(default = "default_chips_mult")]
+    pub chips_mult: i64,
+    #[serde(default = "default_blind_dollars")]
+    pub dollars: i64,
+    #[serde(default = "default_pack_colour")]
+    pub colour: String,
+    #[serde(default)]
+    pub debuffs: Vec<BlindDebuff>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BoosterContents {
+    #[serde(default = "default_pack_set")]
+    pub set: String,
+    #[serde(default)]
+    pub only_mod: bool,
+}
+
+impl Default for BoosterContents {
+    fn default() -> Self {
+        Self {
+            set: "Joker".into(),
+            only_mod: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Booster {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Vec<String>,
+    #[serde(default)]
+    pub description_auto: bool,
+    #[serde(default)]
+    pub placeholder: Placeholder,
+    #[serde(default)]
+    pub has_art: bool,
+    #[serde(default = "default_booster_cost")]
+    pub cost: i64,
+    #[serde(default = "default_booster_weight")]
+    pub weight: i64,
+    #[serde(default = "default_booster_size")]
+    pub size: i64,
+    #[serde(default = "default_booster_choose")]
+    pub choose: i64,
+    #[serde(default)]
+    pub contents: BoosterContents,
+    #[serde(default)]
+    pub draw_hand: bool,
+    #[serde(default = "default_pack_colour")]
+    pub colour: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomEnhancement {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Vec<String>,
+    #[serde(default)]
+    pub description_auto: bool,
+    #[serde(default)]
+    pub placeholder: Placeholder,
+    #[serde(default)]
+    pub has_art: bool,
+    /// SMODS field `replace_base_card`.
+    #[serde(default)]
+    pub replace_base: bool,
+    #[serde(default)]
+    pub no_rank: bool,
+    #[serde(default)]
+    pub no_suit: bool,
+    #[serde(default)]
+    pub always_scores: bool,
+    /// Chips, mult, xmult, dollars when the card scores.
+    #[serde(default)]
+    pub scored: Vec<Effect>,
+    /// Mult and xmult while held. Dollars pay at end of round.
+    #[serde(default)]
+    pub held: Vec<Effect>,
+    /// `1` in N destroyed after scoring. `None` never destroys.
+    #[serde(default)]
+    pub destroy_chance: Option<u32>,
+    #[serde(default = "default_rate_weight")]
+    pub weight: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct SealDiscard {
+    /// `Tarot`, `Planet`, `Spectral`, or nothing.
+    #[serde(default)]
+    pub create: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomSeal {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Vec<String>,
+    #[serde(default)]
+    pub description_auto: bool,
+    #[serde(default)]
+    pub placeholder: Placeholder,
+    #[serde(default)]
+    pub has_art: bool,
+    #[serde(default = "default_white")]
+    pub badge_colour: String,
+    /// Scoring effects, including repetitions.
+    #[serde(default)]
+    pub scored: Vec<Effect>,
+    /// Dollars while held at end of round (`get_p_dollars`).
+    #[serde(default)]
+    pub end_of_round_held: Vec<Effect>,
+    #[serde(default)]
+    pub on_discard: SealDiscard,
+    #[serde(default = "default_rate_weight")]
+    pub weight: i64,
+}
+
+/// Which vanilla shader to reuse. `none` is SMODS `shader = false`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EditionLook {
+    Foil,
+    Holo,
+    Polychrome,
+    Negative,
+    #[default]
+    None,
+}
+
+impl EditionLook {
+    fn shader_lua(self) -> &'static str {
+        match self {
+            Self::Foil => "\"foil\"",
+            Self::Holo => "\"holo\"",
+            Self::Polychrome => "\"polychrome\"",
+            Self::Negative => "\"negative\"",
+            Self::None => "false",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomEdition {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Vec<String>,
+    #[serde(default)]
+    pub description_auto: bool,
+    #[serde(default)]
+    pub look: EditionLook,
+    #[serde(default)]
+    pub chips: f64,
+    #[serde(default)]
+    pub mult: f64,
+    #[serde(default = "default_xmult")]
+    pub xmult: f64,
+    #[serde(default)]
+    pub extra_slot: bool,
+    #[serde(default)]
+    pub weight: i64,
+    #[serde(default)]
+    pub in_shop: bool,
+    #[serde(default)]
+    pub extra_cost: i64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SelectRange {
     pub min: u8,
@@ -872,13 +1335,31 @@ impl Enhancement {
             (Self::Lucky, true) => "Lucky Cards",
         }
     }
+
+    fn from_center_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "m_bonus" => Self::Bonus,
+            "m_mult" => Self::Mult,
+            "m_wild" => Self::Wild,
+            "m_glass" => Self::Glass,
+            "m_steel" => Self::Steel,
+            "m_stone" => Self::Stone,
+            "m_gold" => Self::Gold,
+            "m_lucky" => Self::Lucky,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seal {
+    #[serde(alias = "gold")]
     Gold,
+    #[serde(alias = "red")]
     Red,
+    #[serde(alias = "blue")]
     Blue,
+    #[serde(alias = "purple")]
     Purple,
 }
 
@@ -899,6 +1380,7 @@ pub enum Edition {
     Foil,
     Holo,
     Polychrome,
+    Negative,
 }
 
 impl Edition {
@@ -907,6 +1389,7 @@ impl Edition {
             Self::Foil => "Foil",
             Self::Holo => "Holographic",
             Self::Polychrome => "Polychrome",
+            Self::Negative => "Negative",
         }
     }
 
@@ -916,8 +1399,42 @@ impl Edition {
             Self::Foil => "{ foil = true }",
             Self::Holo => "{ holo = true }",
             Self::Polychrome => "{ polychrome = true }",
+            Self::Negative => "{ negative = true }",
         }
     }
+
+    fn from_center_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "e_foil" => Self::Foil,
+            "e_holo" => Self::Holo,
+            "e_polychrome" => Self::Polychrome,
+            "e_negative" => Self::Negative,
+            _ => return None,
+        })
+    }
+}
+
+/// What the ui sends now (`{ source, key }`), or a plain vanilla name from an
+/// older project (`gold`, `foil`, `Gold`). Serializing writes that same form.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum EnhancementPick {
+    Ref(ItemRef),
+    Vanilla(Enhancement),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum SealPick {
+    Ref(ItemRef),
+    Vanilla(Seal),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum EditionPick {
+    Ref(ItemRef),
+    Vanilla(Edition),
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -945,7 +1462,7 @@ pub enum MostPlayedHand {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Enhance {
-        enhancement: Enhancement,
+        enhancement: EnhancementPick,
     },
     SetSuit {
         suit: Suit,
@@ -954,10 +1471,10 @@ pub enum Action {
         amount: u32,
     },
     AddSeal {
-        seal: Seal,
+        seal: SealPick,
     },
     AddEdition {
-        edition: Edition,
+        edition: EditionPick,
         target: EditionTarget,
     },
     DestroySelected,
@@ -1176,6 +1693,7 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     if !is_version(&m.version) {
         return Err(field_err("version", "must look like 1.0.0"));
     }
+    let names = name_book(m);
     if m.prefix.is_empty() {
         m.prefix = prefix_from_name(&m.name);
     }
@@ -1202,16 +1720,32 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
         joker::normalise_joker(i, j, &mut seen, &rarity_keys)?;
     }
     for (i, c) in m.consumables.iter_mut().enumerate() {
-        consumable::normalise_consumable(i, c, &mut seen, &type_keys)?;
+        consumable::normalise_consumable(i, c, &mut seen, &type_keys, &names)?;
     }
     for (i, d) in m.decks.iter_mut().enumerate() {
-        deck::normalise_deck(i, d, &mut seen)?;
+        deck::normalise_deck(i, d, &mut seen, &names)?;
     }
     for (i, v) in m.vouchers.iter_mut().enumerate() {
         voucher::normalise_voucher(i, v, &mut seen)?;
     }
     for (i, t) in m.tags.iter_mut().enumerate() {
         tag::normalise_tag(i, t, &mut seen)?;
+    }
+    for (i, b) in m.blinds.iter_mut().enumerate() {
+        blind::normalise_blind(i, b, &mut seen)?;
+    }
+    for (i, b) in m.boosters.iter_mut().enumerate() {
+        booster::normalise_booster(i, b, &mut seen, &type_keys)?;
+    }
+    for (i, e) in m.enhancements.iter_mut().enumerate() {
+        enhancement::normalise_enhancement(i, e, &mut seen)?;
+    }
+    for (i, s) in m.seals.iter_mut().enumerate() {
+        seal::normalise_seal(i, s, &mut seen)?;
+    }
+    let mut edition_keys = HashSet::new();
+    for (i, e) in m.editions.iter_mut().enumerate() {
+        edition::normalise_edition(i, e, &mut edition_keys)?;
     }
     let mut challenge_keys = HashSet::new();
     for (i, c) in m.challenges.iter_mut().enumerate() {
@@ -1223,6 +1757,8 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     voucher::check_voucher_refs(m)?;
     tag::check_tag_refs(m, &type_keys, &rarity_keys)?;
     challenge::check_challenge_refs(m)?;
+    consumable::check_consumable_refs(m)?;
+    booster::check_booster_pools(m)?;
     Ok(())
 }
 
@@ -1386,7 +1922,173 @@ pub(super) fn vanilla_deck_name(key: &str) -> Option<&'static str> {
 pub(super) fn full_item_key(mod_prefix: &str, class: RefClass, r: &ItemRef) -> String {
     match r.source {
         ItemSource::Vanilla => r.key.clone(),
+        ItemSource::Mod if class == RefClass::Seal => format!("{mod_prefix}_{}", r.key),
         ItemSource::Mod => format!("{}_{}_{}", class.prefix(), mod_prefix, r.key),
+    }
+}
+
+fn is_lua_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub(super) fn lua_center(key: &str) -> String {
+    if is_lua_ident(key) {
+        format!("G.P_CENTERS.{key}")
+    } else {
+        format!("G.P_CENTERS[{}]", lua_quote(key))
+    }
+}
+
+pub(super) fn trim_enhancement_pick(pick: &mut EnhancementPick) {
+    if let EnhancementPick::Ref(r) = pick {
+        trim_ref(r);
+    }
+}
+
+pub(super) fn trim_seal_pick(pick: &mut SealPick) {
+    if let SealPick::Ref(r) = pick {
+        trim_ref(r);
+    }
+}
+
+pub(super) fn trim_edition_pick(pick: &mut EditionPick) {
+    if let EditionPick::Ref(r) = pick {
+        trim_ref(r);
+    }
+}
+
+pub(super) fn check_enhancement_pick(
+    path: &str,
+    pick: &EnhancementPick,
+    m: &CreatorMod,
+) -> Result<()> {
+    match pick {
+        EnhancementPick::Vanilla(_) => Ok(()),
+        EnhancementPick::Ref(r) => check_item_ref(path, RefClass::Enhancement, r, m),
+    }
+}
+
+pub(super) fn check_seal_pick(path: &str, pick: &SealPick, m: &CreatorMod) -> Result<()> {
+    match pick {
+        SealPick::Vanilla(_) => Ok(()),
+        SealPick::Ref(r) => check_item_ref(path, RefClass::Seal, r, m),
+    }
+}
+
+pub(super) fn check_edition_pick(path: &str, pick: &EditionPick, m: &CreatorMod) -> Result<()> {
+    match pick {
+        EditionPick::Vanilla(_) => Ok(()),
+        EditionPick::Ref(r) => check_item_ref(path, RefClass::Edition, r, m),
+    }
+}
+
+pub(super) fn enhancement_center_key(m: &CreatorMod, pick: &EnhancementPick) -> String {
+    match pick {
+        EnhancementPick::Vanilla(e) => e.center_key().to_string(),
+        EnhancementPick::Ref(r) => full_item_key(&m.prefix, RefClass::Enhancement, r),
+    }
+}
+
+pub(super) fn edition_set_arg(m: &CreatorMod, pick: &EditionPick) -> String {
+    match pick {
+        EditionPick::Vanilla(e) => e.lua_table().to_string(),
+        EditionPick::Ref(r) if r.source == ItemSource::Vanilla => {
+            let short = r.key.strip_prefix("e_").unwrap_or(r.key.as_str());
+            if is_lua_ident(short) {
+                format!("{{ {short} = true }}")
+            } else {
+                format!("{{ [{}] = true }}", lua_quote(short))
+            }
+        }
+        EditionPick::Ref(r) => lua_quote(&full_item_key(&m.prefix, RefClass::Edition, r)),
+    }
+}
+
+pub(super) fn seal_set_arg(m: &CreatorMod, pick: &SealPick) -> String {
+    let key = match pick {
+        SealPick::Vanilla(s) => s.as_str().to_string(),
+        SealPick::Ref(r) => full_item_key(&m.prefix, RefClass::Seal, r),
+    };
+    lua_quote(&key)
+}
+
+/// Names captured before validation mutates keys, so auto text can name a
+/// mod enhancement, seal, or edition while those lists are not borrowed.
+pub(super) struct NameBook {
+    enhancements: Vec<(String, String)>,
+    seals: Vec<(String, String)>,
+    editions: Vec<(String, String)>,
+}
+
+fn name_book(m: &CreatorMod) -> NameBook {
+    fn rows<T>(
+        items: &[T],
+        key: impl Fn(&T) -> &str,
+        name: impl Fn(&T) -> &str,
+    ) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|item| (key(item).trim().to_string(), name(item).trim().to_string()))
+            .collect()
+    }
+    NameBook {
+        enhancements: rows(&m.enhancements, |e| &e.key, |e| &e.name),
+        seals: rows(&m.seals, |s| &s.key, |s| &s.name),
+        editions: rows(&m.editions, |e| &e.key, |e| &e.name),
+    }
+}
+
+fn book_name<'a>(rows: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    let key = key.trim();
+    rows.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, n)| n.as_str())
+        .filter(|n| !n.is_empty())
+}
+
+pub(super) fn book_enhancement_label(
+    book: &NameBook,
+    pick: &EnhancementPick,
+    plural: bool,
+) -> String {
+    match pick {
+        EnhancementPick::Vanilla(e) => e.display_name(plural).to_string(),
+        EnhancementPick::Ref(r) if r.source == ItemSource::Vanilla => {
+            Enhancement::from_center_key(&r.key)
+                .map(|e| e.display_name(plural).to_string())
+                .unwrap_or_else(|| r.key.clone())
+        }
+        EnhancementPick::Ref(r) => book_name(&book.enhancements, &r.key)
+            .unwrap_or(r.key.as_str())
+            .to_string(),
+    }
+}
+
+pub(super) fn book_seal_label(book: &NameBook, pick: &SealPick) -> String {
+    match pick {
+        SealPick::Vanilla(s) => s.as_str().to_string(),
+        SealPick::Ref(r) if r.source == ItemSource::Vanilla => r.key.clone(),
+        SealPick::Ref(r) => book_name(&book.seals, &r.key)
+            .unwrap_or(r.key.as_str())
+            .to_string(),
+    }
+}
+
+pub(super) fn book_edition_label(book: &NameBook, pick: &EditionPick) -> String {
+    match pick {
+        EditionPick::Vanilla(e) => e.display_name().to_string(),
+        EditionPick::Ref(r) if r.source == ItemSource::Vanilla => Edition::from_center_key(&r.key)
+            .map(Edition::display_name)
+            .unwrap_or("Edition")
+            .to_string(),
+        EditionPick::Ref(r) => book_name(&book.editions, &r.key)
+            .unwrap_or(r.key.as_str())
+            .to_string(),
     }
 }
 
@@ -1404,7 +2106,11 @@ fn mod_has(m: &CreatorMod, class: RefClass, key: &str) -> bool {
         RefClass::Voucher => m.vouchers.iter().any(|v| v.key == key),
         RefClass::Deck => m.decks.iter().any(|d| d.key == key),
         RefClass::Tag => m.tags.iter().any(|t| t.key == key),
-        RefClass::Blind | RefClass::Booster => false,
+        RefClass::Blind => m.blinds.iter().any(|b| b.key == key),
+        RefClass::Booster => m.boosters.iter().any(|b| b.key == key),
+        RefClass::Enhancement => m.enhancements.iter().any(|e| e.key == key),
+        RefClass::Seal => m.seals.iter().any(|s| s.key == key),
+        RefClass::Edition => m.editions.iter().any(|e| e.key == key),
     }
 }
 
@@ -1420,6 +2126,15 @@ pub(super) fn check_item_ref(
 ) -> Result<()> {
     match r.source {
         ItemSource::Vanilla => {
+            if class == RefClass::Seal {
+                if !matches!(r.key.as_str(), "Gold" | "Red" | "Blue" | "Purple") {
+                    return Err(field_err(
+                        &format!("{path}.key"),
+                        "must be Gold, Red, Blue, or Purple",
+                    ));
+                }
+                return Ok(());
+            }
             if !is_vanilla_key(&r.key) {
                 return Err(field_err(&format!("{path}.key"), "must be a vanilla key"));
             }
@@ -1436,18 +2151,24 @@ pub(super) fn check_item_ref(
                     "must be a vanilla deck key",
                 ));
             }
+            if class == RefClass::Enhancement && Enhancement::from_center_key(&r.key).is_none() {
+                return Err(field_err(
+                    &format!("{path}.key"),
+                    "must be a vanilla enhancement key",
+                ));
+            }
+            if class == RefClass::Edition && Edition::from_center_key(&r.key).is_none() {
+                return Err(field_err(
+                    &format!("{path}.key"),
+                    "must be a vanilla edition key",
+                ));
+            }
         }
         ItemSource::Mod => {
             if !is_id(&r.key) {
                 return Err(field_err(
                     &format!("{path}.key"),
                     "must match [a-z0-9_]{1,32}",
-                ));
-            }
-            if matches!(class, RefClass::Blind | RefClass::Booster) {
-                return Err(field_err(
-                    &format!("{path}.source"),
-                    "this mod has no items of that kind",
                 ));
             }
             if !mod_has(m, class, &r.key) {
@@ -1476,7 +2197,12 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
         && m.decks.is_empty()
         && m.vouchers.is_empty()
         && m.challenges.is_empty()
-        && m.tags.is_empty();
+        && m.tags.is_empty()
+        && m.blinds.is_empty()
+        && m.boosters.is_empty()
+        && m.enhancements.is_empty()
+        && m.seals.is_empty()
+        && m.editions.is_empty();
     if empty {
         w.push("mod: no jokers".into());
     }
@@ -1506,6 +2232,26 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
     for (i, t) in m.tags.iter().enumerate() {
         if !t.has_art {
             w.push(format!("tags[{i}]: no art"));
+        }
+    }
+    for (i, b) in m.blinds.iter().enumerate() {
+        if !b.has_art {
+            w.push(format!("blinds[{i}]: no art"));
+        }
+    }
+    for (i, b) in m.boosters.iter().enumerate() {
+        if !b.has_art {
+            w.push(format!("boosters[{i}]: no art"));
+        }
+    }
+    for (i, e) in m.enhancements.iter().enumerate() {
+        if !e.has_art {
+            w.push(format!("enhancements[{i}]: no art"));
+        }
+    }
+    for (i, s) in m.seals.iter().enumerate() {
+        if !s.has_art {
+            w.push(format!("seals[{i}]: no art"));
         }
     }
     w
@@ -1580,6 +2326,26 @@ fn generate(m: &CreatorMod) -> Result<GeneratedMod> {
     for t in &m.tags {
         sep(&mut buf);
         tag::emit_tag(&mut buf, m, t);
+    }
+    for b in &m.blinds {
+        sep(&mut buf);
+        blind::emit_blind(&mut buf, b);
+    }
+    for b in &m.boosters {
+        sep(&mut buf);
+        booster::emit_booster(&mut buf, m, b);
+    }
+    for e in &m.enhancements {
+        sep(&mut buf);
+        enhancement::emit_enhancement(&mut buf, m, e);
+    }
+    for s in &m.seals {
+        sep(&mut buf);
+        seal::emit_seal(&mut buf, m, s);
+    }
+    for e in &m.editions {
+        sep(&mut buf);
+        edition::emit_edition(&mut buf, e);
     }
     Ok(GeneratedMod {
         main_lua: buf.s,
@@ -1678,6 +2444,176 @@ fn placeholder_png(w: u32, h: u32, ph: &Placeholder) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+fn encode_rgb_png(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>> {
+    let mut raw = Vec::with_capacity((h as usize) * (1 + (w as usize) * 3));
+    for row in rgb.chunks((w as usize) * 3) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&raw)?;
+    let idat = enc.finish()?;
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    let mut png = Vec::with_capacity(64 + idat.len());
+    png.extend_from_slice(PNG_SIG);
+    png.extend(png_chunk(b"IHDR", &ihdr));
+    png.extend(png_chunk(b"IDAT", &idat));
+    png.extend(png_chunk(b"IEND", &[]));
+    Ok(png)
+}
+
+/// Repeat a single-frame PNG across `frames` columns. 8-bit grey, RGB, palette,
+/// or RGBA, not interlaced. Boss chip art is stored as one frame and shipped
+/// as this strip.
+fn tile_png_horizontal(bytes: &[u8], frames: u32) -> Result<Vec<u8>> {
+    if frames <= 1 {
+        return Ok(bytes.to_vec());
+    }
+    let (w, h, rgb) = decode_png_rgb(bytes)?;
+    let mut wide = Vec::with_capacity((w as usize) * (frames as usize) * (h as usize) * 3);
+    let row_bytes = (w as usize) * 3;
+    for y in 0..h as usize {
+        let row = &rgb[y * row_bytes..(y + 1) * row_bytes];
+        for _ in 0..frames {
+            wide.extend_from_slice(row);
+        }
+    }
+    encode_rgb_png(w * frames, h, &wide)
+}
+
+fn decode_png_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    if !is_png(bytes) {
+        return Err(field_err("png", "must be a png"));
+    }
+    let mut i = 8usize;
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let mut bit_depth = 0u8;
+    let mut color_type = 0u8;
+    let mut interlace = 0u8;
+    let mut idat = Vec::new();
+    let mut plte: Vec<u8> = Vec::new();
+    while i + 8 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap_or([0; 4])) as usize;
+        if i + 12 + len > bytes.len() {
+            return Err(field_err("png", "could not read the image"));
+        }
+        let tag = &bytes[i + 4..i + 8];
+        let data = &bytes[i + 8..i + 8 + len];
+        if tag == b"IHDR" && data.len() >= 13 {
+            w = u32::from_be_bytes(data[0..4].try_into().unwrap_or([0; 4]));
+            h = u32::from_be_bytes(data[4..8].try_into().unwrap_or([0; 4]));
+            bit_depth = data[8];
+            color_type = data[9];
+            interlace = data[12];
+        } else if tag == b"IDAT" {
+            idat.extend_from_slice(data);
+        } else if tag == b"PLTE" {
+            plte = data.to_vec();
+        }
+        i += 12 + len;
+    }
+    if w == 0 || h == 0 || bit_depth != 8 || interlace != 0 {
+        return Err(field_err("png", "could not read the image"));
+    }
+    let bpp: usize = match color_type {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => return Err(field_err("png", "could not read the image")),
+    };
+    let row_bytes = (w as usize)
+        .checked_mul(bpp)
+        .ok_or_else(|| field_err("png", "could not read the image"))?;
+    use std::io::Read;
+    let mut dec = flate2::read::ZlibDecoder::new(&idat[..]);
+    let mut raw = Vec::new();
+    dec.read_to_end(&mut raw)
+        .map_err(|_| field_err("png", "could not read the image"))?;
+    let stride = row_bytes + 1;
+    if raw.len() != stride * h as usize {
+        return Err(field_err("png", "could not read the image"));
+    }
+    let mut prev = vec![0u8; row_bytes];
+    let mut samples = Vec::with_capacity(row_bytes * h as usize);
+    for y in 0..h as usize {
+        let filter = raw[y * stride];
+        let src = &raw[y * stride + 1..y * stride + 1 + row_bytes];
+        let mut row = src.to_vec();
+        for x in 0..row_bytes {
+            let left = if x >= bpp { row[x - bpp] } else { 0 };
+            let up = prev[x];
+            let up_left = if x >= bpp { prev[x - bpp] } else { 0 };
+            row[x] = row[x].wrapping_add(match filter {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                4 => paeth(left, up, up_left),
+                _ => return Err(field_err("png", "could not read the image")),
+            });
+        }
+        prev.copy_from_slice(&row);
+        samples.extend_from_slice(&row);
+    }
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    match color_type {
+        2 => rgb = samples,
+        0 => {
+            for g in samples {
+                rgb.extend_from_slice(&[g, g, g]);
+            }
+        }
+        4 => {
+            for px in samples.chunks(2) {
+                rgb.extend_from_slice(&[px[0], px[0], px[0]]);
+            }
+        }
+        6 => {
+            for px in samples.chunks(4) {
+                rgb.extend_from_slice(&px[..3]);
+            }
+        }
+        3 => {
+            if plte.len() < 3 {
+                return Err(field_err("png", "could not read the image"));
+            }
+            for idx in samples {
+                let at = idx as usize * 3;
+                if at + 2 >= plte.len() {
+                    return Err(field_err("png", "could not read the image"));
+                }
+                rgb.extend_from_slice(&plte[at..at + 3]);
+            }
+        }
+        _ => return Err(field_err("png", "could not read the image")),
+    }
+    Ok((w, h, rgb))
+}
+
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let a = i16::from(a);
+    let b = i16::from(b);
+    let c = i16::from(c);
+    let p = a + b - c;
+    let pa = (p - a).abs();
+    let pb = (p - b).abs();
+    let pc = (p - c).abs();
+    if pa <= pb && pa <= pc {
+        a as u8
+    } else if pb <= pc {
+        b as u8
+    } else {
+        c as u8
+    }
+}
+
 fn is_png(bytes: &[u8]) -> bool {
     bytes.len() >= 24 && bytes.starts_with(PNG_SIG) && &bytes[12..16] == b"IHDR"
 }
@@ -1699,14 +2635,18 @@ fn expect_png_size(label: &str, bytes: &[u8], w: u32, h: u32) -> Result<()> {
 }
 
 /// 1x pixel size for an art-bearing item. 2x is double each side.
+/// Boss blinds store one 34×34 frame; install repeats it into the strip.
 fn art_pixels(m: &CreatorMod, key: &str) -> Option<(u32, u32)> {
     let card = m.jokers.iter().any(|j| j.key == key)
         || m.consumables.iter().any(|c| c.key == key)
         || m.decks.iter().any(|d| d.key == key)
-        || m.vouchers.iter().any(|v| v.key == key);
+        || m.vouchers.iter().any(|v| v.key == key)
+        || m.boosters.iter().any(|b| b.key == key)
+        || m.enhancements.iter().any(|e| e.key == key)
+        || m.seals.iter().any(|s| s.key == key);
     if card {
         Some((71, 95))
-    } else if m.tags.iter().any(|t| t.key == key) {
+    } else if m.tags.iter().any(|t| t.key == key) || m.blinds.iter().any(|b| b.key == key) {
         Some((34, 34))
     } else {
         None
@@ -1732,6 +2672,22 @@ fn mark_has_art(m: &mut CreatorMod, key: &str) -> bool {
     }
     if let Some(i) = m.tags.iter().position(|t| t.key == key) {
         m.tags[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.blinds.iter().position(|b| b.key == key) {
+        m.blinds[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.boosters.iter().position(|b| b.key == key) {
+        m.boosters[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.enhancements.iter().position(|e| e.key == key) {
+        m.enhancements[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.seals.iter().position(|s| s.key == key) {
+        m.seals[i].has_art = true;
         return true;
     }
     false
@@ -2096,6 +3052,26 @@ fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Resul
         .unwrap_or_default();
     let new_tags: Vec<&str> = new.tags.iter().map(|t| t.key.as_str()).collect();
     sync_key_group(art, &old_tags, &new_tags)?;
+    let old_blinds: Vec<&str> = old
+        .map(|m| m.blinds.iter().map(|b| b.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_blinds: Vec<&str> = new.blinds.iter().map(|b| b.key.as_str()).collect();
+    sync_key_group(art, &old_blinds, &new_blinds)?;
+    let old_boosters: Vec<&str> = old
+        .map(|m| m.boosters.iter().map(|b| b.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_boosters: Vec<&str> = new.boosters.iter().map(|b| b.key.as_str()).collect();
+    sync_key_group(art, &old_boosters, &new_boosters)?;
+    let old_enh: Vec<&str> = old
+        .map(|m| m.enhancements.iter().map(|e| e.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_enh: Vec<&str> = new.enhancements.iter().map(|e| e.key.as_str()).collect();
+    sync_key_group(art, &old_enh, &new_enh)?;
+    let old_seals: Vec<&str> = old
+        .map(|m| m.seals.iter().map(|s| s.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_seals: Vec<&str> = new.seals.iter().map(|s| s.key.as_str()).collect();
+    sync_key_group(art, &old_seals, &new_seals)?;
     for j in &mut new.jokers {
         j.has_art = art_exists(art, &j.key);
     }
@@ -2110,6 +3086,18 @@ fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Resul
     }
     for t in &mut new.tags {
         t.has_art = art_exists(art, &t.key);
+    }
+    for b in &mut new.blinds {
+        b.has_art = art_exists(art, &b.key);
+    }
+    for b in &mut new.boosters {
+        b.has_art = art_exists(art, &b.key);
+    }
+    for e in &mut new.enhancements {
+        e.has_art = art_exists(art, &e.key);
+    }
+    for s in &mut new.seals {
+        s.has_art = art_exists(art, &s.key);
     }
     Ok(())
 }
@@ -2182,37 +3170,100 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
         files.push((format!("assets/2x/c_{}.png", c.key), b2));
     }
     for d in &m.decks {
-        push_art(&mut files, art, &d.key, "b", 71, 95, &d.placeholder)?;
+        push_art(&mut files, art, shipped(&d.key, "b", 71, 95, 1, &d.placeholder))?;
     }
     for v in &m.vouchers {
-        push_art(&mut files, art, &v.key, "v", 71, 95, &v.placeholder)?;
+        push_art(&mut files, art, shipped(&v.key, "v", 71, 95, 1, &v.placeholder))?;
     }
     for t in &m.tags {
-        push_art(&mut files, art, &t.key, "tag", 34, 34, &t.placeholder)?;
+        push_art(
+            &mut files,
+            art,
+            shipped(&t.key, "tag", 34, 34, 1, &t.placeholder),
+        )?;
+    }
+    for b in &m.blinds {
+        push_art(
+            &mut files,
+            art,
+            shipped(&b.key, "bl", 34, 34, BLIND_FRAMES, &b.placeholder),
+        )?;
+    }
+    for b in &m.boosters {
+        push_art(
+            &mut files,
+            art,
+            shipped(&b.key, "p", 71, 95, 1, &b.placeholder),
+        )?;
+    }
+    for e in &m.enhancements {
+        push_art(
+            &mut files,
+            art,
+            shipped(&e.key, "m", 71, 95, 1, &e.placeholder),
+        )?;
+    }
+    for s in &m.seals {
+        push_art(
+            &mut files,
+            art,
+            shipped(&s.key, "seal", 71, 95, 1, &s.placeholder),
+        )?;
     }
     Ok(files)
 }
 
-fn push_art(
-    files: &mut Vec<(String, Vec<u8>)>,
-    art: &Path,
-    key: &str,
-    file_prefix: &str,
+struct ShippedArt<'a> {
+    key: &'a str,
+    file_prefix: &'a str,
     w: u32,
     h: u32,
-    ph: &Placeholder,
-) -> Result<()> {
+    frames: u32,
+    placeholder: &'a Placeholder,
+}
+
+fn shipped<'a>(
+    key: &'a str,
+    file_prefix: &'a str,
+    w: u32,
+    h: u32,
+    frames: u32,
+    placeholder: &'a Placeholder,
+) -> ShippedArt<'a> {
+    ShippedArt {
+        key,
+        file_prefix,
+        w,
+        h,
+        frames,
+        placeholder,
+    }
+}
+
+fn push_art(files: &mut Vec<(String, Vec<u8>)>, art: &Path, item: ShippedArt<'_>) -> Result<()> {
+    let ShippedArt {
+        key,
+        file_prefix,
+        w,
+        h,
+        frames,
+        placeholder: ph,
+    } = item;
     let (p1, p2) = art_paths(art, key);
-    let b1 = if p1.is_file() {
+    let mut b1 = if p1.is_file() {
         std::fs::read(&p1)?
     } else {
         placeholder_png(w, h, ph)?
     };
-    let b2 = if p2.is_file() {
+    let mut b2 = if p2.is_file() {
         std::fs::read(&p2)?
     } else {
         placeholder_png(w * 2, h * 2, ph)?
     };
+    if frames > 1 {
+        b1 = tile_png_horizontal(&b1, frames)?;
+        b2 = tile_png_horizontal(&b2, frames)?;
+    }
     files.push((format!("assets/1x/{file_prefix}_{key}.png"), b1));
     files.push((format!("assets/2x/{file_prefix}_{key}.png"), b2));
     Ok(())
@@ -2410,6 +3461,11 @@ mod tests {
             vouchers: vec![],
             challenges: vec![],
             tags: vec![],
+            blinds: vec![],
+            boosters: vec![],
+            enhancements: vec![],
+            seals: vec![],
+            editions: vec![],
             created_at: 10,
             updated_at: 10,
         }
@@ -3204,6 +4260,11 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(m.vouchers.is_empty());
         assert!(m.challenges.is_empty());
         assert!(m.tags.is_empty());
+        assert!(m.blinds.is_empty());
+        assert!(m.boosters.is_empty());
+        assert!(m.enhancements.is_empty());
+        assert!(m.seals.is_empty());
+        assert!(m.editions.is_empty());
         assert_eq!(m.jokers[0].rarity, JokerRarity::Vanilla(1));
         assert_eq!(m.jokers[0].stored, Stored::default());
         let lua = build(&m).unwrap().main_lua;
@@ -3214,6 +4275,11 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(!lua.contains("SMODS.Voucher"));
         assert!(!lua.contains("SMODS.Challenge"));
         assert!(!lua.contains("SMODS.Tag"));
+        assert!(!lua.contains("SMODS.Blind"));
+        assert!(!lua.contains("SMODS.Booster"));
+        assert!(!lua.contains("SMODS.Enhancement"));
+        assert!(!lua.contains("SMODS.Seal"));
+        assert!(!lua.contains("SMODS.Edition"));
         assert_eq!(
             serde_json::to_value(JokerRarity::Vanilla(2)).unwrap(),
             serde_json::json!(2)
@@ -3422,13 +4488,15 @@ call("xskip", { joker_main = true, blueprint = 1 })
                 (1, 2),
                 vec![
                     Action::Enhance {
-                        enhancement: Enhancement::Gold,
+                        enhancement: EnhancementPick::Vanilla(Enhancement::Gold),
                     },
                     Action::SetSuit { suit: Suit::Hearts },
                     Action::RankUp { amount: 2 },
-                    Action::AddSeal { seal: Seal::Gold },
+                    Action::AddSeal {
+                        seal: SealPick::Vanilla(Seal::Gold),
+                    },
                     Action::AddEdition {
-                        edition: Edition::Foil,
+                        edition: EditionPick::Vanilla(Edition::Foil),
                         target: EditionTarget::Selected,
                     },
                     Action::CopySelected { copies: 1 },
@@ -3448,7 +4516,7 @@ call("xskip", { joker_main = true, blueprint = 1 })
                         count: 1,
                     },
                     Action::AddEdition {
-                        edition: Edition::Holo,
+                        edition: EditionPick::Vanilla(Edition::Holo),
                         target: EditionTarget::RandomJoker,
                     },
                 ],
@@ -3796,7 +4864,7 @@ for _, e in ipairs(events) do e.func() end
         must_err(&m, "consumables[0].select.max: must be 0..5");
         m.consumables[0].select = SelectRange { min: 0, max: 2 };
         m.consumables[0].actions = vec![Action::Enhance {
-            enhancement: Enhancement::Gold,
+            enhancement: EnhancementPick::Vanilla(Enhancement::Gold),
         }];
         must_err(
             &m,
@@ -3804,7 +4872,7 @@ for _, e in ipairs(events) do e.func() end
         );
         m.consumables[0].select = SelectRange { min: 0, max: 0 };
         m.consumables[0].actions = vec![Action::AddEdition {
-            edition: Edition::Foil,
+            edition: EditionPick::Vanilla(Edition::Foil),
             target: EditionTarget::Selected,
         }];
         must_err(
@@ -3866,7 +4934,7 @@ for _, e in ipairs(events) do e.func() end
                 "Tarot",
                 (1, 1),
                 vec![Action::Enhance {
-                    enhancement: Enhancement::Gold,
+                    enhancement: EnhancementPick::Vanilla(Enhancement::Gold),
                 }],
             ),
             card(
@@ -3970,7 +5038,7 @@ for _, e in ipairs(events) do e.func() end
                 consumable_slots: -1,
                 suits: Some(vec![Suit::Spades, Suit::Hearts]),
                 ranks: Some(vec![14, 10]),
-                enhancement: Some(Enhancement::Gold),
+                enhancement: Some(EnhancementPick::Vanilla(Enhancement::Gold)),
                 jokers: vec![
                     iref(ItemSource::Vanilla, "j_joker"),
                     iref(ItemSource::Mod, "lucky_fan"),
@@ -4369,7 +5437,7 @@ print("setup ok")
         m.challenges[0].banned.blinds = vec![iref(ItemSource::Mod, "hook")];
         must_err(
             &m,
-            "challenges[0].banned.blinds[0].source: this mod has no items of that kind",
+            "challenges[0].banned.blinds[0].key: must be a key in this mod",
         );
         m.challenges[0].banned.blinds = vec![iref(ItemSource::Vanilla, "bl_hook")];
 
@@ -4387,10 +5455,7 @@ print("setup ok")
         m.tags[1].reward = TagReward::Booster {
             pack: iref(ItemSource::Mod, "arcana"),
         };
-        must_err(
-            &m,
-            "tags[1].reward.pack.source: this mod has no items of that kind",
-        );
+        must_err(&m, "tags[1].reward.pack.key: must be a key in this mod");
         m.tags[1].reward = TagReward::Booster {
             pack: iref(ItemSource::Vanilla, "p_arcana_normal_1"),
         };
@@ -4529,6 +5594,595 @@ print("setup ok")
             px.extend_from_slice(&row[1..]);
         }
         (w, h, px)
+    }
+
+    fn round2_json() -> &'static str {
+        r#"{
+            "id": "my_jokers",
+            "name": "My Jokers",
+            "author": "ayedat",
+            "description": "desc",
+            "version": "1.0.0",
+            "prefix": "myjokers",
+            "badge_colour": "E5484D",
+            "created_at": 1,
+            "updated_at": 1,
+            "jokers": [{
+                "key": "lucky_fan",
+                "name": "Lucky Fan",
+                "rarity": 1,
+                "cost": 5,
+                "blueprint_compat": true,
+                "eternal_compat": true,
+                "perishable_compat": true,
+                "description": ["Lucky"],
+                "description_auto": false,
+                "placeholder": {"bg": "111111", "fg": "E5484D", "glyph": "A"},
+                "has_art": false,
+                "rules": []
+            }],
+            "consumables": [{
+                "key": "gild",
+                "name": "Gild",
+                "set": "Tarot",
+                "cost": 4,
+                "description": [],
+                "description_auto": true,
+                "placeholder": {"bg": "111111", "fg": "E5484D", "glyph": "G"},
+                "has_art": false,
+                "select": {"min": 1, "max": 1},
+                "actions": [
+                    {"kind": "enhance", "enhancement": {"source": "mod", "key": "ember"}},
+                    {"kind": "enhance", "enhancement": {"source": "vanilla", "key": "m_gold"}},
+                    {"kind": "add_seal", "seal": {"source": "mod", "key": "echo"}},
+                    {"kind": "add_seal", "seal": {"source": "vanilla", "key": "Red"}},
+                    {"kind": "add_edition", "edition": {"source": "mod", "key": "gilt"}, "target": "selected"},
+                    {"kind": "add_edition", "edition": {"source": "vanilla", "key": "e_foil"}, "target": "random_joker"}
+                ]
+            }],
+            "decks": [{
+                "key": "gilded",
+                "name": "Gilded Deck",
+                "description": [],
+                "description_auto": true,
+                "placeholder": {"bg": "111111", "fg": "E5484D", "glyph": "D"},
+                "has_art": false,
+                "start": {"enhancement": {"source": "mod", "key": "ember"}}
+            }],
+            "blinds": [{
+                "key": "drought",
+                "name": "The Drought",
+                "description_auto": true,
+                "boss": {"min_ante": 1, "showdown": false},
+                "chips_mult": 2,
+                "dollars": 5,
+                "debuffs": [
+                    {"kind": "suit", "suit": "Hearts"},
+                    {"kind": "max_cards", "n": 3},
+                    {"kind": "hand_size", "delta": -1},
+                    {"kind": "lose_dollars_per_card", "amount": 2},
+                    {"kind": "halve_base"}
+                ]
+            }],
+            "boosters": [
+                {
+                    "key": "crate",
+                    "name": "Joker Crate",
+                    "description_auto": true,
+                    "cost": 4,
+                    "weight": 1,
+                    "size": 3,
+                    "choose": 1,
+                    "contents": {"set": "Joker", "only_mod": true}
+                },
+                {
+                    "key": "standard",
+                    "name": "Standard",
+                    "description_auto": true,
+                    "contents": {"set": "Playing", "only_mod": false}
+                }
+            ],
+            "enhancements": [{
+                "key": "ember",
+                "name": "Ember",
+                "description_auto": true,
+                "scored": [{"kind": "mult", "amount": 15}],
+                "destroy_chance": 6,
+                "weight": 5
+            }],
+            "seals": [{
+                "key": "echo",
+                "name": "Echo Seal",
+                "description_auto": true,
+                "scored": [{"kind": "repetitions", "amount": 1}],
+                "end_of_round_held": [{"kind": "dollars", "amount": 3}],
+                "on_discard": {"create": "Spectral"},
+                "weight": 5
+            }],
+            "editions": [
+                {
+                    "key": "gilt",
+                    "name": "Gilt",
+                    "description_auto": true,
+                    "look": "holo",
+                    "xmult": 1.2,
+                    "extra_cost": 2,
+                    "in_shop": true
+                },
+                {
+                    "key": "plain",
+                    "name": "Plain",
+                    "description_auto": true,
+                    "look": "none"
+                }
+            ]
+        }"#
+    }
+
+    fn round2_mod() -> CreatorMod {
+        serde_json::from_str(round2_json()).unwrap()
+    }
+
+    #[test]
+    fn legacy_center_strings_round_trip_and_item_refs_stay_objects() {
+        let enhance: Action =
+            serde_json::from_str(r#"{"kind":"enhance","enhancement":"gold"}"#).unwrap();
+        assert!(matches!(
+            enhance,
+            Action::Enhance {
+                enhancement: EnhancementPick::Vanilla(Enhancement::Gold)
+            }
+        ));
+        assert_eq!(
+            serde_json::to_value(&enhance).unwrap()["enhancement"],
+            "gold"
+        );
+
+        let seal: Action = serde_json::from_str(r#"{"kind":"add_seal","seal":"red"}"#).unwrap();
+        assert!(matches!(
+            seal,
+            Action::AddSeal {
+                seal: SealPick::Vanilla(Seal::Red)
+            }
+        ));
+        assert_eq!(serde_json::to_value(&seal).unwrap()["seal"], "Red");
+
+        let edition: Action =
+            serde_json::from_str(r#"{"kind":"add_edition","edition":"foil","target":"selected"}"#)
+                .unwrap();
+        assert!(matches!(
+            edition,
+            Action::AddEdition {
+                edition: EditionPick::Vanilla(Edition::Foil),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&edition).unwrap()["edition"], "foil");
+
+        let item: Action = serde_json::from_str(
+            r#"{"kind":"enhance","enhancement":{"source":"mod","key":"ember"}}"#,
+        )
+        .unwrap();
+        let back = serde_json::to_value(&item).unwrap();
+        assert_eq!(back["enhancement"]["source"], "mod");
+        assert_eq!(back["enhancement"]["key"], "ember");
+
+        let start: DeckStart = serde_json::from_str(r#"{"enhancement":"gold"}"#).unwrap();
+        assert!(matches!(
+            start.enhancement,
+            Some(EnhancementPick::Vanilla(Enhancement::Gold))
+        ));
+        assert_eq!(serde_json::to_value(&start).unwrap()["enhancement"], "gold");
+
+        let referred: DeckStart =
+            serde_json::from_str(r#"{"enhancement":{"source":"vanilla","key":"m_gold"}}"#).unwrap();
+        let back = serde_json::to_value(&referred).unwrap();
+        assert_eq!(back["enhancement"]["key"], "m_gold");
+    }
+
+    #[test]
+    fn in_run_content_emits_prefixes_and_runs_hooks() {
+        let m = round2_mod();
+        let lua = build(&m).unwrap().main_lua;
+        for needle in [
+            "atlas_table = \"ANIMATION_ATLAS\"",
+            "frames = 21",
+            "px = 34",
+            "py = 34",
+            "SMODS.Blind {",
+            "key = \"drought\"",
+            "mult = 2",
+            "recalc_debuff = function(self, card, from_blind)",
+            "debuff_hand = function(self, cards, hand, handname, check)",
+            "modify_hand = function(self, cards, poker_hands, text, mult, hand_chips)",
+            "G.hand:change_size(-1)",
+            "G.hand:change_size(1)",
+            "ease_dollars(-(2) * n)",
+            "SMODS.Booster {",
+            "key = \"crate\"",
+            "config = { extra = 3, choose = 1 }",
+            "set = \"Joker\"",
+            "\"j_myjokers_lucky_fan\"",
+            "set = \"Base\"",
+            "SMODS.Enhancement {",
+            "key = \"ember\"",
+            "replace_base_card = false",
+            "shatters = true",
+            "config = { extra = 6 }",
+            "SMODS.Seal {",
+            "key = \"echo\"",
+            "label = \"Echo Seal\"",
+            "get_p_dollars = function(self, card)",
+            "SMODS.Edition {",
+            "key = \"gilt\"",
+            "shader = \"holo\"",
+            "prefix_config = { shader = false }",
+            "x_mult = 1.2",
+            "extra_cost = 2",
+            "in_shop = true",
+            "shader = false",
+            "c:set_ability(G.P_CENTERS.m_myjokers_ember)",
+            "c:set_ability(G.P_CENTERS.m_gold)",
+            "c:set_seal(\"myjokers_echo\", nil, true)",
+            "c:set_seal(\"Red\", nil, true)",
+            "c:set_edition(\"e_myjokers_gilt\", true)",
+            "j:set_edition({ foil = true }, true)",
+        ] {
+            assert!(lua.contains(needle), "missing {needle}");
+        }
+        assert!(!lua.contains("seal_myjokers_echo"));
+        assert!(!lua.contains("set_seal(\"echo\""));
+        syntax_check(&lua);
+        run_in_run(&lua);
+    }
+
+    #[test]
+    fn in_run_validation_names_fields() {
+        let mut m = round2_mod();
+        m.enhancements[0].scored = vec![Effect::Repetitions { amount: 1 }];
+        must_err(
+            &m,
+            "enhancements[0].scored[0]: repetitions is not valid for scored",
+        );
+        m = round2_mod();
+        m.seals[0].scored = vec![Effect::Grow {
+            stat: Stat::Chips,
+            amount: 1.0,
+        }];
+        must_err(&m, "seals[0].scored[0]: grow chips is not valid for scored");
+        m.seals[0].scored.clear();
+        m.seals[0].end_of_round_held = vec![Effect::Mult { amount: 2.0 }];
+        must_err(
+            &m,
+            "seals[0].end_of_round_held[0]: mult is not valid for end_of_round_held",
+        );
+        m = round2_mod();
+        m.blinds[0].chips_mult = 11;
+        must_err(&m, "blinds[0].chips_mult: must be 1..10");
+        m.blinds[0].chips_mult = 2;
+        m.blinds[0].boss.min_ante = 5;
+        m.blinds[0].boss.max_ante = Some(2);
+        must_err(&m, "blinds[0].boss.max_ante: must be >= min_ante");
+        m.blinds[0].boss.min_ante = 1;
+        m.blinds[0].boss.max_ante = None;
+        m.blinds[0].debuffs = vec![BlindDebuff::MaxCards { n: 0 }];
+        must_err(&m, "blinds[0].debuffs[0].n: must be 1..5");
+        m.blinds[0].key = "lucky_fan".into();
+        must_err(&m, "blinds[0].key: duplicate key");
+
+        m = round2_mod();
+        m.boosters[0].choose = 9;
+        must_err(&m, "boosters[0].choose: must be 1..3");
+        m.boosters[0].choose = 1;
+        m.boosters[0].contents.set = "Playing".into();
+        m.boosters[0].contents.only_mod = true;
+        must_err(
+            &m,
+            "boosters[0].contents.set: this mod has no items of that set",
+        );
+        m.boosters[0].contents.set = "Nope".into();
+        m.boosters[0].contents.only_mod = false;
+        must_err(&m, "boosters[0].contents.set:");
+
+        m = round2_mod();
+        m.enhancements[0].destroy_chance = Some(0);
+        must_err(&m, "enhancements[0].destroy_chance: must be 1..1000");
+        m.enhancements[0].destroy_chance = Some(6);
+        m.seals[0].on_discard.create = Some("Joker".into());
+        must_err(
+            &m,
+            "seals[0].on_discard.create: must be Tarot, Planet, or Spectral",
+        );
+        m.seals[0].on_discard.create = Some("Spectral".into());
+        m.editions[0].xmult = 0.0;
+        must_err(&m, "editions[0].xmult: must be > 0");
+        m.editions[0].xmult = 1.2;
+        m.editions[0].key = "lucky_fan".into();
+        m.consumables[0].actions[4] = Action::AddEdition {
+            edition: EditionPick::Ref(iref(ItemSource::Mod, "lucky_fan")),
+            target: EditionTarget::Selected,
+        };
+        assert!(build(&m).is_ok());
+
+        m = round2_mod();
+        m.consumables[0].actions[0] = Action::Enhance {
+            enhancement: EnhancementPick::Ref(iref(ItemSource::Mod, "missing")),
+        };
+        must_err(
+            &m,
+            "consumables[0].actions[0].enhancement.key: must be a key in this mod",
+        );
+        m.consumables[0].actions[0] = Action::Enhance {
+            enhancement: EnhancementPick::Ref(iref(ItemSource::Vanilla, "m_nope")),
+        };
+        must_err(
+            &m,
+            "consumables[0].actions[0].enhancement.key: must be a vanilla enhancement key",
+        );
+        m.consumables[0].actions[0] = Action::Enhance {
+            enhancement: EnhancementPick::Vanilla(Enhancement::Gold),
+        };
+        m.consumables[0].actions[2] = Action::AddSeal {
+            seal: SealPick::Ref(iref(ItemSource::Vanilla, "gold")),
+        };
+        must_err(
+            &m,
+            "consumables[0].actions[2].seal.key: must be Gold, Red, Blue, or Purple",
+        );
+        m.consumables[0].actions[2] = Action::AddSeal {
+            seal: SealPick::Ref(iref(ItemSource::Vanilla, "Red")),
+        };
+        m.consumables[0].actions[4] = Action::AddEdition {
+            edition: EditionPick::Ref(iref(ItemSource::Vanilla, "e_nope")),
+            target: EditionTarget::Selected,
+        };
+        must_err(
+            &m,
+            "consumables[0].actions[4].edition.key: must be a vanilla edition key",
+        );
+        m.consumables[0].actions[4] = Action::AddEdition {
+            edition: EditionPick::Ref(iref(ItemSource::Vanilla, "e_foil")),
+            target: EditionTarget::RandomJoker,
+        };
+        m.decks[0].start.enhancement = Some(EnhancementPick::Ref(iref(ItemSource::Mod, "missing")));
+        must_err(
+            &m,
+            "decks[0].start.enhancement.key: must be a key in this mod",
+        );
+    }
+
+    #[test]
+    fn in_run_art_sizes_and_blind_strip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().join("creator"));
+        let mods = tmp.path().join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        store.save(round2_mod()).unwrap();
+
+        let small = placeholder_png(34, 34, &ph()).unwrap();
+        let small2 = placeholder_png(68, 68, &ph()).unwrap();
+        let card = placeholder_png(71, 95, &ph()).unwrap();
+        let card2 = placeholder_png(142, 190, &ph()).unwrap();
+        let b_small = BASE64.encode(&small);
+        let b_small2 = BASE64.encode(&small2);
+        let b_card = BASE64.encode(&card);
+        let b_card2 = BASE64.encode(&card2);
+
+        let err = store
+            .set_art("my_jokers", "drought", &b_card, &b_card2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png1x: must be 34x34"), "{err}");
+
+        let err = store
+            .set_art("my_jokers", "crate", &b_small, &b_small2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png1x: must be 71x95"), "{err}");
+
+        let err = store
+            .set_art("my_jokers", "ember", &b_small, &b_small2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png1x: must be 71x95"), "{err}");
+
+        let err = store
+            .set_art("my_jokers", "echo", &b_card, &b_card)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png2x: must be 142x190"), "{err}");
+
+        let err = store
+            .set_art("my_jokers", "gilt", &b_card, &b_card2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no item with key gilt"), "{err}");
+
+        store
+            .set_art("my_jokers", "drought", &b_small, &b_small2)
+            .unwrap();
+        store
+            .set_art("my_jokers", "crate", &b_card, &b_card2)
+            .unwrap();
+        store
+            .set_art("my_jokers", "ember", &b_card, &b_card2)
+            .unwrap();
+        store
+            .set_art("my_jokers", "echo", &b_card, &b_card2)
+            .unwrap();
+        assert!(store.load("my_jokers").unwrap().blinds[0].has_art);
+        assert!(store.load("my_jokers").unwrap().seals[0].has_art);
+
+        let installed = store.install("my_jokers", &mods).unwrap();
+        let folder = mods.join(&installed.folder);
+        assert_png(
+            &std::fs::read(folder.join("assets/1x/bl_drought.png")).unwrap(),
+            34 * 21,
+            34,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/2x/bl_drought.png")).unwrap(),
+            68 * 21,
+            68,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/1x/p_crate.png")).unwrap(),
+            71,
+            95,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/2x/m_ember.png")).unwrap(),
+            142,
+            190,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/1x/seal_echo.png")).unwrap(),
+            71,
+            95,
+        );
+        assert!(!folder.join("assets/1x/e_gilt.png").exists());
+    }
+
+    const IN_RUN_HARNESS: &str = r#"
+local objects = {}
+local function ignore() end
+SMODS = {
+  Atlas = ignore,
+  Joker = ignore,
+  Consumable = ignore,
+  Back = ignore,
+}
+local function take(kind)
+  return function(o)
+    o._kind = kind
+    objects[#objects + 1] = o
+  end
+end
+SMODS.Blind = take("blind")
+SMODS.Booster = take("booster")
+SMODS.Enhancement = take("enhancement")
+SMODS.Seal = take("seal")
+SMODS.Edition = take("edition")
+function HEX(s) return s end
+dofile(arg[1])
+
+local function find(kind, key)
+  for _, o in ipairs(objects) do
+    if o._kind == kind and o.key == key then return o end
+  end
+  error("missing " .. kind .. " " .. tostring(key))
+end
+
+local play = {}
+local hand = {}
+G = {
+  play = play,
+  hand = hand,
+  pack_cards = {},
+  consumeables = {},
+  C = { DYN_UI = { MAIN = {} }, BLACK = "black" },
+}
+hand.highlighted = { {}, {} }
+function hand:change_size(n) print("hand\t" .. tostring(n)) end
+function ease_dollars(n) print("dollars\t" .. tostring(n)) end
+function ease_colour() end
+function ease_background_colour(t) print("bg\t" .. tostring(t.new_colour)) end
+function pseudorandom_element(list) return list[1] end
+function pseudoseed() return "seed" end
+function SMODS.pseudorandom_probability() return true end
+function SMODS.add_card(t) print("add\t" .. tostring(t.set)) end
+
+local heart = {
+  is_suit = function(_, s) return s == "Hearts" end,
+  is_face = function() return false end,
+  get_id = function() return 14 end,
+}
+local spade = {
+  is_suit = function(_, s) return s == "Spades" end,
+  is_face = function() return false end,
+  get_id = function() return 2 end,
+}
+
+local blind = find("blind", "drought")
+assert(blind.mult == 2)
+assert(blind.dollars == 5)
+assert(blind:recalc_debuff(heart) == true)
+assert(blind:recalc_debuff(spade) == false)
+assert(blind:debuff_hand({ 1, 2, 3 }, nil, "Pair") == false)
+assert(blind:debuff_hand({ 1, 2, 3, 4 }, nil, "Pair") == true)
+local mult, chips, changed = blind:modify_hand({}, {}, {}, 10, 20)
+assert(mult == 5 and chips == 10 and changed == true)
+blind:set_blind()
+blind:disable()
+assert(blind:press_play() == true)
+
+local pack = find("booster", "crate")
+assert(pack.config.extra == 3 and pack.config.choose == 1)
+local made = pack:create_card()
+assert(made.key == "j_myjokers_lucky_fan")
+assert(made.set == "Joker")
+assert(made.area == G.pack_cards)
+pack:ease_background_colour()
+local standard = find("booster", "standard")
+local base = standard:create_card()
+assert(base.set == "Base")
+
+local ember = find("enhancement", "ember")
+assert(ember.replace_base_card == false)
+assert(ember.shatters == true)
+assert(ember.weight == 5)
+local scored = ember:calculate(ember, heart, { main_scoring = true, cardarea = play })
+assert(scored and scored.mult == 15)
+local broken = ember:calculate(ember, heart, { destroy_card = heart, cardarea = play })
+assert(broken and broken.remove == true)
+
+local echo = find("seal", "echo")
+assert(echo.weight == 5)
+local rep = echo:calculate(echo, heart, { repetition = true, cardarea = play })
+assert(rep and rep.repetitions == 1)
+assert(echo:get_p_dollars(heart) == 3)
+echo:calculate(echo, heart, { discard = true })
+
+local gilt = find("edition", "gilt")
+assert(gilt.shader == "holo")
+assert(gilt.extra_cost == 2)
+assert(gilt.in_shop == true)
+assert(gilt.config.x_mult == 1.2)
+local post = gilt:calculate(gilt, heart, { post_joker = true })
+assert(post and post.xmult == 1.2)
+local on_card = gilt:calculate(gilt, heart, { main_scoring = true, cardarea = play })
+assert(on_card and on_card.xmult == 1.2)
+local plain = find("edition", "plain")
+assert(plain.shader == false)
+
+print("round2 ok")
+"#;
+
+    fn run_in_run(source: &str) {
+        let Some(bin) = ["lua", "lua5.4", "lua5.1", "luajit"]
+            .into_iter()
+            .find(|b| tool_on_path(b))
+        else {
+            eprintln!("skipping in-run fake game; lua not on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.lua");
+        std::fs::write(&main, source).unwrap();
+        let harness = dir.path().join("harness.lua");
+        std::fs::write(&harness, IN_RUN_HARNESS).unwrap();
+        let out = std::process::Command::new(bin)
+            .arg(&harness)
+            .arg(&main)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "in-run hooks failed: {}\n{stdout}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains("round2 ok"), "{stdout}");
     }
 
     fn syntax_check(source: &str) {
