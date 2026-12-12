@@ -253,3 +253,195 @@ the test if not found).
 - If Steamodded isn't installed, show a banner with a button to install it
   (reuse whatever the browse/detail view uses to install a mod by id).
 - After install, refresh the installed list so it shows up in Installed.
+
+---
+
+# v2: scaling, custom rarities, custom cards (consumables)
+
+Same rules as v1: core owns `crates/` + `src-tauri/`, ui owns `src/`, this
+file is the contract. Old v1 `project.json` files must still load: every new
+field has a serde default (`#[serde(default)]`) and the ui fills defaults too.
+
+## data model changes
+
+```ts
+type CreatorMod = {
+  // ...v1 fields...
+  rarities: CustomRarity[];                 // default []
+  consumable_types: CustomConsumableType[]; // default []
+  consumables: CustomConsumable[];          // default []
+};
+```
+
+Item keys (jokers, consumables) must be unique across the whole mod, because
+art is stored per key (`art/<key>.png`). Rarity and consumable type keys have
+their own namespaces. All keys `[a-z0-9_]{1,32}`.
+`creator_set_art` / `creator_get_art` keep their names and arg names
+(`jokerKey`), it now means any item key.
+
+### scaling jokers
+
+```ts
+type Stat = "chips" | "mult" | "xmult" | "dollars";
+
+type CustomJoker = {
+  // ...v1 fields...
+  rarity: 1 | 2 | 3 | 4 | string;  // string = key of a CustomRarity in this mod
+  stored: { chips: number | null; mult: number | null; xmult: number | null; dollars: number | null };
+  // starting values of the joker's own counters, null = not used. default all null.
+};
+
+type Effect =
+  // ...v1 kinds...
+  | { kind: "grow"; stat: Stat; amount: number }   // counter += amount (negative = shrink), shows "Upgrade!" (localize('k_upgrade_ex'))
+  | { kind: "reset"; stat: Stat }                  // counter = its starting value, shows "Reset" (localize('k_reset'))
+  | { kind: "give_stored"; stat: Stat };           // gives the counter's current value (chips/mult/xmult/dollars)
+
+type Trigger = /* v1 */ | "before_scoring"; // context.before, after hand is chosen, before cards score
+```
+
+- counters live in `config.extra` as `s_chips`, `s_mult`, `s_xmult`, `s_dollars`.
+- `grow` / `reset` / `give_stored` on a stat need that stat's `stored` start
+  to be non-null (validation error names `jokers[i].stored.<stat>`).
+- `grow` and `reset` never run when `context.blueprint` is set.
+- xmult counter never goes below 1 at runtime is NOT enforced; give_stored
+  for xmult skips when the value is <= 1 (no "X1 Mult" popups), mult/chips
+  skip when 0.
+- `end_of_round` now runs grow/reset in `calculate` on
+  `context.end_of_round and context.main_eval and not context.blueprint`;
+  its dollars and `give_stored dollars` still go through `calc_dollar_bonus`.
+
+Allowed per trigger (adds to v1 table):
+
+| trigger | extra conditions | extra effects |
+|---|---|---|
+| before_scoring (new) | hand_type, hand_size, no_discards_left, chance | grow, reset |
+| hand_scored | | grow, reset, give_stored |
+| card_scored | | grow, reset, give_stored |
+| card_held | | grow, reset, give_stored (not dollars) |
+| card_discarded | | grow, reset, give_stored (dollars only) |
+| blind_selected | | grow, reset, give_stored (dollars only) |
+| end_of_round | | grow, reset, give_stored (dollars only) |
+| retrigger_scored | | none |
+
+Auto description for scaling: "This Joker gains {C:mult}+2{} Mult when a
+hand is played" style, then a last line
+`{C:inactive}(Currently {C:mult}+#n#{C:inactive} Mult){}`.
+`loc_vars` order: probability normal, then every chance odds in rule order
+(as v1), then each used counter in the order chips, mult, xmult, dollars.
+
+### custom rarities
+
+```ts
+type CustomRarity = {
+  key: string;          // "mythic"
+  name: string;         // "Mythic"
+  badge_colour: string; // hex RRGGBB
+  weight: number;       // 0 < w <= 1, how often it shows in shops; vanilla is ~0.7 common, 0.25 uncommon, 0.05 rare
+};
+```
+
+Generates `SMODS.Rarity { key = "mythic", loc_txt = { name = "Mythic" },
+badge_colour = HEX("8A2BE2"), default_weight = 0.02, pools = { ["Joker"] = true } }`
+before the jokers. A joker with a string rarity writes
+`rarity = "<prefix>_<key>"`. Deleting a rarity that jokers use is a
+validation error (`rarities[i]`), the ui blocks it with a message.
+
+### custom cards (consumables)
+
+```ts
+type CustomConsumableType = {
+  key: string; name: string;      // "Rune", shows as the card's set badge
+  primary_colour: string;         // hex, used for the badge and collection
+  secondary_colour: string;
+  shop_rate: number;              // 0..10, how often packs/shop show it (tarot ~4)
+};
+
+type CustomConsumable = {
+  key: string;
+  name: string;
+  set: "Tarot" | "Planet" | "Spectral" | string; // string = CustomConsumableType key
+  cost: number;                   // 1..20
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  select: { min: number; max: number }; // cards to highlight in hand, 0..5. max 0 = no selection
+  actions: Action[];              // run in order when used, at least one
+};
+
+type Enhancement = "bonus" | "mult" | "wild" | "glass" | "steel" | "stone" | "gold" | "lucky";
+
+type Action =
+  // need select.max >= 1, act on G.hand.highlighted:
+  | { kind: "enhance"; enhancement: Enhancement }
+  | { kind: "set_suit"; suit: Suit }
+  | { kind: "rank_up"; amount: number }            // 1..12, stops at Ace
+  | { kind: "add_seal"; seal: "Gold" | "Red" | "Blue" | "Purple" }
+  | { kind: "add_edition"; edition: "foil" | "holo" | "polychrome"; target: "selected" | "random_joker" } // random_joker needs no selection
+  | { kind: "destroy_selected" }
+  | { kind: "copy_selected"; copies: number }      // 1..5, copies go to hand and deck
+  // no selection needed:
+  | { kind: "money"; amount: number }              // -50..100
+  | { kind: "double_money"; max: number }          // gain current $, capped at max (1..100)
+  | { kind: "level_up_hand"; hand: PokerHand | "most_played"; levels: number } // 1..10
+  | { kind: "create"; set: "Tarot" | "Planet" | "Spectral" | "Joker" | string; count: number }; // 1..5, only up to free slots
+```
+
+Generates `SMODS.ConsumableType` for each custom type (before consumables),
+then per card `SMODS.Atlas { key = "c_<key>", path = "c_<key>.png", px = 71, py = 95 }`
+and `SMODS.Consumable { key, set, loc_txt, cost, atlas, pos, unlocked,
+discovered, config = { extra = {...} }, loc_vars, can_use, use }`.
+
+- `can_use`: when `select.max > 0`, true only when
+  `#G.hand.highlighted` is between min and max (min at least 1 if any action
+  uses the selection). `create` alone needs at least one free slot in the
+  target area. Otherwise true.
+- `use`: run the actions in order inside `G.E_MANAGER:add_event` with
+  flips/juice so it feels like a normal card; must not crash when used from
+  the shop with nothing selected (can_use already blocks that).
+- Use Steamodded helpers where they exist (`SMODS.change_base`,
+  `SMODS.add_card`, `SMODS.destroy_cards` / `SMODS.calculate_context` for
+  removal, `card:set_ability(G.P_CENTERS.m_<enh>)`, `card:set_seal`,
+  `card:set_edition`, `level_up_hand`, `ease_dollars`). Verify every name
+  against current Steamodded source; don't copy Balatro's own lua.
+- Auto description e.g. "Enhances up to {C:attention}2{} selected cards to
+  {C:attention}Gold Cards{}", "Gives {C:money}$10{}".
+- Art: same as jokers (`creator_set_art` with the consumable key), files
+  `assets/1x/c_<key>.png` + 2x.
+
+## ui changes
+
+- Mod screen gets sections (tabs or segmented control): **Jokers**,
+  **Cards**, **Card types**, **Rarities**. Each has a grid/list + "new".
+- Joker editor: rarity dropdown lists the 4 vanilla ones then the mod's
+  rarities (with their colour). New "Counters" bit in Effects: when a rule
+  uses grow/reset/give_stored, show the start value for that stat (default
+  0, xmult 1). Effect picker gets "grow … by", "reset …", "give its …".
+  Trigger list gets "before the hand scores". Preview shows the
+  "(Currently …)" line with the start value.
+- Card (consumable) editor: same layout as the joker editor (preview left):
+  name, set (Tarot/Planet/Spectral/your types), cost, art, "select between
+  [min] and [max] cards", list of actions ("then …") with only valid
+  options, description auto/custom. Preview badge shows the set name/colour.
+- Card type editor: name, two colours, shop rate, small badge preview.
+- Rarity editor: name, colour, weight (slider with words: very rare …
+  common), badge preview. Can't delete one in use (say which jokers).
+- New templates. Jokers: "Snowball" (gains +1 Mult every hand played,
+  gives its Mult), "Ice Cube" (starts X3 Mult, loses X0.25 at end of
+  round, gives its XMult), "Collector" (gains +$1 per discarded face card,
+  pays its $ at end of round). Cards: "Gild" (1 selected card becomes Gold
+  with a Gold seal), "Repaint" (up to 3 selected become Hearts),
+  "Windfall" (gain $10), "Stargaze" (level up most played hand),
+  "Summon" (create a random Joker).
+- mock.ts covers all of it.
+
+## tests (core)
+
+Extend the fake game harness test: scaling grow/reset/give_stored across
+triggers incl. blueprint skip, a custom rarity string in the joker, a
+consumable with every action kind (stub the SMODS/G functions it calls and
+assert they were called with the right args), can_use with/without
+selection, ConsumableType + Rarity definitions emitted, v1 project.json
+without new fields still loads, unique key check across jokers +
+consumables.
