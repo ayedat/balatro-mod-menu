@@ -28,6 +28,7 @@ import type {
   SnapshotExportResult,
   SnapshotPreview,
   Status,
+  PerfStatus,
 } from "./types";
 
 export const inTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -193,6 +194,10 @@ export const api = {
   runDiagnostics: (lovelyLatest?: string | null) =>
     call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),
   cleanDuplicateLovely: () => call<LovelyStatus>("clean_duplicate_lovely"),
+  perfStatus: () => dedup("perf_status", () => call<PerfStatus>("perf_status")),
+  perfApply: (ids: string[]) => call<PerfStatus>("perf_apply", { ids }),
+  perfUndo: () => call<PerfStatus>("perf_undo"),
+  perfSetAmuletAnims: (skip: boolean) => call<PerfStatus>("perf_set_amulet_anims", { skip }),
   creatorList: () => call<CreatorMod[]>("creator_list"),
   creatorSave: (mod: CreatorMod) => call<CreatorMod>("creator_save", { mod }),
   creatorDelete: (id: string) => call<void>("creator_delete", { id }),

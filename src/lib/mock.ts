@@ -16,6 +16,7 @@ import type {
   Settings,
   SnapshotExportResult,
   SnapshotPreview,
+  PerfStatus,
   Status,
 } from "./types";
 
@@ -35,6 +36,24 @@ let backups: Backup[] = [
   { file: "2.zip", created_at: Math.floor(Date.now() / 1000) - 86400, label: "made by hand", size: 39000 },
 ];
 let index: ModIndex | null = null;
+const perfTweaks = [
+  { id: "game_speed", label: "Game speed 4x", detail: "The fastest speed in the normal options menu.", recommended: true },
+  { id: "crt", label: "CRT effect off", detail: "The screen-curve shader is the heaviest effect, and turning it to 0% also turns off bloom.", recommended: true },
+  { id: "shadows", label: "Shadows off", detail: "Skips drawing a shadow under every card.", recommended: true },
+  { id: "screenshake", label: "Screen shake off", detail: "No shaking on big scores.", recommended: true },
+  { id: "reduced_motion", label: "Reduced motion on", detail: "Calms down the wobbly background and card motion.", recommended: false },
+  { id: "pixel_smoothing", label: "Pixel art smoothing off", detail: "Loads the smaller card textures, which saves video memory on weak GPUs. Cards look more pixelated.", recommended: false },
+];
+let perfDone = new Set<string>();
+let amuletAnims = false;
+const makePerf = (): PerfStatus => ({
+  settings_found: true,
+  error: null,
+  tweaks: perfTweaks.map((t) => ({ ...t, available: true, done: perfDone.has(t.id) })),
+  can_undo: perfDone.size > 0,
+  amulet_skip_anims: installed.some((i) => /talisman|amulet/i.test(i.folder)) ? amuletAnims : null,
+  game_running: location.hash === "#running",
+});
 let lovely: { installed: boolean; version?: string; launch_option?: string } = { installed: false };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -454,6 +473,17 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(undefined);
     case "last_crash":
       return r(makeCrash());
+    case "perf_status":
+      return r(makePerf());
+    case "perf_apply":
+      for (const id of args.ids as string[]) perfDone.add(id);
+      return r(makePerf());
+    case "perf_undo":
+      perfDone = new Set();
+      return r(makePerf());
+    case "perf_set_amulet_anims":
+      amuletAnims = !!args.skip;
+      return r(makePerf());
     case "take_pending_deep_links":
       return r([]);
     case "mod_changelog":

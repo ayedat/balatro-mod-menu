@@ -38,7 +38,7 @@
     deepLinkQueue = next;
   }
 
-  let InstalledViewComp = $state.raw<Component<{ onopen: (m: ModEntry) => void }> | null>(null);
+  let InstalledViewComp = $state.raw<Component<{ onopen: (m: ModEntry) => void; onperformance?: () => void }> | null>(null);
   let ModpacksViewComp = $state.raw<Component | null>(null);
   let CreatorViewComp = $state.raw<Component | null>(null);
   let SettingsViewComp = $state.raw<Component | null>(null);
@@ -96,6 +96,18 @@
   function selectTab(next: Tab) {
     preloadTab(next);
     tab = next;
+  }
+
+  /** Settings tab, scrolled to the performance section (it loads lazily). */
+  function openPerformance() {
+    selectTab("settings");
+    let tries = 0;
+    const find = () => {
+      const el = document.getElementById("sec-perf");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      else if (++tries < 40) setTimeout(find, 50);
+    };
+    find();
   }
 
   function openMod(m: ModEntry) {
@@ -304,7 +316,7 @@
     {#if tab === "browse"}
       <BrowseView onopen={openMod} />
     {:else if tab === "installed"}
-      {#if InstalledViewComp}<InstalledViewComp onopen={openMod} />{/if}
+      {#if InstalledViewComp}<InstalledViewComp onopen={openMod} onperformance={openPerformance} />{/if}
     {:else if tab === "modpacks"}
       {#if ModpacksViewComp}<ModpacksViewComp />{/if}
     {:else if tab === "create"}

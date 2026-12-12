@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import { heavyReason, isHeavy } from "./perf";
   import ModButton from "./ModButton.svelte";
   import Thumb from "./Thumb.svelte";
   import { app, compact, timeAgo } from "./state.svelte";
@@ -34,6 +35,7 @@
   }
 
   const summaryText = $derived(plainSummary(mod.summary));
+  const heavy = $derived(isHeavy(mod));
 </script>
 
 <article
@@ -77,7 +79,7 @@
     </h3>
     <p class="by">by {mod.author}</p>
 
-    {#if mod.source === "thunderstore" || mod.source === "github" || primaryCategory}
+    {#if mod.source === "thunderstore" || mod.source === "github" || primaryCategory || heavy}
       <div class="tags">
         {#if mod.source === "thunderstore"}
           <span class="pill ts">Thunderstore</span>
@@ -89,6 +91,12 @@
         {/if}
         {#if primaryCategory}
           <span class="pill cat-pill">{primaryCategory}</span>
+        {/if}
+        {#if heavy}
+          <span class="pill warn heavy-pill" title={heavyReason(mod)}>
+            <Icon name="flame" size={11} />
+            <span>Heavy</span>
+          </span>
         {/if}
       </div>
     {/if}
