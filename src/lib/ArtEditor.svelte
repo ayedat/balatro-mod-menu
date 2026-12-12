@@ -3,22 +3,26 @@
   import { api, errText } from "./api";
   import { cssHex, renderJokerArt, stripDataUrl } from "./creator";
   import { app } from "./state.svelte";
-  import type { CustomJoker } from "./types";
+  interface ArtTarget {
+    key: string;
+    placeholder: { bg: string; fg: string; glyph: string };
+    has_art: boolean;
+  }
 
   interface Props {
     modId: string;
-    joker: CustomJoker;
+    item: ArtTarget;
     artUrl: string | null;
     onart: (url: string) => void;
     ondirty: () => void;
   }
 
-  let { modId, joker, artUrl, onart, ondirty }: Props = $props();
+  let { modId, item, artUrl, onart, ondirty }: Props = $props();
 
-  let mode = $state<"upload" | "placeholder">(untrack(() => (joker.has_art ? "upload" : "placeholder")));
-  let bg = $state(untrack(() => joker.placeholder.bg));
-  let fg = $state(untrack(() => joker.placeholder.fg));
-  let glyph = $state(untrack(() => joker.placeholder.glyph));
+  let mode = $state<"upload" | "placeholder">(untrack(() => (item.has_art ? "upload" : "placeholder")));
+  let bg = $state(untrack(() => item.placeholder.bg));
+  let fg = $state(untrack(() => item.placeholder.fg));
+  let glyph = $state(untrack(() => item.placeholder.glyph));
   let source = $state<HTMLImageElement | null>(null);
   let sourceW = $state(0);
   let sourceH = $state(0);
@@ -55,9 +59,9 @@
       const png1 = drawn(71, 95);
       const png2 = drawn(142, 190);
       onart(png2);
-      joker.placeholder = colors();
-      await api.creatorSetArt(modId, joker.key, stripDataUrl(png1), stripDataUrl(png2));
-      joker.has_art = true;
+      item.placeholder = colors();
+      await api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
+      item.has_art = true;
       artError = null;
       ondirty();
     } catch (e) {
@@ -76,7 +80,7 @@
   }
 
   function touchPlaceholder() {
-    joker.placeholder = colors();
+    item.placeholder = colors();
     if (mode !== "placeholder") return;
     preview();
     schedule();
@@ -94,7 +98,7 @@
     source = null;
     sourceW = 0;
     sourceH = 0;
-    joker.placeholder = colors();
+    item.placeholder = colors();
     preview();
     void persist();
   }
@@ -129,7 +133,7 @@
   }
 
   onMount(() => {
-    if (!joker.has_art) {
+    if (!item.has_art) {
       mode = "placeholder";
       preview();
       void persist();
@@ -142,9 +146,9 @@
       try {
         const png1 = drawn(71, 95);
         const png2 = drawn(142, 190);
-        joker.placeholder = colors();
-        joker.has_art = true;
-        void api.creatorSetArt(modId, joker.key, stripDataUrl(png1), stripDataUrl(png2));
+        item.placeholder = colors();
+        item.has_art = true;
+        void api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
       } catch {
         // The debounced save didn't land; the next edit will try again.
       }
@@ -155,13 +159,13 @@
 <div class="art-editor">
   <div class="modes" role="radiogroup" aria-label="Art source">
     <label class="mode">
-      <input type="radio" name="art-{joker.key}" value="upload" checked={mode === "upload"} onchange={() => (mode = "upload")} />
+      <input type="radio" name="art-{item.key}" value="upload" checked={mode === "upload"} onchange={() => (mode = "upload")} />
       Upload
     </label>
     <label class="mode">
       <input
         type="radio"
-        name="art-{joker.key}"
+        name="art-{item.key}"
         value="placeholder"
         checked={mode === "placeholder"}
         onchange={choosePlaceholder}
@@ -172,7 +176,7 @@
 
   <div class="preview" style:background={cssHex(bg)} style:color={cssHex(fg)}>
     {#if artUrl}
-      <img src={artUrl} alt="Joker art preview" />
+      <img src={artUrl} alt="Art preview" />
     {:else}
       <span>{glyph.trim() || "?"}</span>
     {/if}

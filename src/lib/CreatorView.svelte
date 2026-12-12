@@ -10,7 +10,7 @@
     createMod,
     cssHex,
     isSteamoddedInstalled,
-    jokerCountLabel,
+    contentCountLabel,
   } from "./creator";
   import type { CreatorMod, CreatorStatus } from "./types";
 
@@ -152,7 +152,7 @@
     <header class="bar">
       <div>
         <h2>Your mods</h2>
-        <p>Each mod can hold as many jokers as you like.</p>
+        <p>Jokers, cards, card types, and rarities, saved as a Steamodded mod.</p>
       </div>
       <button
         type="button"
@@ -175,7 +175,7 @@
               <span class="swatch" style:background={cssHex(mod.badge_colour, "E5484D")} aria-hidden="true"></span>
               <span class="name">{mod.name}</span>
             </span>
-            <span class="meta">{jokerCountLabel(mod.jokers.length)} · {mod.version}</span>
+            <span class="meta">{contentCountLabel(mod)} · {mod.version}</span>
             {#if mod.author}<span class="meta">{mod.author}</span>{/if}
             {#if state?.installed}
               <span class="pill {state.outdated ? 'warn' : 'ok'}">{state.outdated ? "Needs reinstall" : "Installed"}</span>

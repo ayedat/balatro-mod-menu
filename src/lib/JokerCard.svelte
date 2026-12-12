@@ -1,22 +1,24 @@
 <script lang="ts">
   import BalatroText from "./BalatroText.svelte";
-  import { cssHex, describeJoker, rarityLabel } from "./creator";
-  import type { CustomJoker } from "./types";
+  import { cssHex, jokerPreviewLines, rarityInfo } from "./creator";
+  import type { CustomJoker, CustomRarity } from "./types";
 
   interface Props {
     joker: CustomJoker;
     artUrl?: string | null;
     compact?: boolean;
+    rarities?: CustomRarity[];
   }
 
-  let { joker, artUrl = null, compact = false }: Props = $props();
+  let { joker, artUrl = null, compact = false, rarities = [] }: Props = $props();
 
-  const lines = $derived(joker.description_auto ? describeJoker(joker) : joker.description);
+  const lines = $derived(jokerPreviewLines(joker));
+  const rarity = $derived(rarityInfo(joker.rarity, rarities));
   const bg = $derived(cssHex(joker.placeholder.bg, "1F232A"));
   const fg = $derived(cssHex(joker.placeholder.fg, "F1F2F4"));
 </script>
 
-<article class="joker" class:compact data-rarity={joker.rarity}>
+<article class="joker" class:compact style:--rarity={rarity.colour}>
   <div class="art-wrap">
     <span class="cost" aria-label="Cost {joker.cost}">{joker.cost}</span>
     {#if artUrl}
@@ -28,7 +30,7 @@
     {/if}
   </div>
   <h3 class="name">{joker.name || "Unnamed joker"}</h3>
-  <p class="rarity">{rarityLabel(joker.rarity)}</p>
+  <p class="rarity">{rarity.label}</p>
   <div class="desc">
     {#if lines.length === 0}
       <p class="empty">No effects yet.</p>
@@ -57,19 +59,6 @@
     box-shadow: var(--shadow-card), inset 0 1px 0 rgb(255 255 255 / 0.06);
     color: var(--text);
     text-align: center;
-  }
-
-  .joker[data-rarity="1"] {
-    --rarity: #4b9cf5;
-  }
-  .joker[data-rarity="2"] {
-    --rarity: #3fbf74;
-  }
-  .joker[data-rarity="3"] {
-    --rarity: #e5484d;
-  }
-  .joker[data-rarity="4"] {
-    --rarity: #c084fc;
   }
 
   .compact {
