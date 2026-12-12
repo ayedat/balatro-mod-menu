@@ -135,9 +135,28 @@ function seedCreator() {
       vouchers: [],
       challenges: [],
       tags: [],
+      blinds: [],
+      boosters: [],
+      enhancements: [],
+      seals: [],
+      editions: [],
       created_at: now - 86400,
       updated_at: now - 3600,
     },
+  ];
+}
+
+function artBearing(mod: CreatorMod) {
+  return [
+    ...mod.jokers,
+    ...(mod.consumables ?? []),
+    ...(mod.decks ?? []),
+    ...(mod.vouchers ?? []),
+    ...(mod.tags ?? []),
+    ...(mod.blinds ?? []),
+    ...(mod.boosters ?? []),
+    ...(mod.enhancements ?? []),
+    ...(mod.seals ?? []),
   ];
 }
 
@@ -145,7 +164,7 @@ function creatorStamp(mod: CreatorMod): string {
   const { created_at: _created, updated_at: _updated, ...rest } = mod;
   void _created;
   void _updated;
-  const artStamp = [...mod.jokers, ...(mod.consumables ?? []), ...(mod.decks ?? []), ...(mod.vouchers ?? []), ...(mod.tags ?? [])]
+  const artStamp = artBearing(mod)
     .map((item) => {
       const img = creatorArt.get(creatorArtKey(mod.id, item.key)) ?? "";
       return `${item.key}:${img.length}:${img.slice(-32)}`;
@@ -163,13 +182,7 @@ function creatorById(id: string): CreatorMod {
 
 function creatorItemKeys(mod: CreatorMod | undefined): string[] {
   if (!mod) return [];
-  return [
-    ...(mod.jokers ?? []).map((joker) => joker.key),
-    ...(mod.consumables ?? []).map((card) => card.key),
-    ...(mod.decks ?? []).map((deck) => deck.key),
-    ...(mod.vouchers ?? []).map((voucher) => voucher.key),
-    ...(mod.tags ?? []).map((tag) => tag.key),
-  ];
+  return artBearing(mod).map((item) => item.key);
 }
 
 function syncCreatorArt(id: string, prevKeys: string[], nextKeys: string[]) {
@@ -230,7 +243,7 @@ function saveCreatorMod(input: CreatorMod): CreatorMod {
   const prev = creatorMods.find((item) => item.id === input?.id);
   const saved = normaliseCreatorMod(input, creatorMods);
   syncCreatorArt(saved.id, creatorItemKeys(prev), creatorItemKeys(saved));
-  for (const item of [...saved.jokers, ...(saved.consumables ?? []), ...(saved.decks ?? []), ...(saved.vouchers ?? []), ...(saved.tags ?? [])]) {
+  for (const item of artBearing(saved)) {
     item.has_art = creatorArt.has(creatorArtKey(saved.id, item.key));
   }
   creatorMods = [saved, ...creatorMods.filter((item) => item.id !== saved.id)];
@@ -606,18 +619,7 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         .replace(/\s/g, "");
       const mod = creatorById(id);
       const kind = artKind(mod, jokerKey);
-      const item =
-        kind === "joker"
-          ? mod.jokers.find((entry) => entry.key === jokerKey)
-          : kind === "consumable"
-            ? mod.consumables?.find((entry) => entry.key === jokerKey)
-            : kind === "deck"
-              ? mod.decks?.find((entry) => entry.key === jokerKey)
-              : kind === "voucher"
-                ? mod.vouchers?.find((entry) => entry.key === jokerKey)
-                : kind === "tag"
-                  ? mod.tags?.find((entry) => entry.key === jokerKey)
-                  : undefined;
+      const item = kind ? artBearing(mod).find((entry) => entry.key === jokerKey) : undefined;
       if (!item || !kind) throw "jokerKey: no item with that key";
       if (!png1x) throw "png1x: image data is empty";
       if (!png2x) throw "png2x: image data is empty";

@@ -30,7 +30,17 @@
               ? mod.decks
               : kind === "tag"
                 ? mod.tags
-                : [];
+                : kind === "blind"
+                  ? (mod.blinds ?? [])
+                  : kind === "booster"
+                    ? (mod.boosters ?? [])
+                    : kind === "enhancement"
+                      ? (mod.enhancements ?? [])
+                      : kind === "seal"
+                        ? (mod.seals ?? [])
+                        : kind === "edition"
+                          ? (mod.editions ?? [])
+                          : [];
     return rows.filter((item) => item.key !== excludeKey).map((item) => ({ key: item.key, name: item.name }));
   });
 

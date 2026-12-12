@@ -3,10 +3,11 @@
   import DeckCard from "./DeckCard.svelte";
   import DescriptionField from "./DescriptionField.svelte";
   import EditorFrame from "./EditorFrame.svelte";
+  import ItemRefField from "./ItemRefField.svelte";
   import ItemRefList from "./ItemRefList.svelte";
   import SuitRankPicker from "./SuitRankPicker.svelte";
-  import { ENHANCEMENTS, artSize, describeDeck, type FieldError } from "./creator";
-  import type { CreatorMod, Deck, Enhancement } from "./types";
+  import { artSize, describeDeck, type FieldError } from "./creator";
+  import type { CreatorMod, Deck } from "./types";
 
   interface Props {
     mod: CreatorMod;
@@ -73,7 +74,7 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across jokers, cards, decks, vouchers, and tags.</span>
+        <span class="hint">Unique across this mod's items.</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
     </div>
@@ -116,22 +117,18 @@
         <span class="field-label">Consumable slots (-2 to 5)</span>
         <input type="number" min="-2" max="5" step="1" value={deck.start.consumable_slots} oninput={(e) => setNum("consumable_slots", e.currentTarget.value)} />
       </label>
-      <label class="field">
-        <span class="field-label">Every starting card</span>
-        <select
-          value={deck.start.enhancement ?? ""}
-          onchange={(e) => {
-            const raw = e.currentTarget.value;
-            deck.start.enhancement = raw === "" ? null : (raw as Enhancement);
-            touch();
-          }}
-        >
-          <option value="">Unchanged</option>
-          {#each ENHANCEMENTS as item (item.id)}
-            <option value={item.id}>{item.cards}</option>
-          {/each}
-        </select>
-      </label>
+      <ItemRefField
+        label="Every starting card"
+        kind="enhancement"
+        {mod}
+        value={deck.start.enhancement}
+        allowEmpty
+        emptyLabel="Unchanged"
+        onchange={(value) => {
+          deck.start.enhancement = value;
+          touch();
+        }}
+      />
     </div>
     <SuitRankPicker
       suits={deck.start.suits}

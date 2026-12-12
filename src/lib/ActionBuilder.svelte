@@ -1,11 +1,8 @@
 <script lang="ts">
+  import ItemRefField from "./ItemRefField.svelte";
   import {
     ACTION_LABEL,
-    EDITION_LABEL,
-    EDITIONS,
-    ENHANCEMENTS,
     POKER_HANDS,
-    SEALS,
     SUITS,
     VANILLA_SETS,
     actionNeedsSelection,
@@ -13,16 +10,17 @@
     defaultAction,
     type ActionKind,
   } from "./creator";
-  import type { Action, CustomConsumableType } from "./types";
+  import type { Action, CreatorMod, CustomConsumableType } from "./types";
 
   interface Props {
     actions: Action[];
     selectMax: number;
     types: CustomConsumableType[];
+    mod: CreatorMod;
     onchange: (actions: Action[]) => void;
   }
 
-  let { actions, selectMax, types, onchange }: Props = $props();
+  let { actions, selectMax, types, mod, onchange }: Props = $props();
 
   const createSets = $derived([
     ...VANILLA_SETS.map((set) => ({ id: set.id, label: set.label })),
@@ -69,18 +67,18 @@
         </select>
 
         {#if action.kind === "enhance"}
-          <select
-            aria-label="Enhancement"
+          <ItemRefField
+            label="Enhancement"
+            kind="enhancement"
+            {mod}
             value={action.enhancement}
-            onchange={(e) =>
+            onchange={(value) => {
+              if (!value) return;
               update((next) => {
-                next[index] = { kind: "enhance", enhancement: e.currentTarget.value as typeof action.enhancement };
-              })}
-          >
-            {#each ENHANCEMENTS as item (item.id)}
-              <option value={item.id}>{item.cards}</option>
-            {/each}
-          </select>
+                next[index] = { kind: "enhance", enhancement: value };
+              });
+            }}
+          />
         {:else if action.kind === "set_suit"}
           <select
             aria-label="Suit"
@@ -110,33 +108,33 @@
               })}
           />
         {:else if action.kind === "add_seal"}
-          <select
-            aria-label="Seal"
+          <ItemRefField
+            label="Seal"
+            kind="seal"
+            {mod}
             value={action.seal}
-            onchange={(e) =>
+            onchange={(value) => {
+              if (!value) return;
               update((next) => {
-                next[index] = { kind: "add_seal", seal: e.currentTarget.value as typeof action.seal };
-              })}
-          >
-            {#each SEALS as seal (seal)}
-              <option value={seal}>{seal}</option>
-            {/each}
-          </select>
+                next[index] = { kind: "add_seal", seal: value };
+              });
+            }}
+          />
         {:else if action.kind === "add_edition"}
-          <select
-            aria-label="Edition"
+          <ItemRefField
+            label="Edition"
+            kind="edition"
+            {mod}
             value={action.edition}
-            onchange={(e) =>
+            onchange={(value) => {
+              if (!value) return;
               update((next) => {
                 const current = next[index];
                 if (current.kind !== "add_edition") return;
-                next[index] = { kind: "add_edition", target: current.target, edition: e.currentTarget.value as typeof action.edition };
-              })}
-          >
-            {#each EDITIONS as edition (edition)}
-              <option value={edition}>{EDITION_LABEL[edition]}</option>
-            {/each}
-          </select>
+                next[index] = { kind: "add_edition", target: current.target, edition: value };
+              });
+            }}
+          />
           <span class="quiet">on</span>
           <select
             aria-label="Edition target"

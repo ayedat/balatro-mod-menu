@@ -7,8 +7,13 @@
 // `main` on 2026-12-12 (`src/game_object.lua`, `src/utils.lua`,
 // `src/game_objects/blind.lua`, `lovely/back.toml`, `lovely/playing_card.toml`,
 // `lovely/center.toml`).
+// v3 round 2 (blinds, boosters, enhancements, seals, editions) emits from
+// `src/lib/inRun.ts`, which notes the same date against `game_object.lua`,
+// `game_objects/blind.lua`, and `lovely/blind.toml`.
 import type {
   Action,
+  Blind,
+  Booster,
   Challenge,
   Condition,
   CreatorBuild,
@@ -18,11 +23,14 @@ import type {
   CustomJoker,
   CustomRarity,
   Deck,
+  Edition,
   Effect,
   Enhancement,
   InstalledMod,
+  ItemRef,
   PokerHand,
   Rule,
+  Seal,
   Stat,
   StoredCounters,
   Tag,
@@ -30,7 +38,34 @@ import type {
   Voucher,
 } from "./types";
 import {
+  blindFromTemplate,
+  boosterFromTemplate,
+  checkInRun,
+  describeBlind,
+  describeBooster,
+  describeEdition,
+  describeEnhancement,
+  describeSeal,
+  editionFromTemplate,
+  emitInRun,
+  enhancementFromTemplate,
+  fillInRun,
+  finishBlind,
+  finishBooster,
+  finishEdition,
+  finishEnhancement,
+  finishSeal,
+  inRunWarnings,
+  makeBlind,
+  makeBooster,
+  makeEdition,
+  makeEnhancement,
+  makeSeal,
+  sealFromTemplate,
+} from "./inRun";
+import {
   challengeFromTemplate,
+  checkItemRef,
   checkRunSetup,
   deckFromTemplate,
   emitRunSetup,
@@ -38,11 +73,13 @@ import {
   finishDeck,
   finishTag,
   finishVoucher,
+  itemLabel,
   makeChallenge,
   makeDeck,
   makeTag,
   makeVoucher,
   runWarnings,
+  runtimeKey,
   tagFromTemplate,
   voucherFromTemplate,
 } from "./runSetup";
@@ -65,6 +102,23 @@ export {
   tagTemplateChoices,
   voucherTemplateChoices,
 } from "./runSetup";
+export {
+  BLIND_DEBUFF_KINDS,
+  BOOSTER_SET_CHOICES,
+  EDITION_LOOKS,
+  blindTemplateChoices,
+  boosterTemplateChoices,
+  defaultDebuff,
+  describeBlind,
+  describeBooster,
+  describeEdition,
+  describeEnhancement,
+  describeSeal,
+  editionTemplateChoices,
+  enhancementPhrase,
+  enhancementTemplateChoices,
+  sealTemplateChoices,
+} from "./inRun";
 export { CLASS_PREFIX, artSize, pickerRows, vanillaName, type ItemKind, type PickerRow } from "./vanillaItems";
 
 export const ID_RE = /^[a-z0-9_]{1,32}$/;
@@ -220,26 +274,9 @@ export const STAT_LABEL: Record<Stat, string> = {
   dollars: "dollars",
 };
 
-export const ENHANCEMENTS: { id: Enhancement; label: string; cards: string }[] = [
-  { id: "bonus", label: "Bonus", cards: "Bonus Cards" },
-  { id: "mult", label: "Mult", cards: "Mult Cards" },
-  { id: "wild", label: "Wild", cards: "Wild Cards" },
-  { id: "glass", label: "Glass", cards: "Glass Cards" },
-  { id: "steel", label: "Steel", cards: "Steel Cards" },
-  { id: "stone", label: "Stone", cards: "Stone Cards" },
-  { id: "gold", label: "Gold", cards: "Gold Cards" },
-  { id: "lucky", label: "Lucky", cards: "Lucky Cards" },
-];
-
-export const SEALS = ["Gold", "Red", "Blue", "Purple"] as const;
-export const EDITIONS = ["foil", "holo", "polychrome"] as const;
-export type EditionName = (typeof EDITIONS)[number];
-
-export const EDITION_LABEL: Record<EditionName, string> = {
-  foil: "Foil",
-  holo: "Holographic",
-  polychrome: "Polychrome",
-};
+const GOLD_ENHANCEMENT: ItemRef = { source: "vanilla", key: "m_gold" };
+const GOLD_SEAL: ItemRef = { source: "vanilla", key: "Gold" };
+const FOIL_EDITION: ItemRef = { source: "vanilla", key: "e_foil" };
 
 export const VANILLA_SETS = [
   { id: "Tarot" as const, label: "Tarot", colour: "7A4E9A" },
@@ -324,7 +361,8 @@ export function jokerCountLabel(n: number): string {
 }
 
 export function contentCountLabel(
-  mod: Pick<CreatorMod, "jokers" | "consumables"> & Partial<Pick<CreatorMod, "decks" | "vouchers" | "challenges" | "tags">>,
+  mod: Pick<CreatorMod, "jokers" | "consumables"> &
+    Partial<Pick<CreatorMod, "decks" | "vouchers" | "challenges" | "tags" | "blinds" | "boosters" | "enhancements" | "seals" | "editions">>,
 ): string {
   const parts = [jokerCountLabel(mod.jokers?.length ?? 0)];
   const cards = mod.consumables?.length ?? 0;
@@ -337,6 +375,16 @@ export function contentCountLabel(
   if (challenges) parts.push(`${challenges} challenge${challenges === 1 ? "" : "s"}`);
   const tags = mod.tags?.length ?? 0;
   if (tags) parts.push(`${tags} tag${tags === 1 ? "" : "s"}`);
+  const blinds = mod.blinds?.length ?? 0;
+  if (blinds) parts.push(`${blinds} blind${blinds === 1 ? "" : "s"}`);
+  const boosters = mod.boosters?.length ?? 0;
+  if (boosters) parts.push(`${boosters} pack${boosters === 1 ? "" : "s"}`);
+  const enhancements = mod.enhancements?.length ?? 0;
+  if (enhancements) parts.push(`${enhancements} enhancement${enhancements === 1 ? "" : "s"}`);
+  const seals = mod.seals?.length ?? 0;
+  if (seals) parts.push(`${seals} seal${seals === 1 ? "" : "s"}`);
+  const editions = mod.editions?.length ?? 0;
+  if (editions) parts.push(`${editions} edition${editions === 1 ? "" : "s"}`);
   return parts.join(", ");
 }
 
@@ -422,6 +470,11 @@ export function takenItemKeys(mod: {
   decks?: { key: string }[];
   vouchers?: { key: string }[];
   tags?: { key: string }[];
+  blinds?: { key: string }[];
+  boosters?: { key: string }[];
+  enhancements?: { key: string }[];
+  seals?: { key: string }[];
+  editions?: { key: string }[];
 }): Set<string> {
   return new Set([
     ...(mod.jokers ?? []).map((item) => item.key),
@@ -429,6 +482,11 @@ export function takenItemKeys(mod: {
     ...(mod.decks ?? []).map((item) => item.key),
     ...(mod.vouchers ?? []).map((item) => item.key),
     ...(mod.tags ?? []).map((item) => item.key),
+    ...(mod.blinds ?? []).map((item) => item.key),
+    ...(mod.boosters ?? []).map((item) => item.key),
+    ...(mod.enhancements ?? []).map((item) => item.key),
+    ...(mod.seals ?? []).map((item) => item.key),
+    ...(mod.editions ?? []).map((item) => item.key),
   ]);
 }
 
@@ -547,6 +605,11 @@ export function createMod(name: string, existing: readonly CreatorMod[]): Creato
     vouchers: [],
     challenges: [],
     tags: [],
+    blinds: [],
+    boosters: [],
+    enhancements: [],
+    seals: [],
+    editions: [],
     created_at: now,
     updated_at: now,
   };
@@ -594,6 +657,61 @@ export function newChallengeFromTemplate(id: string, taken: ReadonlySet<string>)
   const sample = challengeFromTemplate(id, "challenge");
   if (!sample) return null;
   return challengeFromTemplate(id, uniqueToken(sample.name, taken, "challenge"));
+}
+
+export function blankBlind(taken: ReadonlySet<string>): Blind {
+  const name = "New Blind";
+  return finishBlind(makeBlind(uniqueToken(name, taken, "blind"), name, [{ kind: "face" }]));
+}
+
+export function newBlindFromTemplate(id: string, taken: ReadonlySet<string>): Blind | null {
+  const sample = blindFromTemplate(id, "blind");
+  if (!sample) return null;
+  return finishBlind(blindFromTemplate(id, uniqueToken(sample.name, taken, "blind")) ?? sample);
+}
+
+export function blankBooster(taken: ReadonlySet<string>): Booster {
+  const name = "New Pack";
+  return finishBooster(makeBooster(uniqueToken(name, taken, "pack"), name, { set: "Joker", only_mod: false }));
+}
+
+export function newBoosterFromTemplate(id: string, taken: ReadonlySet<string>): Booster | null {
+  const sample = boosterFromTemplate(id, "pack");
+  if (!sample) return null;
+  return finishBooster(boosterFromTemplate(id, uniqueToken(sample.name, taken, "pack")) ?? sample);
+}
+
+export function blankEnhancement(taken: ReadonlySet<string>): Enhancement {
+  const name = "New Enhancement";
+  return finishEnhancement(makeEnhancement(uniqueToken(name, taken, "enhance"), name, [{ kind: "chips", amount: 30 }]));
+}
+
+export function newEnhancementFromTemplate(id: string, taken: ReadonlySet<string>): Enhancement | null {
+  const sample = enhancementFromTemplate(id, "enhance");
+  if (!sample) return null;
+  return finishEnhancement(enhancementFromTemplate(id, uniqueToken(sample.name, taken, "enhance")) ?? sample);
+}
+
+export function blankSeal(taken: ReadonlySet<string>): Seal {
+  const name = "New Seal";
+  return finishSeal(makeSeal(uniqueToken(name, taken, "seal"), name, [{ kind: "dollars", amount: 3 }]));
+}
+
+export function newSealFromTemplate(id: string, taken: ReadonlySet<string>): Seal | null {
+  const sample = sealFromTemplate(id, "seal");
+  if (!sample) return null;
+  return finishSeal(sealFromTemplate(id, uniqueToken(sample.name, taken, "seal")) ?? sample);
+}
+
+export function blankEdition(taken: ReadonlySet<string>): Edition {
+  const name = "New Edition";
+  return finishEdition(makeEdition(uniqueToken(name, taken, "edition"), name, "foil"));
+}
+
+export function newEditionFromTemplate(id: string, taken: ReadonlySet<string>): Edition | null {
+  const sample = editionFromTemplate(id, "edition");
+  if (!sample) return null;
+  return finishEdition(editionFromTemplate(id, uniqueToken(sample.name, taken, "edition")) ?? sample);
 }
 
 export function defaultCondition(kind: ConditionKind): Condition {
@@ -873,8 +991,8 @@ const CARD_TEMPLATES: CardTemplateDef[] = [
     placeholder: { bg: "4A3A12", fg: "F2D48A", glyph: "G" },
     select: { min: 1, max: 1 },
     actions: [
-      { kind: "enhance", enhancement: "gold" },
-      { kind: "add_seal", seal: "Gold" },
+      { kind: "enhance", enhancement: { source: "vanilla", key: "m_gold" } },
+      { kind: "add_seal", seal: { source: "vanilla", key: "Gold" } },
     ],
   },
   {
@@ -980,15 +1098,15 @@ export function blankConsumableType(taken: ReadonlySet<string>): CustomConsumabl
 export function defaultAction(kind: ActionKind, selectMax: number): Action {
   switch (kind) {
     case "enhance":
-      return { kind, enhancement: "gold" };
+      return { kind, enhancement: { ...GOLD_ENHANCEMENT } };
     case "set_suit":
       return { kind, suit: "Hearts" };
     case "rank_up":
       return { kind, amount: 1 };
     case "add_seal":
-      return { kind, seal: "Gold" };
+      return { kind, seal: { ...GOLD_SEAL } };
     case "add_edition":
-      return { kind, edition: "foil", target: selectMax >= 1 ? "selected" : "random_joker" };
+      return { kind, edition: { ...FOIL_EDITION }, target: selectMax >= 1 ? "selected" : "random_joker" };
     case "destroy_selected":
       return { kind: "destroy_selected" };
     case "copy_selected":
@@ -1291,12 +1409,18 @@ function selectionPhrase(select: { min: number; max: number }): string {
   return `{C:attention}${min}{} to {C:attention}${max}{} selected cards`;
 }
 
-function describeAction(action: Action, select: { min: number; max: number }): string {
+function refText(kind: "enhancement" | "seal" | "edition", ref: ItemRef, mod?: CreatorMod): string {
+  if (!ref || (ref.source !== "vanilla" && ref.source !== "mod")) return "card";
+  return itemLabel(mod ?? {}, kind, ref);
+}
+
+function describeAction(action: Action, select: { min: number; max: number }, mod?: CreatorMod): string {
   const picked = selectionPhrase(select);
   switch (action.kind) {
     case "enhance": {
-      const name = ENHANCEMENTS.find((item) => item.id === action.enhancement)?.cards ?? "Cards";
-      return `Enhances ${picked} to ${attention(name)}`;
+      const name = refText("enhancement", action.enhancement, mod);
+      const label = action.enhancement?.source === "vanilla" ? `${name} Cards` : name;
+      return `Enhances ${picked} to ${attention(label)}`;
     }
     case "set_suit":
       return `Converts ${picked} to ${attention(action.suit)}`;
@@ -1304,12 +1428,16 @@ function describeAction(action: Action, select: { min: number; max: number }): s
       return action.amount === 1
         ? `Increases the rank of ${picked} by ${attention("1")}, up to Ace`
         : `Increases the rank of ${picked} by ${attention(formatAmount(action.amount))}, up to Ace`;
-    case "add_seal":
-      return `Adds a ${attention(`${action.seal} Seal`)} to ${picked}`;
-    case "add_edition":
+    case "add_seal": {
+      const name = refText("seal", action.seal, mod);
+      return `Adds a ${attention(name)} to ${picked}`;
+    }
+    case "add_edition": {
+      const name = refText("edition", action.edition, mod);
       return action.target === "random_joker"
-        ? `Adds ${attention(EDITION_LABEL[action.edition])} to a random Joker`
-        : `Adds ${attention(EDITION_LABEL[action.edition])} to ${picked}`;
+        ? `Adds ${attention(name)} to a random Joker`
+        : `Adds ${attention(name)} to ${picked}`;
+    }
     case "destroy_selected":
       return `Destroys ${picked}`;
     case "copy_selected":
@@ -1337,9 +1465,9 @@ function describeAction(action: Action, select: { min: number; max: number }): s
   }
 }
 
-export function describeConsumable(card: CustomConsumable): string[] {
+export function describeConsumable(card: CustomConsumable, mod?: CreatorMod): string[] {
   if (!card.actions?.length) return [];
-  return card.actions.map((action) => describeAction(action, card.select ?? { min: 0, max: 0 }));
+  return card.actions.map((action) => describeAction(action, card.select ?? { min: 0, max: 0 }, mod));
 }
 
 export type TextStyle = "plain" | "mult" | "chips" | "money" | "attention" | "green" | "xmult" | "inactive";
@@ -1514,10 +1642,6 @@ function checkStored(joker: CustomJoker, base: string): void {
   }
 }
 
-function isEnhancement(value: unknown): value is Enhancement {
-  return typeof value === "string" && ENHANCEMENTS.some((item) => item.id === value);
-}
-
 function isVanillaSet(value: string): value is VanillaSet {
   return VANILLA_SETS.some((item) => item.id === value);
 }
@@ -1529,14 +1653,14 @@ function checkCreateSet(set: string, typeKeys: ReadonlySet<string>, field: strin
   return key;
 }
 
-function checkAction(action: Action, index: number, actionIndex: number, selectMax: number, typeKeys: ReadonlySet<string>): void {
+function checkAction(action: Action, index: number, actionIndex: number, selectMax: number, typeKeys: ReadonlySet<string>, mod: CreatorMod): void {
   const field = `consumables[${index}].actions`;
   const label = `action ${actionIndex + 1}`;
   if (!action || typeof action !== "object") fail(field, `${label} is missing`);
   if (actionNeedsSelection(action) && selectMax < 1) fail(field, `${action.kind} needs a selection`);
   switch (action.kind) {
     case "enhance":
-      if (!isEnhancement(action.enhancement)) fail(field, `${label} has an unknown enhancement`);
+      checkItemRef(`${field}[${actionIndex}].enhancement`, action.enhancement, "enhancement", mod);
       return;
     case "set_suit":
       if (!isSuit(action.suit)) fail(field, `${label} has an unknown suit`);
@@ -1547,10 +1671,10 @@ function checkAction(action: Action, index: number, actionIndex: number, selectM
       }
       return;
     case "add_seal":
-      if (!(SEALS as readonly string[]).includes(action.seal)) fail(field, `${label} has an unknown seal`);
+      checkItemRef(`${field}[${actionIndex}].seal`, action.seal, "seal", mod);
       return;
     case "add_edition":
-      if (!(EDITIONS as readonly string[]).includes(action.edition)) fail(field, `${label} has an unknown edition`);
+      checkItemRef(`${field}[${actionIndex}].edition`, action.edition, "edition", mod);
       if (action.target !== "selected" && action.target !== "random_joker") fail(field, `${label} has an unknown target`);
       if (action.target === "selected" && selectMax < 1) fail(field, "adding an edition to selected cards needs a selection");
       return;
@@ -1587,7 +1711,7 @@ function checkAction(action: Action, index: number, actionIndex: number, selectM
   }
 }
 
-function checkConsumable(card: CustomConsumable, index: number, keys: Set<string>, typeKeys: ReadonlySet<string>): void {
+function checkConsumable(card: CustomConsumable, index: number, keys: Set<string>, typeKeys: ReadonlySet<string>, mod: CreatorMod): void {
   const base = `consumables[${index}]`;
   if (!card || typeof card !== "object") fail(base, "expected a card");
   card.name = String(card.name ?? "").trim();
@@ -1626,11 +1750,11 @@ function checkConsumable(card: CustomConsumable, index: number, keys: Set<string
   if (!Array.isArray(card.actions) || card.actions.length === 0) fail(`${base}.actions`, "add at least one action");
   const needsSelection = card.actions.some((action) => action && actionNeedsSelection(action));
   if (needsSelection && card.select.min < 1) fail(`${base}.select`, "minimum must be at least 1 when an action uses the selection");
-  card.actions.forEach((action, actionIndex) => checkAction(action, index, actionIndex, card.select.max, typeKeys));
+  card.actions.forEach((action, actionIndex) => checkAction(action, index, actionIndex, card.select.max, typeKeys, mod));
   if (!Array.isArray(card.description)) fail(`${base}.description`, "description must be a list of lines");
   card.description = card.description.map((line) => String(line));
   card.description_auto = Boolean(card.description_auto);
-  if (card.description_auto) card.description = describeConsumable(card);
+  if (card.description_auto) card.description = describeConsumable(card, mod);
   card.has_art = Boolean(card.has_art);
 }
 
@@ -1641,6 +1765,7 @@ export function withCreatorDefaults(input: CreatorMod): CreatorMod {
   if (!Array.isArray(mod.consumable_types)) mod.consumable_types = [];
   if (!Array.isArray(mod.consumables)) mod.consumables = [];
   fillRunSetup(mod);
+  fillInRun(mod);
   if (Array.isArray(mod.jokers)) {
     for (const joker of mod.jokers) {
       if (!joker || typeof joker !== "object") continue;
@@ -1753,8 +1878,9 @@ export function normaliseCreatorMod(input: CreatorMod, others: readonly CreatorM
     if (joker.description_auto) joker.description = describeJoker(joker);
     joker.has_art = Boolean(joker.has_art);
   });
-  mod.consumables.forEach((card, index) => checkConsumable(card, index, keys, typeKeys));
+  mod.consumables.forEach((card, index) => checkConsumable(card, index, keys, typeKeys, mod));
   checkRunSetup(mod, normHex);
+  checkInRun(mod, normHex);
   if (typeof mod.created_at !== "number" || !Number.isFinite(mod.created_at)) {
     mod.created_at = Math.floor(Date.now() / 1000);
   }
@@ -2102,21 +2228,14 @@ function luaRegisteredSet(mod: CreatorMod, set: string): string {
   return set;
 }
 
-const ENHANCEMENT_CENTER: Record<Enhancement, string> = {
-  bonus: "m_bonus",
-  mult: "m_mult",
-  wild: "m_wild",
-  glass: "m_glass",
-  steel: "m_steel",
-  stone: "m_stone",
-  gold: "m_gold",
-  lucky: "m_lucky",
-};
-
-function editionTable(edition: EditionName): string {
-  if (edition === "foil") return "{ foil = true }";
-  if (edition === "holo") return "{ holo = true }";
-  return "{ polychrome = true }";
+function editionArg(mod: CreatorMod, ref: ItemRef): string {
+  if (ref.source === "vanilla") {
+    if (ref.key === "e_foil") return "{ foil = true }";
+    if (ref.key === "e_holo") return "{ holo = true }";
+    if (ref.key === "e_polychrome") return "{ polychrome = true }";
+    if (ref.key === "e_negative") return "{ negative = true }";
+  }
+  return luaString(runtimeKey(mod.prefix, "edition", ref));
 }
 
 function emitAction(mod: CreatorMod, action: Action, level: number): string[] {
@@ -2125,8 +2244,8 @@ function emitAction(mod: CreatorMod, action: Action, level: number): string[] {
   switch (action.kind) {
     case "enhance":
       push("for _, c in ipairs(targets) do");
-      push(`  c:flip()`);
-      push(`  c:set_ability(G.P_CENTERS.${ENHANCEMENT_CENTER[action.enhancement]})`);
+      push("  c:flip()");
+      push(`  c:set_ability(G.P_CENTERS[${luaString(runtimeKey(mod.prefix, "enhancement", action.enhancement))}])`);
       push("  c:flip()");
       push("  c:juice_up()");
       push("end");
@@ -2149,7 +2268,7 @@ function emitAction(mod: CreatorMod, action: Action, level: number): string[] {
       return lines;
     case "add_seal":
       push("for _, c in ipairs(targets) do");
-      push(`  c:set_seal(${luaString(action.seal)}, true)`);
+      push(`  c:set_seal(${luaString(runtimeKey(mod.prefix, "seal", action.seal))}, true)`);
       push("  c:juice_up()");
       push("end");
       return lines;
@@ -2160,12 +2279,12 @@ function emitAction(mod: CreatorMod, action: Action, level: number): string[] {
         push("  for _, j in ipairs(G.jokers.cards) do pool[#pool + 1] = j end");
         push("end");
         push("if #pool > 0 then");
-        push(`  local j = pseudorandom_element(pool, ${luaString(`edition_${action.edition}`)})`);
-        push(`  if j then j:set_edition(${editionTable(action.edition)}, true) j:juice_up() end`);
+        push(`  local j = pseudorandom_element(pool, ${luaString(`edition_${action.edition.key}`)})`);
+        push(`  if j then j:set_edition(${editionArg(mod, action.edition)}, true) j:juice_up() end`);
         push("end");
       } else {
         push("for _, c in ipairs(targets) do");
-        push(`  c:set_edition(${editionTable(action.edition)}, true)`);
+        push(`  c:set_edition(${editionArg(mod, action.edition)}, true)`);
         push("  c:juice_up()");
         push("end");
       }
@@ -2296,10 +2415,28 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
   const vouchers = Array.isArray(safe.vouchers) ? safe.vouchers : [];
   const challenges = Array.isArray(safe.challenges) ? safe.challenges : [];
   const tags = Array.isArray(safe.tags) ? safe.tags : [];
-  if (jokers.length === 0 && consumables.length === 0 && decks.length === 0 && vouchers.length === 0 && challenges.length === 0 && tags.length === 0) {
+  const blinds = Array.isArray(safe.blinds) ? safe.blinds : [];
+  const boosters = Array.isArray(safe.boosters) ? safe.boosters : [];
+  const enhancements = Array.isArray(safe.enhancements) ? safe.enhancements : [];
+  const seals = Array.isArray(safe.seals) ? safe.seals : [];
+  const editions = Array.isArray(safe.editions) ? safe.editions : [];
+  if (
+    jokers.length === 0 &&
+    consumables.length === 0 &&
+    decks.length === 0 &&
+    vouchers.length === 0 &&
+    challenges.length === 0 &&
+    tags.length === 0 &&
+    blinds.length === 0 &&
+    boosters.length === 0 &&
+    enhancements.length === 0 &&
+    seals.length === 0 &&
+    editions.length === 0
+  ) {
     warnings.push("This mod has no jokers or cards.");
   }
   warnings.push(...runWarnings(safe));
+  warnings.push(...inRunWarnings(safe));
   for (const joker of jokers) {
     const label = joker?.name || joker?.key || "A joker";
     if (!joker?.rules?.length) warnings.push(`${label} has no effects.`);
@@ -2338,6 +2475,7 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
     body.push("");
   }
   body.push(...emitRunSetup(safe));
+  body.push(...emitInRun(safe));
   return {
     main_lua: body.join("\n").replace(/\n$/, "") + "\n",
     manifest_json: JSON.stringify(manifest, null, 2),

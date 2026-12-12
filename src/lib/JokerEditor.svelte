@@ -149,7 +149,7 @@
                 ondirty();
               }}
             />
-            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Unique across this mod's jokers, cards, decks, vouchers, and tags.</span>
+            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Unique across this mod's items.</span>
             {#if keyError}<span class="field-error" id="joker-key-error-{index}" role="alert">{keyError}</span>{/if}
           </label>
           <label class="field">

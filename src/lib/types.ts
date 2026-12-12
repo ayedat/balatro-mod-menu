@@ -337,6 +337,11 @@ export interface CreatorMod {
   vouchers: Voucher[];
   challenges: Challenge[];
   tags: Tag[];
+  blinds: Blind[];
+  boosters: Booster[];
+  enhancements: Enhancement[];
+  seals: Seal[];
+  editions: Edition[];
   created_at: number;
   updated_at: number;
 }
@@ -381,14 +386,12 @@ export interface CustomJoker {
   stored: StoredCounters;
 }
 
-export type Enhancement = "bonus" | "mult" | "wild" | "glass" | "steel" | "stone" | "gold" | "lucky";
-
 export type Action =
-  | { kind: "enhance"; enhancement: Enhancement }
+  | { kind: "enhance"; enhancement: ItemRef }
   | { kind: "set_suit"; suit: "Spades" | "Hearts" | "Clubs" | "Diamonds" }
   | { kind: "rank_up"; amount: number }
-  | { kind: "add_seal"; seal: "Gold" | "Red" | "Blue" | "Purple" }
-  | { kind: "add_edition"; edition: "foil" | "holo" | "polychrome"; target: "selected" | "random_joker" }
+  | { kind: "add_seal"; seal: ItemRef }
+  | { kind: "add_edition"; edition: ItemRef; target: "selected" | "random_joker" }
   | { kind: "destroy_selected" }
   | { kind: "copy_selected"; copies: number }
   | { kind: "money"; amount: number }
@@ -425,7 +428,7 @@ export interface DeckStart {
   consumable_slots: number;
   suits: SuitName[] | null;
   ranks: number[] | null;
-  enhancement: Enhancement | null;
+  enhancement: ItemRef | null;
   jokers: ItemRef[];
   consumables: ItemRef[];
   vouchers: ItemRef[];
@@ -519,6 +522,106 @@ export interface Tag {
   has_art: boolean;
   min_ante: number;
   reward: TagReward;
+}
+
+export interface BlindBoss {
+  min_ante: number;
+  max_ante: number | null;
+  showdown: boolean;
+}
+
+export type BlindDebuff =
+  | { kind: "suit"; suit: SuitName }
+  | { kind: "face" }
+  | { kind: "ranks"; ranks: number[] }
+  | { kind: "hand_types"; hands: PokerHand[]; mode: "banned" | "only" }
+  | { kind: "max_cards"; n: number }
+  | { kind: "min_cards"; n: number }
+  | { kind: "hand_size"; delta: number }
+  | { kind: "lose_dollars_per_card"; amount: number }
+  | { kind: "halve_base" };
+
+export interface Blind {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  boss: BlindBoss;
+  chips_mult: number;
+  dollars: number;
+  colour: string;
+  debuffs: BlindDebuff[];
+}
+
+export interface BoosterContents {
+  set: "Joker" | "Tarot" | "Planet" | "Spectral" | "Playing" | string;
+  only_mod: boolean;
+}
+
+export interface Booster {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  cost: number;
+  weight: number;
+  size: number;
+  choose: number;
+  contents: BoosterContents;
+  draw_hand: boolean;
+  colour: string;
+}
+
+export interface Enhancement {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  replace_base: boolean;
+  no_rank: boolean;
+  no_suit: boolean;
+  always_scores: boolean;
+  scored: Effect[];
+  held: Effect[];
+  destroy_chance: number | null;
+  weight: number;
+}
+
+export interface Seal {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  badge_colour: string;
+  scored: Effect[];
+  end_of_round_held: Effect[];
+  on_discard: { create: "Tarot" | "Planet" | "Spectral" | null };
+  weight: number;
+}
+
+export type EditionLook = "foil" | "holo" | "polychrome" | "negative" | "none";
+
+export interface Edition {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  look: EditionLook;
+  chips: number;
+  mult: number;
+  xmult: number;
+  extra_slot: boolean;
+  weight: number;
+  in_shop: boolean;
+  extra_cost: number;
 }
 
 export interface Rule {

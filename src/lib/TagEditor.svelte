@@ -69,7 +69,7 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across jokers, cards, decks, vouchers, and tags.</span>
+        <span class="hint">Unique across this mod's items.</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
