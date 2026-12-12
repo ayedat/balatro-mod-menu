@@ -179,9 +179,7 @@ pub async fn fetch_changelog(
             "this mod doesn't have a github page to read changes from",
         ));
     };
-    let installed = installed_version
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let installed = installed_version.map(str::trim).filter(|s| !s.is_empty());
     let slug = format!("{owner}/{repo}");
     let branch = match classify_download(&entry.download_url) {
         DownloadKind::Branch { branch, .. } => Some(branch),
@@ -216,9 +214,7 @@ pub async fn fetch_changelog(
             ))
         }
         // 404, an empty list, or releases with nothing written in them.
-        _ => {
-            commits_changelog(client, entry, &owner, &repo, slug, None, installed).await
-        }
+        _ => commits_changelog(client, entry, &owner, &repo, slug, None, installed).await,
     }
 }
 
@@ -341,17 +337,11 @@ async fn github_json<T: DeserializeOwned>(
         .map_err(|_| Error::msg("github sent changes we couldn't read."))
 }
 
-fn select_releases<'a>(
-    installed: Option<&str>,
-    kept: &[&'a GhRelease],
-) -> Vec<&'a GhRelease> {
+fn select_releases<'a>(installed: Option<&str>, kept: &[&'a GhRelease]) -> Vec<&'a GhRelease> {
     let Some(inst) = installed.map(str::trim).filter(|s| !s.is_empty()) else {
         return kept.iter().copied().take(RELEASE_FALLBACK_CAP).collect();
     };
-    let Some(idx) = kept
-        .iter()
-        .position(|r| versions_match(inst, &r.tag_name))
-    else {
+    let Some(idx) = kept.iter().position(|r| versions_match(inst, &r.tag_name)) else {
         return kept.iter().copied().take(RELEASE_FALLBACK_CAP).collect();
     };
     if parse_ver(inst).is_some() {
@@ -567,8 +557,16 @@ fn cmp_ver(a: &Ver, b: &Ver) -> Ordering {
 }
 
 fn cmp_pre(a: &str, b: &str) -> Ordering {
-    let ap: Vec<&str> = if a.is_empty() { vec![""] } else { a.split('.').collect() };
-    let bp: Vec<&str> = if b.is_empty() { vec![""] } else { b.split('.').collect() };
+    let ap: Vec<&str> = if a.is_empty() {
+        vec![""]
+    } else {
+        a.split('.').collect()
+    };
+    let bp: Vec<&str> = if b.is_empty() {
+        vec![""]
+    } else {
+        b.split('.').collect()
+    };
     for (x, y) in ap.iter().zip(bp.iter()) {
         let c = cmp_pre_id(x, y);
         if c != Ordering::Equal {
@@ -702,10 +700,7 @@ mod tests {
             rel("0.9.0", "old", Some("2023-12-01T00:00:00Z"), false, false),
         ];
         let notes = notes_from_releases(Some("v1.0.0"), &releases);
-        assert_eq!(
-            versions_of(&notes),
-            vec!["1.1.0-beta", "1.0.2", "1.0.1"]
-        );
+        assert_eq!(versions_of(&notes), vec!["1.1.0-beta", "1.0.2", "1.0.1"]);
         assert_eq!(notes[2].body, "");
         assert_eq!(notes[2].title, "1.0.1");
         assert!(notes.iter().all(|n| n.version.as_deref() != Some("9.0.0")));
@@ -777,13 +772,7 @@ mod tests {
         let releases = [
             rel("Mod1", "a", Some("2024-01-01T00:00:00Z"), false, false),
             rel("Mod3", "c", Some("2024-03-01T00:00:00Z"), false, false),
-            rel(
-                "Mod4",
-                "draft",
-                Some("2024-04-01T00:00:00Z"),
-                true,
-                false,
-            ),
+            rel("Mod4", "draft", Some("2024-04-01T00:00:00Z"), true, false),
             rel("Mod2", "b", Some("2024-02-01T00:00:00Z"), false, false),
         ];
         let notes = notes_from_releases(Some("mod1"), &releases);
@@ -792,7 +781,13 @@ mod tests {
 
     #[test]
     fn release_name_becomes_the_title_when_it_differs_from_the_tag() {
-        let mut release = rel("v1.2.0", "hello", Some("2024-06-01T12:30:00Z"), false, false);
+        let mut release = rel(
+            "v1.2.0",
+            "hello",
+            Some("2024-06-01T12:30:00Z"),
+            false,
+            false,
+        );
         release.name = Some("One point two".into());
         let notes = notes_from_releases(None, &[release]);
         assert_eq!(notes[0].title, "One point two");
@@ -827,9 +822,7 @@ mod tests {
         assert_eq!(notes[0].published_at, parse_date("2024-05-03T00:00:00Z"));
         assert_eq!(
             notes[0].url.as_deref(),
-            Some(
-                "https://github.com/o/r/commit/aaa1111ccccccccccccccccccccccccccccccccc"
-            )
+            Some("https://github.com/o/r/commit/aaa1111ccccccccccccccccccccccccccccccccc")
         );
 
         // The installed commit itself is not a "what's new" row.
@@ -924,8 +917,8 @@ mod tests {
         let mut gh = ModEntry {
             source: Source::Github,
             repo: Some("https://github.com/MathIsFun0/Cryptid".into()),
-            download_url:
-                "https://github.com/MathIsFun0/Cryptid/archive/refs/heads/main.zip".into(),
+            download_url: "https://github.com/MathIsFun0/Cryptid/archive/refs/heads/main.zip"
+                .into(),
             version: "abcdef1".into(),
             ..ModEntry::default()
         };
@@ -1017,7 +1010,10 @@ mod tests {
         assert_eq!(rel.tag_name, "v1.2.0");
         assert_eq!(rel.body.as_deref(), Some("hello"));
         assert!(rel.prerelease);
-        assert_eq!(parse_date(rel.published_at.as_deref().unwrap()), parse_date("2024-06-01T12:30:00Z"));
+        assert_eq!(
+            parse_date(rel.published_at.as_deref().unwrap()),
+            parse_date("2024-06-01T12:30:00Z")
+        );
 
         let bare: GhRelease = serde_json::from_str(r#"{"tag_name":"v0.1.0"}"#).unwrap();
         assert!(bare.body.is_none());

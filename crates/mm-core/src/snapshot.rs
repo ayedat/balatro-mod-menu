@@ -311,7 +311,11 @@ fn snapshot_mod_from_installed(m: &InstalledMod, index: &ModIndex) -> SnapshotMo
     }
 }
 
-fn collect_files_recursive(base: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+fn collect_files_recursive(
+    base: &Path,
+    prefix: &str,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
     let Ok(rd) = std::fs::read_dir(base) else {
         return Ok(());
     };
@@ -613,7 +617,9 @@ fn validate_entry_path(raw: &str, is_dir: bool) -> Result<Vec<String>> {
 
 fn read_bounded(reader: &mut impl Read, limit: u64, total: &mut u64) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    reader.take(limit.saturating_add(1)).read_to_end(&mut data)?;
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)?;
     if (data.len() as u64) > limit {
         return Err(Error::msg("backup archive entry exceeds size limit"));
     }
@@ -640,8 +646,7 @@ struct ParsedSnapshot {
 
 impl ParsedSnapshot {
     fn has_saves(&self) -> bool {
-        !self.active_saves.is_empty()
-            || self.profiles.values().any(|p| !p.save_files.is_empty())
+        !self.active_saves.is_empty() || self.profiles.values().any(|p| !p.save_files.is_empty())
     }
 }
 
@@ -926,7 +931,9 @@ fn write_rel_file(root: &Path, segments: &[String], data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-async fn block_on_fs<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+async fn block_on_fs<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| Error::msg(format!("background task failed: {e}")))?
@@ -1029,12 +1036,7 @@ fn apply_snapshot_files(
         }
     }
 
-    Ok((
-        parsed,
-        report,
-        updated_settings,
-        restored_profile_saves,
-    ))
+    Ok((parsed, report, updated_settings, restored_profile_saves))
 }
 
 /// Enabled states and live save slots. No network.
@@ -1107,10 +1109,9 @@ pub async fn restore_snapshot(
     let dirs_files = dirs.clone();
     let settings_in = current_settings.clone();
     let options_files = options.clone();
-    let (parsed, mut report, updated_settings, restored_profile_saves) = block_on_fs(move || {
-        apply_snapshot_files(bytes, dirs_files, settings_in, options_files)
-    })
-    .await?;
+    let (parsed, mut report, updated_settings, restored_profile_saves) =
+        block_on_fs(move || apply_snapshot_files(bytes, dirs_files, settings_in, options_files))
+            .await?;
 
     if options.install_missing_mods && !parsed.manifest.mods.is_empty() {
         let mods_dir = dirs.mods_dir.clone();
@@ -1144,9 +1145,9 @@ pub async fn restore_snapshot(
                         }
                     }
                     for missing in ir.missing {
-                        report.warnings.push(format!(
-                            "missing dependency '{missing}' for '{label}'"
-                        ));
+                        report
+                            .warnings
+                            .push(format!("missing dependency '{missing}' for '{label}'"));
                     }
                 }
                 Err(e) => {
@@ -1280,7 +1281,11 @@ mod tests {
         // Mod config .jkr (with arbitrary bytes to check lossless round-trip)
         let cfg_dir = env.save_root.join("config");
         std::fs::create_dir_all(&cfg_dir).unwrap();
-        std::fs::write(cfg_dir.join("Cryptid.jkr"), b"return {[\"chaos\"] = true}\n").unwrap();
+        std::fs::write(
+            cfg_dir.join("Cryptid.jkr"),
+            b"return {[\"chaos\"] = true}\n",
+        )
+        .unwrap();
 
         // Modpacks
         let pack = Modpack::new(
@@ -1448,7 +1453,10 @@ mod tests {
 
         // Enabled states applied
         let dst_installed = install::list_installed(&dst.dirs.mods_dir).unwrap();
-        let cryptid = dst_installed.iter().find(|m| m.folder == "Cryptid").unwrap();
+        let cryptid = dst_installed
+            .iter()
+            .find(|m| m.folder == "Cryptid")
+            .unwrap();
         let handy = dst_installed.iter().find(|m| m.folder == "Handy").unwrap();
         assert!(cryptid.enabled);
         assert!(!handy.enabled);
@@ -1509,10 +1517,16 @@ mod tests {
             restore_saves: false,
         };
         let client = crate::http_client();
-        let (report, updated) =
-            restore_snapshot(&client, &bytes, &dst.dirs, &index, &dst_settings, &configs_only)
-                .await
-                .unwrap();
+        let (report, updated) = restore_snapshot(
+            &client,
+            &bytes,
+            &dst.dirs,
+            &index,
+            &dst_settings,
+            &configs_only,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(report.configs_restored, 1);
         assert!(!report.settings_restored);
@@ -1558,10 +1572,8 @@ mod tests {
         let client = crate::http_client();
 
         for bad in bad_paths {
-            let zip_bytes = make_raw_zip(&[
-                ("snapshot.json", &valid_manifest),
-                (bad, b"malicious"),
-            ]);
+            let zip_bytes =
+                make_raw_zip(&[("snapshot.json", &valid_manifest), (bad, b"malicious")]);
             assert!(
                 inspect_snapshot(&zip_bytes, &index, &[]).is_err(),
                 "inspect should reject unsafe path: {bad}"

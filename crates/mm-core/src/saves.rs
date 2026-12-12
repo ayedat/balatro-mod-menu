@@ -55,7 +55,11 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy_buffered(src: &mut impl Read, dst: &mut impl Write, buf: &mut [u8]) -> std::io::Result<u64> {
+fn copy_buffered(
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    buf: &mut [u8],
+) -> std::io::Result<u64> {
     let mut total = 0u64;
     loop {
         let n = src.read(buf)?;
@@ -505,8 +509,8 @@ pub fn restore_from(dir: &Path, mods_dir: &Path, file: &str) -> Result<()> {
     // Stage and fully validate before backup_to or any change to live slots.
     let stage = unique_temp_path(&root, "mm-restore-stage");
     let staged = (|| -> Result<bool> {
-        let zip_file = std::fs::File::open(dir.join(file))
-            .map_err(|_| Error::msg("that backup is gone"))?;
+        let zip_file =
+            std::fs::File::open(dir.join(file)).map_err(|_| Error::msg("that backup is gone"))?;
         stage_backup_zip(zip_file, &stage)
     })();
     let has_settings = match staged {
@@ -942,12 +946,14 @@ fn find_crash_excerpt(text: &str) -> Option<String> {
     let pos = text
         .rfind(CRASH_MARKERS[0])
         .or_else(|| text.rfind(CRASH_MARKERS[1]))
-        .or_else(|| match (text.rfind(CRASH_MARKERS[2]), text.rfind(CRASH_MARKERS[3])) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        })?;
+        .or_else(
+            || match (text.rfind(CRASH_MARKERS[2]), text.rfind(CRASH_MARKERS[3])) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            },
+        )?;
     let line_start = text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let mut excerpt = String::new();
     for (idx, line) in text[line_start..].lines().take(60).enumerate() {
@@ -1351,7 +1357,9 @@ mod tests {
             key: Some(crate::luatable::Key::Name("x".into())),
             value: crate::luatable::Lua::Number(1.0),
         }]);
-        for bad_id in ["", ".", "..", "a/../b", "C:evil", "CON", ".hidden", "trail."] {
+        for bad_id in [
+            "", ".", "..", "a/../b", "C:evil", "CON", ".hidden", "trail.",
+        ] {
             assert!(
                 write_config(&mods, bad_id, &ok).is_err(),
                 "should reject {bad_id}"

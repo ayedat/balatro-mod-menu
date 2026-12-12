@@ -48,6 +48,11 @@ pub fn settings_path() -> PathBuf {
     app_dir(dirs::config_dir()).join("settings.json")
 }
 
+/// `<config_dir>/balatro-mod-menu`, the same root `settings.json` lives in.
+pub fn app_config_dir() -> PathBuf {
+    app_dir(dirs::config_dir())
+}
+
 pub fn cache_dir() -> PathBuf {
     app_dir(dirs::cache_dir())
 }
@@ -108,7 +113,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("settings.json");
 
-        std::fs::write(&p, r#"{"game_dir":"","mods_dir":"","auto_update_mods":true}"#).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"game_dir":"","mods_dir":"","auto_update_mods":true}"#,
+        )
+        .unwrap();
         let s = Settings::load_from(&p);
         assert_eq!(s.game_dir, None);
         assert_eq!(s.mods_dir, None);

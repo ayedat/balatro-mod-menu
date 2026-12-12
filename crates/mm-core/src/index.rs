@@ -427,7 +427,15 @@ fn tz_offset_secs(rest: &str) -> Option<i64> {
 
 /// Days from civil (Howard Hinnant). Checked so an extreme year cannot overflow,
 /// and invalid calendar fields are rejected before the formula runs.
-fn civil_to_unix(y: i64, m: i64, day: i64, hh: i64, mm: i64, ss: i64, tz_offset: i64) -> Option<i64> {
+fn civil_to_unix(
+    y: i64,
+    m: i64,
+    day: i64,
+    hh: i64,
+    mm: i64,
+    ss: i64,
+    tz_offset: i64,
+) -> Option<i64> {
     if !(1..=9999).contains(&y)
         || !(1..=12).contains(&m)
         || !(1..=days_in_month(y, m)).contains(&day)
@@ -443,7 +451,10 @@ fn civil_to_unix(y: i64, m: i64, day: i64, hh: i64, mm: i64, ss: i64, tz_offset:
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era.checked_mul(146097)?.checked_add(doe)?.checked_sub(719468)?;
+    let days = era
+        .checked_mul(146097)?
+        .checked_add(doe)?
+        .checked_sub(719468)?;
     let tod = hh
         .checked_mul(3600)?
         .checked_add(mm.checked_mul(60)?)?
@@ -874,10 +885,7 @@ pub(crate) fn atomic_write_json<T: Serialize>(path: &Path, value: &T, pretty: bo
         std::fs::create_dir_all(dir)?;
     }
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("tmp");
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
     let tmp = path.with_file_name(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
 
     let write_res = (|| -> Result<()> {
@@ -1368,10 +1376,7 @@ pub async fn fetch_description(
 }
 
 /// Fast O(V + E) version of [`install_plan`] using a prebuilt [`ModLookup`].
-pub fn install_plan_with_lookup<'a>(
-    lookup: &ModLookup<'a>,
-    id: &str,
-) -> Result<Vec<&'a ModEntry>> {
+pub fn install_plan_with_lookup<'a>(lookup: &ModLookup<'a>, id: &str) -> Result<Vec<&'a ModEntry>> {
     let root = lookup
         .get(id)
         .ok_or_else(|| Error::msg(format!("can't find {id} in the mod list")))?;
@@ -1677,7 +1682,11 @@ mod tests {
             } else if i == 1 {
                 vec!["m0".into()]
             } else {
-                vec![format!("m{}", i - 1), format!("m{}", i - 2), "missing".into()]
+                vec![
+                    format!("m{}", i - 1),
+                    format!("m{}", i - 2),
+                    "missing".into(),
+                ]
             };
             mods.push(ModEntry {
                 id: format!("m{i}"),
@@ -1840,15 +1849,10 @@ mod tests {
             s.ts_etag = "\"ts-v2\"".into();
             s.ts_body = ts_v2.into();
         }
-        let r3 = fetch_all_conditional_inner(
-            &client,
-            &settings,
-            Some(r2.index()),
-            tmp.path(),
-            &ts_url,
-        )
-        .await
-        .unwrap();
+        let r3 =
+            fetch_all_conditional_inner(&client, &settings, Some(r2.index()), tmp.path(), &ts_url)
+                .await
+                .unwrap();
         assert!(r3.was_updated());
         let idx3 = r3.into_index();
         assert!(idx3.get("bmi:Author@One").is_some());
@@ -2193,7 +2197,11 @@ mod perf_bench {
                     "Steamodded (>=1.0.0)".into(),
                     "Lovely (>=0.8)".into(),
                     format!("ModId_{} (>=1.0)", (i * 16) % 1000),
-                    format!("Super Mod {} | ModFolder_{}", (i * 11 + 1) % 1000, (i * 13 + 1) % 1000),
+                    format!(
+                        "Super Mod {} | ModFolder_{}",
+                        (i * 11 + 1) % 1000,
+                        (i * 13 + 1) % 1000
+                    ),
                     "Talisman | Amulet".into(),
                     format!("ModId_{}", (i * 18 + 2) % 1000),
                     format!("MissingDep_{i}"),
@@ -2268,9 +2276,13 @@ mod perf_bench {
         // 7. GitHub hot paths (1000 URLs + 1000 asset picks)
         let urls: Vec<String> = (0..1000)
             .map(|i| match i % 4 {
-                0 => format!("https://github.com/Owner{i}/Repo_{i}/releases/download/v1.0/Mod-{i}.zip"),
+                0 => format!(
+                    "https://github.com/Owner{i}/Repo_{i}/releases/download/v1.0/Mod-{i}.zip"
+                ),
                 1 => format!("https://github.com/Owner{i}/Repo_{i}/archive/refs/heads/main.zip"),
-                2 => format!("https://github.com/Owner{i}/Repo_{i}/releases/latest/download/mod.zip"),
+                2 => {
+                    format!("https://github.com/Owner{i}/Repo_{i}/releases/latest/download/mod.zip")
+                }
                 _ => format!("https://cdn.example.com/mods/mod_{i}.zip"),
             })
             .collect();
@@ -2384,26 +2396,107 @@ mod perf_bench {
         });
 
         println!("=== MM-CORE BENCHMARK RESULTS (median, microseconds) ===");
-        println!("parse_thunderstore (600 pkgs x 15 vers, {:.2} MB): {:.1} us ({:.2} ms)", ts_json.len() as f64 / 1_048_576.0, ts_us, ts_us / 1000.0);
-        println!("parse_bmi + summarize (1000 entries): {:.1} us ({:.2} ms)", bmi_us, bmi_us / 1000.0);
-        println!("combine (1200 entries w/ dups): {:.1} us ({:.2} ms)", combine_us, combine_us / 1000.0);
-        println!("cache_save (1000 mods): {:.1} us ({:.2} ms)", cache_save_us, cache_save_us / 1000.0);
-        println!("cache_load (1000 mods): {:.1} us ({:.2} ms)", cache_load_us, cache_load_us / 1000.0);
-        println!("find_by_mod_id (100 queries on 1000 mods): {:.1} us ({:.2} ms)", find_by_id_us, find_by_id_us / 1000.0);
-        println!("check_deps (50 x 8 deps on 1000 mods): {:.1} us ({:.2} ms)", check_deps_us, check_deps_us / 1000.0);
-        println!("install_plan (100 plans on 1000 mods): {:.1} us ({:.2} ms)", install_plan_us, install_plan_us / 1000.0);
-        println!("installed_names + find_manifest (30 dirs x 40 files): {:.1} us ({:.2} ms)", manifest_scan_us, manifest_scan_us / 1000.0);
-        println!("github hot paths (1000 urls + 1000 pick_asset): {:.1} us ({:.2} ms)", github_us, github_us / 1000.0);
-        println!("modpack to_code (100 mods): {:.1} us ({:.2} ms)", pack_encode_us, pack_encode_us / 1000.0);
-        println!("modpack parse (100 mods): {:.1} us ({:.2} ms)", pack_parse_us, pack_parse_us / 1000.0);
-        println!("modpack resolve (100 mods on 1000-mod index): {:.1} us ({:.2} ms)", pack_resolve_us, pack_resolve_us / 1000.0);
+        println!(
+            "parse_thunderstore (600 pkgs x 15 vers, {:.2} MB): {:.1} us ({:.2} ms)",
+            ts_json.len() as f64 / 1_048_576.0,
+            ts_us,
+            ts_us / 1000.0
+        );
+        println!(
+            "parse_bmi + summarize (1000 entries): {:.1} us ({:.2} ms)",
+            bmi_us,
+            bmi_us / 1000.0
+        );
+        println!(
+            "combine (1200 entries w/ dups): {:.1} us ({:.2} ms)",
+            combine_us,
+            combine_us / 1000.0
+        );
+        println!(
+            "cache_save (1000 mods): {:.1} us ({:.2} ms)",
+            cache_save_us,
+            cache_save_us / 1000.0
+        );
+        println!(
+            "cache_load (1000 mods): {:.1} us ({:.2} ms)",
+            cache_load_us,
+            cache_load_us / 1000.0
+        );
+        println!(
+            "find_by_mod_id (100 queries on 1000 mods): {:.1} us ({:.2} ms)",
+            find_by_id_us,
+            find_by_id_us / 1000.0
+        );
+        println!(
+            "check_deps (50 x 8 deps on 1000 mods): {:.1} us ({:.2} ms)",
+            check_deps_us,
+            check_deps_us / 1000.0
+        );
+        println!(
+            "install_plan (100 plans on 1000 mods): {:.1} us ({:.2} ms)",
+            install_plan_us,
+            install_plan_us / 1000.0
+        );
+        println!(
+            "installed_names + find_manifest (30 dirs x 40 files): {:.1} us ({:.2} ms)",
+            manifest_scan_us,
+            manifest_scan_us / 1000.0
+        );
+        println!(
+            "github hot paths (1000 urls + 1000 pick_asset): {:.1} us ({:.2} ms)",
+            github_us,
+            github_us / 1000.0
+        );
+        println!(
+            "modpack to_code (100 mods): {:.1} us ({:.2} ms)",
+            pack_encode_us,
+            pack_encode_us / 1000.0
+        );
+        println!(
+            "modpack parse (100 mods): {:.1} us ({:.2} ms)",
+            pack_parse_us,
+            pack_parse_us / 1000.0
+        );
+        println!(
+            "modpack resolve (100 mods on 1000-mod index): {:.1} us ({:.2} ms)",
+            pack_resolve_us,
+            pack_resolve_us / 1000.0
+        );
         println!("--- Indexed ModLookup & Atomic Cache API ---");
-        println!("ModLookup::new (1000 mods): {:.1} us ({:.2} ms)", lookup_build_us, lookup_build_us / 1000.0);
-        println!("ModLookup::find_by_mod_id (100 queries): {:.1} us ({:.2} ms)", find_by_id_lookup_us, find_by_id_lookup_us / 1000.0);
-        println!("check_deps_with_lookup (50 x 8 deps): {:.1} us ({:.2} ms)", check_deps_lookup_us, check_deps_lookup_us / 1000.0);
-        println!("install_plan_with_lookup (100 plans): {:.1} us ({:.2} ms)", install_plan_lookup_us, install_plan_lookup_us / 1000.0);
-        println!("modpack::resolve_with_lookup (100 mods): {:.1} us ({:.2} ms)", pack_resolve_lookup_us, pack_resolve_lookup_us / 1000.0);
-        println!("save_cache_to atomic (1000 mods): {:.1} us ({:.2} ms)", atomic_save_us, atomic_save_us / 1000.0);
-        println!("load_cache_with_freshness_from (1000 mods): {:.1} us ({:.2} ms)", atomic_load_us, atomic_load_us / 1000.0);
+        println!(
+            "ModLookup::new (1000 mods): {:.1} us ({:.2} ms)",
+            lookup_build_us,
+            lookup_build_us / 1000.0
+        );
+        println!(
+            "ModLookup::find_by_mod_id (100 queries): {:.1} us ({:.2} ms)",
+            find_by_id_lookup_us,
+            find_by_id_lookup_us / 1000.0
+        );
+        println!(
+            "check_deps_with_lookup (50 x 8 deps): {:.1} us ({:.2} ms)",
+            check_deps_lookup_us,
+            check_deps_lookup_us / 1000.0
+        );
+        println!(
+            "install_plan_with_lookup (100 plans): {:.1} us ({:.2} ms)",
+            install_plan_lookup_us,
+            install_plan_lookup_us / 1000.0
+        );
+        println!(
+            "modpack::resolve_with_lookup (100 mods): {:.1} us ({:.2} ms)",
+            pack_resolve_lookup_us,
+            pack_resolve_lookup_us / 1000.0
+        );
+        println!(
+            "save_cache_to atomic (1000 mods): {:.1} us ({:.2} ms)",
+            atomic_save_us,
+            atomic_save_us / 1000.0
+        );
+        println!(
+            "load_cache_with_freshness_from (1000 mods): {:.1} us ({:.2} ms)",
+            atomic_load_us,
+            atomic_load_us / 1000.0
+        );
     }
 }

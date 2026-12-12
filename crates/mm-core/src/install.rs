@@ -109,7 +109,8 @@ fn cleanup_empty_tmp_root(mods_dir: &Path) {
 }
 
 fn validate_download_url(url: &str) -> Result<reqwest::Url> {
-    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| Error::msg("invalid download link"))?;
+    let parsed =
+        reqwest::Url::parse(url.trim()).map_err(|_| Error::msg("invalid download link"))?;
     if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
         return Err(Error::msg("invalid download link"));
     }
@@ -310,7 +311,12 @@ fn safe_zip_path(raw: &str) -> Option<PathBuf> {
     Some(rel)
 }
 
-fn copy_capped(src: &mut impl Read, dst: &mut impl Write, buf: &mut [u8], max: u64) -> std::io::Result<u64> {
+fn copy_capped(
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    buf: &mut [u8],
+    max: u64,
+) -> std::io::Result<u64> {
     let mut total = 0u64;
     loop {
         let room = max.saturating_add(1).saturating_sub(total);
@@ -438,9 +444,7 @@ fn mod_root(dir: &Path) -> Result<PathBuf> {
             }
             only = Some(e);
         }
-        if !multiple
-            && let Some(e) = only
-        {
+        if !multiple && let Some(e) = only {
             let name = e.file_name();
             let is_dir = e
                 .file_type()
@@ -880,7 +884,12 @@ impl InstalledCache {
         }
     }
 
-    fn record_installed(&mut self, path: PathBuf, folder: String, marker: Marker) -> Option<Manifest> {
+    fn record_installed(
+        &mut self,
+        path: PathBuf,
+        folder: String,
+        marker: Marker,
+    ) -> Option<Manifest> {
         let enabled = !path.join(IGNORE).exists();
         self.id_to_folder.insert(marker.id.clone(), folder.clone());
         let im = InstalledMod {
@@ -957,7 +966,11 @@ impl InstalledCache {
         let my_version = mod_version(me, my_man);
         let my_specs = conflict_specs(my_man);
         let mut out = Vec::new();
-        for other in self.installed.iter().filter(|m| m.enabled && m.path != path) {
+        for other in self
+            .installed
+            .iter()
+            .filter(|m| m.enabled && m.path != path)
+        {
             let other_man = self.manifests.get(&other.path).and_then(|m| m.as_ref());
             let Some(their_names) = self.names.get(&other.path) else {
                 continue;
@@ -1016,8 +1029,13 @@ fn mod_version(m: &InstalledMod, man: Option<&Manifest>) -> Option<String> {
 }
 
 fn conflict_specs(man: Option<&Manifest>) -> Vec<(String, Option<String>)> {
-    man.map(|m| m.conflicts.iter().flat_map(|c| manifest::dep_specs(c)).collect())
-        .unwrap_or_default()
+    man.map(|m| {
+        m.conflicts
+            .iter()
+            .flat_map(|c| manifest::dep_specs(c))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn conflicts_match(
@@ -1229,7 +1247,8 @@ async fn install_entries_with_deps(
     while !pending.is_empty() {
         let mut wave: Vec<ModEntry> = Vec::new();
         let mut in_wave: HashSet<String> = HashSet::new();
-        let mut stack: Vec<(ModEntry, bool)> = pending.drain(..).rev().map(|e| (e, false)).collect();
+        let mut stack: Vec<(ModEntry, bool)> =
+            pending.drain(..).rev().map(|e| (e, false)).collect();
 
         while let Some((m, ready)) = stack.pop() {
             if done.contains(&m.id) || in_wave.contains(&m.id) {
@@ -1324,7 +1343,8 @@ async fn install_entries_with_deps(
             .await
             .map_err(|e| Error::msg(e.to_string()))??;
 
-        let zip_paths = download_wave(client, mods_dir, &wave, DEFAULT_DOWNLOAD_CONCURRENCY).await?;
+        let zip_paths =
+            download_wave(client, mods_dir, &wave, DEFAULT_DOWNLOAD_CONCURRENCY).await?;
         let folders: Vec<String> = wave
             .iter()
             .map(|m| {
@@ -1680,15 +1700,9 @@ pub async fn install_pack(
 
     if !to_install.is_empty() {
         let force_targets: HashSet<String> = to_install.iter().map(|m| m.id.clone()).collect();
-        let (r, updated_cache) = install_entries_with_deps(
-            client,
-            mods_dir,
-            index,
-            to_install,
-            &force_targets,
-            cache,
-        )
-        .await?;
+        let (r, updated_cache) =
+            install_entries_with_deps(client, mods_dir, index, to_install, &force_targets, cache)
+                .await?;
         cache = updated_cache;
         report.installed = r.installed;
         report.missing = r.missing;
@@ -1712,9 +1726,8 @@ pub async fn install_pack(
 /// A mod from a link the user pasted: a github repo or a direct .zip.
 pub fn entry_from_url(url: &str) -> Result<ModEntry> {
     let url = url.trim().trim_end_matches('/');
-    let parsed = reqwest::Url::parse(url).map_err(|_| {
-        Error::msg("paste a full https:// link to a github repo or a .zip file")
-    })?;
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| Error::msg("paste a full https:// link to a github repo or a .zip file"))?;
     if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
         return Err(Error::msg(
             "paste a full https:// link to a github repo or a .zip file",
@@ -1964,15 +1977,22 @@ mod tests {
                 z.start_file(name, opts).unwrap();
                 z.write_all(body.as_bytes()).unwrap();
             }
-            z.add_symlink("ok/evil_link", "../../outside", opts).unwrap();
+            z.add_symlink("ok/evil_link", "../../outside", opts)
+                .unwrap();
             z.finish().unwrap();
         }
         let z = buf.into_inner();
         let p = install_zip(&mods, "SafeMod", &z, &marker()).unwrap();
         assert!(p.join("main.lua").exists());
         assert!(p.join("sub folder").join("ユニコード 🎉.lua").exists());
-        assert!(!p.join("evil_link").exists(), "symlink entry must be skipped");
-        assert!(!p.join("ads.lua:hidden").exists(), "ADS entry must be skipped");
+        assert!(
+            !p.join("evil_link").exists(),
+            "symlink entry must be skipped"
+        );
+        assert!(
+            !p.join("ads.lua:hidden").exists(),
+            "ADS entry must be skipped"
+        );
         assert!(!tmp.path().join("evil_bs.lua").exists());
         assert!(!tmp.path().join("evil_nested.lua").exists());
         assert!(!mods.join("evil_bs.lua").exists());
@@ -1985,7 +2005,10 @@ mod tests {
     #[test]
     fn lovely_only_mod_keeps_lovely_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let z = zip_with(&[("MyPatch-main/lovely/patches.toml", "[manifest]\nversion = \"1\"")]);
+        let z = zip_with(&[(
+            "MyPatch-main/lovely/patches.toml",
+            "[manifest]\nversion = \"1\"",
+        )]);
         let p = install_zip(tmp.path(), "MyPatch", &z, &marker()).unwrap();
         assert!(
             p.join("lovely").join("patches.toml").exists(),
@@ -2037,8 +2060,9 @@ mod tests {
         std::fs::create_dir_all(mods.join(".hidden")).unwrap();
         let z = zip_with(&[("m/main.lua", "x")]);
 
-        for bad in ["", ".", "..", "a/b", "a\\b", "lovely", "Lovely", ".mm-tmp", ".hidden", "C:foo"]
-        {
+        for bad in [
+            "", ".", "..", "a/b", "a\\b", "lovely", "Lovely", ".mm-tmp", ".hidden", "C:foo",
+        ] {
             assert!(
                 install_zip(&mods, bad, &z, &marker()).is_err(),
                 "install_zip must reject folder {bad:?}"
@@ -2063,7 +2087,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(folder_name_for(&mk(" . . ")), "mod");
-        assert_ne!(folder_name_for(&mk("lovely")).to_ascii_lowercase(), "lovely");
+        assert_ne!(
+            folder_name_for(&mk("lovely")).to_ascii_lowercase(),
+            "lovely"
+        );
         assert_ne!(folder_name_for(&mk("CON")).to_ascii_lowercase(), "con");
         assert_ne!(
             folder_name_for(&mk("nul.mod")).to_ascii_lowercase(),
@@ -2273,10 +2300,9 @@ mod tests {
 
     #[test]
     fn entry_from_url_handles_github_zip_queries_mixed_case_and_rejects_bad_urls() {
-        let gh_zip = entry_from_url(
-            "https://github.com/Foo/Bar/releases/download/v1/mod.zip?raw=1",
-        )
-        .unwrap();
+        let gh_zip =
+            entry_from_url("https://github.com/Foo/Bar/releases/download/v1/mod.zip?raw=1")
+                .unwrap();
         assert_eq!(
             gh_zip.download_url,
             "https://github.com/Foo/Bar/releases/download/v1/mod.zip?raw=1"
@@ -2407,17 +2433,18 @@ mod tests {
         );
         let (addr, stop, srv) = spawn_zip_server(routes);
 
-        let entry = |id: &str, title: &str, folder: &str, path: &str, requires: Vec<&str>| ModEntry {
-            id: id.into(),
-            source: Source::Bmi,
-            title: title.into(),
-            version: "1.0".into(),
-            download_url: format!("http://{addr}{path}"),
-            folder_name: Some(folder.into()),
-            requires: requires.into_iter().map(String::from).collect(),
-            mod_ids: vec![folder.into()],
-            ..Default::default()
-        };
+        let entry =
+            |id: &str, title: &str, folder: &str, path: &str, requires: Vec<&str>| ModEntry {
+                id: id.into(),
+                source: Source::Bmi,
+                title: title.into(),
+                version: "1.0".into(),
+                download_url: format!("http://{addr}{path}"),
+                folder_name: Some(folder.into()),
+                requires: requires.into_iter().map(String::from).collect(),
+                mod_ids: vec![folder.into()],
+                ..Default::default()
+            };
 
         let target = entry(
             "bmi:a@Target",
@@ -2722,10 +2749,8 @@ mod tests {
                 let mut z = zip::ZipWriter::new(&mut zbuf);
                 let opts = zip::write::SimpleFileOptions::default();
                 z.start_file(format!("Dep{i}-main/mod.json"), opts).unwrap();
-                z.write_all(
-                    format!(r#"{{"id":"BenchDep{i}","main_file":"main.lua"}}"#).as_bytes(),
-                )
-                .unwrap();
+                z.write_all(format!(r#"{{"id":"BenchDep{i}","main_file":"main.lua"}}"#).as_bytes())
+                    .unwrap();
                 for f in 0..40 {
                     z.start_file(format!("Dep{i}-main/assets/f_{f}.lua"), opts)
                         .unwrap();
@@ -2808,7 +2833,12 @@ mod tests {
         let pipe_tmp = tempfile::tempdir().unwrap();
         let t_deps_install = Instant::now();
         let rep = rt
-            .block_on(install_with_deps(&client, pipe_tmp.path(), &index, &entries[7]))
+            .block_on(install_with_deps(
+                &client,
+                pipe_tmp.path(),
+                &index,
+                &entries[7],
+            ))
             .unwrap();
         let deps_install_ms = t_deps_install.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(rep.installed.len(), 8);
