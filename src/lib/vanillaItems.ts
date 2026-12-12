@@ -6,11 +6,14 @@
 // game's own keys; Steamodded does not list them.
 //
 // Class prefixes checked in `src/game_object.lua` and
-// `src/game_objects/blind.lua`: j, c, v, b, bl, tag, p. SMODS prepends the
-// class prefix after the mod prefix, so a mod item's runtime key is
-// `<class>_<modprefix>_<key>` (for example `j_demo_cool`).
+// `src/game_objects/blind.lua`: j, c, v, b, bl, tag, p, m (Enhancement),
+// e (Edition). SMODS.Seal has no class_prefix; vanilla keys are Gold, Red,
+// Blue, Purple (`Seal:take_ownership`). A mod seal's runtime key is
+// `<modprefix>_<key>`. Everything else is `<class>_<modprefix>_<key>`.
+// Edition shaders are reused with `prefix_config.shader = false` so
+// `shader = "holo"` stays the game's shader (`SMODS.add_prefixes`).
 
-export type ItemKind = "joker" | "consumable" | "voucher" | "deck" | "blind" | "tag" | "booster";
+export type ItemKind = "joker" | "consumable" | "voucher" | "deck" | "blind" | "tag" | "booster" | "enhancement" | "seal" | "edition";
 
 export interface VanillaItem {
   key: string;
@@ -26,15 +29,85 @@ export const CLASS_PREFIX: Record<ItemKind, string> = {
   blind: "bl",
   tag: "tag",
   booster: "p",
+  enhancement: "m",
+  edition: "e",
+  // SMODS.Seal has no class_prefix. runtimeKey skips an empty prefix.
+  seal: "",
 };
 
-export const ART_SIZE: Record<"card" | "tag", { px: number; py: number }> = {
+export const ART_SIZE: Record<"card" | "chip", { px: number; py: number }> = {
   card: { px: 71, py: 95 },
-  tag: { px: 34, py: 34 },
+  chip: { px: 34, py: 34 },
 };
 
-export function artSize(kind: "joker" | "consumable" | "deck" | "voucher" | "tag"): { px: number; py: number } {
-  return kind === "tag" ? ART_SIZE.tag : ART_SIZE.card;
+export type ArtKind = "joker" | "consumable" | "deck" | "voucher" | "tag" | "blind" | "booster" | "enhancement" | "seal";
+
+export function artSize(kind: ArtKind): { px: number; py: number } {
+  return kind === "tag" || kind === "blind" ? ART_SIZE.chip : ART_SIZE.card;
+}
+
+/** Old plain-string enhancement/seal/edition values, and the game's own keys. */
+export const ENHANCEMENT_ALIASES: Record<string, string> = {
+  bonus: "m_bonus",
+  mult: "m_mult",
+  wild: "m_wild",
+  glass: "m_glass",
+  steel: "m_steel",
+  stone: "m_stone",
+  gold: "m_gold",
+  lucky: "m_lucky",
+  m_bonus: "m_bonus",
+  m_mult: "m_mult",
+  m_wild: "m_wild",
+  m_glass: "m_glass",
+  m_steel: "m_steel",
+  m_stone: "m_stone",
+  m_gold: "m_gold",
+  m_lucky: "m_lucky",
+};
+
+export const SEAL_ALIASES: Record<string, string> = {
+  gold: "Gold",
+  red: "Red",
+  blue: "Blue",
+  purple: "Purple",
+  Gold: "Gold",
+  Red: "Red",
+  Blue: "Blue",
+  Purple: "Purple",
+};
+
+export const EDITION_ALIASES: Record<string, string> = {
+  foil: "e_foil",
+  holo: "e_holo",
+  polychrome: "e_polychrome",
+  negative: "e_negative",
+  e_foil: "e_foil",
+  e_holo: "e_holo",
+  e_polychrome: "e_polychrome",
+  e_negative: "e_negative",
+};
+
+export function legacyCenterRef(value: unknown, aliases: Record<string, string>): ItemRef | null {
+  if (value && typeof value === "object") {
+    const obj = value as { source?: unknown; key?: unknown };
+    if ((obj.source === "vanilla" || obj.source === "mod") && typeof obj.key === "string") {
+      if (obj.source === "vanilla") {
+        const mapped = aliases[obj.key] ?? aliases[obj.key.toLowerCase()];
+        if (mapped) return { source: "vanilla", key: mapped };
+      }
+      return { source: obj.source, key: obj.key };
+    }
+    return null;
+  }
+  if (typeof value !== "string" || !value) return null;
+  const mapped = aliases[value] ?? aliases[value.toLowerCase()];
+  return { source: "vanilla", key: mapped ?? value };
+}
+
+interface ItemRef {
+  source: "vanilla" | "mod";
+  key: string;
 }
 
 const JOKERS: VanillaItem[] = [
@@ -374,6 +447,31 @@ const BOOSTERS: VanillaItem[] = [
   ...packs("buffoon", "Buffoon", 2, 1, 1),
 ];
 
+const ENHANCEMENTS: VanillaItem[] = [
+  ["m_bonus", "Bonus"],
+  ["m_mult", "Mult"],
+  ["m_wild", "Wild"],
+  ["m_glass", "Glass"],
+  ["m_steel", "Steel"],
+  ["m_stone", "Stone"],
+  ["m_gold", "Gold"],
+  ["m_lucky", "Lucky"],
+].map(([key, name]) => ({ key, name }));
+
+const SEALS: VanillaItem[] = [
+  ["Gold", "Gold Seal"],
+  ["Red", "Red Seal"],
+  ["Blue", "Blue Seal"],
+  ["Purple", "Purple Seal"],
+].map(([key, name]) => ({ key, name }));
+
+const EDITIONS: VanillaItem[] = [
+  ["e_foil", "Foil"],
+  ["e_holo", "Holographic"],
+  ["e_polychrome", "Polychrome"],
+  ["e_negative", "Negative"],
+].map(([key, name]) => ({ key, name }));
+
 export const VANILLA_ITEMS: Record<ItemKind, readonly VanillaItem[]> = {
   joker: JOKERS,
   consumable: CONSUMABLES,
@@ -382,6 +480,9 @@ export const VANILLA_ITEMS: Record<ItemKind, readonly VanillaItem[]> = {
   blind: BLINDS,
   tag: TAGS,
   booster: BOOSTERS,
+  enhancement: ENHANCEMENTS,
+  seal: SEALS,
+  edition: EDITIONS,
 };
 
 const VANILLA_BY_KIND = new Map<ItemKind, Map<string, string>>(

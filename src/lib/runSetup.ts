@@ -54,7 +54,6 @@ import type {
   CreatorMod,
   Deck,
   DeckStart,
-  Enhancement,
   ItemRef,
   Tag,
   TagReward,
@@ -64,7 +63,9 @@ import type {
 } from "./types";
 import {
   CLASS_PREFIX,
+  ENHANCEMENT_ALIASES,
   isVanillaKey,
+  legacyCenterRef,
   rankCardKey,
   rankObjectKey,
   suitCardKey,
@@ -76,28 +77,6 @@ const ID_RE = /^[a-z0-9_]{1,32}$/;
 
 const SUITS = ["Spades", "Hearts", "Clubs", "Diamonds"] as const;
 type SuitName = (typeof SUITS)[number];
-
-const ENHANCEMENT_CENTER: Record<Enhancement, string> = {
-  bonus: "m_bonus",
-  mult: "m_mult",
-  wild: "m_wild",
-  glass: "m_glass",
-  steel: "m_steel",
-  stone: "m_stone",
-  gold: "m_gold",
-  lucky: "m_lucky",
-};
-
-const ENHANCEMENT_CARDS: Record<Enhancement, string> = {
-  bonus: "Bonus Cards",
-  mult: "Mult Cards",
-  wild: "Wild Cards",
-  glass: "Glass Cards",
-  steel: "Steel Cards",
-  stone: "Stone Cards",
-  gold: "Gold Cards",
-  lucky: "Lucky Cards",
-};
 
 const RANK_NAME: Record<number, string> = {
   2: "2",
@@ -177,10 +156,6 @@ function joinAnd(parts: string[]): string {
 
 function isSuit(value: string): value is SuitName {
   return (SUITS as readonly string[]).includes(value);
-}
-
-function isEnhancement(value: string): value is Enhancement {
-  return Object.prototype.hasOwnProperty.call(ENHANCEMENT_CENTER, value);
 }
 
 function emptyStart(): DeckStart {
@@ -295,7 +270,7 @@ const DECK_TEMPLATES: { id: string; blurb: string; build: (key: string) => Deck 
   {
     id: "gilded_start",
     blurb: "Start with $10 more, and every card is Gold",
-    build: (key) => makeDeck(key, "Gilded Start", { ...emptyStart(), dollars: 10, enhancement: "gold" }),
+    build: (key) => makeDeck(key, "Gilded Start", { ...emptyStart(), dollars: 10, enhancement: { source: "vanilla", key: "m_gold" } }),
   },
   {
     id: "spade_purist",
@@ -415,7 +390,7 @@ function fillDeck(deck: Deck): void {
   const start = asObject(deck.start);
   const suits = start && Array.isArray(start.suits) ? start.suits.filter((suit): suit is SuitName => typeof suit === "string" && isSuit(suit)) : null;
   const ranks = start && Array.isArray(start.ranks) ? start.ranks.filter((rank): rank is number => typeof rank === "number") : null;
-  const enhancement = start && typeof start.enhancement === "string" && isEnhancement(start.enhancement) ? start.enhancement : null;
+  const enhancement = start && start.enhancement != null ? legacyCenterRef(start.enhancement, ENHANCEMENT_ALIASES) : null;
   deck.start = {
     dollars: numOr(start?.dollars, 0),
     hands: numOr(start?.hands, 0),
@@ -585,27 +560,47 @@ function checkPlaceholder(base: string, item: { placeholder: { bg: string; fg: s
 function modNames(mod: CreatorMod, kind: ItemKind): Map<string, string> {
   const rows =
     kind === "joker"
-      ? mod.jokers
+      ? (mod.jokers ?? [])
       : kind === "consumable"
-        ? mod.consumables
+        ? (mod.consumables ?? [])
         : kind === "voucher"
-          ? mod.vouchers
+          ? (mod.vouchers ?? [])
           : kind === "deck"
-            ? mod.decks
+            ? (mod.decks ?? [])
             : kind === "tag"
-              ? mod.tags
-              : [];
+              ? (mod.tags ?? [])
+              : kind === "blind"
+                ? (mod.blinds ?? [])
+                : kind === "booster"
+                  ? (mod.boosters ?? [])
+                  : kind === "enhancement"
+                    ? (mod.enhancements ?? [])
+                    : kind === "seal"
+                      ? (mod.seals ?? [])
+                      : kind === "edition"
+                        ? (mod.editions ?? [])
+                        : [];
   return new Map(rows.map((item) => [item.key, item.name]));
 }
 
 export function runtimeKey(prefix: string, kind: ItemKind, ref: ItemRef): string {
   if (ref.source === "vanilla") return ref.key;
-  return `${CLASS_PREFIX[kind]}_${prefix}_${ref.key}`;
+  const cls = CLASS_PREFIX[kind];
+  if (!cls) return `${prefix}_${ref.key}`;
+  return `${cls}_${prefix}_${ref.key}`;
 }
 
-export function itemLabel(mod: Pick<CreatorMod, "jokers" | "consumables" | "vouchers" | "decks" | "tags">, kind: ItemKind, ref: ItemRef): string {
+export function itemLabel(
+  mod: Partial<Pick<CreatorMod, "jokers" | "consumables" | "vouchers" | "decks" | "tags" | "blinds" | "boosters" | "enhancements" | "seals" | "editions">>,
+  kind: ItemKind,
+  ref: ItemRef,
+): string {
   if (ref.source === "vanilla") return vanillaName(kind, ref.key) ?? ref.key;
   return modNames(mod as CreatorMod, kind).get(ref.key) ?? ref.key;
+}
+
+export function checkItemRef(field: string, ref: ItemRef, kind: ItemKind, mod: CreatorMod): void {
+  checkRef(field, ref, kind, mod);
 }
 
 function checkRef(field: string, ref: ItemRef, kind: ItemKind, mod: CreatorMod): void {
@@ -659,9 +654,6 @@ function checkDeck(deck: Deck, index: number, keys: Set<string>, normHex: (field
   whole(`${startField}.joker_slots`, start.joker_slots, -2, 5, "joker slots");
   whole(`${startField}.consumable_slots`, start.consumable_slots, -2, 5, "consumable slots");
   checkSuitRank(startField, start.suits, start.ranks);
-  if (start.enhancement !== null && !isEnhancement(start.enhancement)) {
-    fail(`${startField}.enhancement`, "unknown enhancement");
-  }
   if (!Array.isArray(deck.description)) fail(`${base}.description`, "description must be a list of lines");
   deck.description = deck.description.map((line) => String(line));
   deck.description_auto = Boolean(deck.description_auto);
@@ -792,6 +784,7 @@ export function checkRunSetup(mod: CreatorMod, normHex: (field: string, value: u
     checkRefList(`${base}.jokers`, deck.start.jokers, "joker", mod);
     checkRefList(`${base}.consumables`, deck.start.consumables, "consumable", mod);
     checkRefList(`${base}.vouchers`, deck.start.vouchers, "voucher", mod);
+    if (deck.start.enhancement) checkRef(`${base}.enhancement`, deck.start.enhancement, "enhancement", mod);
     if (deck.description_auto) deck.description = describeDeck(deck, mod);
   });
   mod.vouchers.forEach((voucher, index) => {
@@ -841,6 +834,7 @@ function hostMod(mod?: CreatorMod): CreatorMod {
 
 export function describeDeck(deck: Deck, mod?: CreatorMod): string[] {
   const start = deck.start ?? emptyStart();
+  const host = hostMod(mod);
   const lines: string[] = [];
   if (start.dollars) lines.push(start.dollars > 0 ? `Start with ${money(`$${start.dollars}`)} extra` : `Start with ${money(`-$${Math.abs(start.dollars)}`)}`);
   if (start.hands) lines.push(`${signedCount(start.hands, "hand")} each round`);
@@ -853,8 +847,10 @@ export function describeDeck(deck: Deck, mod?: CreatorMod): string[] {
     const names = [...start.ranks].sort((a, b) => a - b).map((rank) => RANK_NAME[rank] ?? String(rank));
     lines.push(`Ranks: ${attention(joinAnd(names))}`);
   }
-  if (start.enhancement) lines.push(`All starting cards are ${attention(ENHANCEMENT_CARDS[start.enhancement])}`);
-  const host = hostMod(mod);
+  if (start.enhancement) {
+    const name = itemLabel(host, "enhancement", start.enhancement);
+    lines.push(`All starting cards are ${attention(start.enhancement.source === "vanilla" ? `${name} Cards` : name)}`);
+  }
   if (start.jokers.length) lines.push(`Start with ${namedList(host, "joker", start.jokers)}`);
   if (start.consumables.length) lines.push(`Start with ${namedList(host, "consumable", start.consumables)}`);
   if (start.vouchers.length) lines.push(`Start with ${namedList(host, "voucher", start.vouchers)}`);
@@ -912,12 +908,16 @@ export function finishTag(tag: Tag, mod?: CreatorMod): Tag {
   return tag;
 }
 
-export function artKind(mod: CreatorMod, key: string): "joker" | "consumable" | "deck" | "voucher" | "tag" | null {
+export function artKind(mod: CreatorMod, key: string): "joker" | "consumable" | "deck" | "voucher" | "tag" | "blind" | "booster" | "enhancement" | "seal" | null {
   if (mod.jokers?.some((item) => item.key === key)) return "joker";
   if (mod.consumables?.some((item) => item.key === key)) return "consumable";
   if (mod.decks?.some((item) => item.key === key)) return "deck";
   if (mod.vouchers?.some((item) => item.key === key)) return "voucher";
   if (mod.tags?.some((item) => item.key === key)) return "tag";
+  if (mod.blinds?.some((item) => item.key === key)) return "blind";
+  if (mod.boosters?.some((item) => item.key === key)) return "booster";
+  if (mod.enhancements?.some((item) => item.key === key)) return "enhancement";
+  if (mod.seals?.some((item) => item.key === key)) return "seal";
   return null;
 }
 
@@ -993,11 +993,11 @@ function luaDeck(mod: CreatorMod, deck: Deck): string[] {
   if (needsApply) {
     lines.push(pad(1, "apply = function(self, back)"));
     if (start.enhancement) {
-      const center = ENHANCEMENT_CENTER[start.enhancement];
+      const center = luaString(runtimeKey(mod.prefix, "enhancement", start.enhancement));
       lines.push(pad(2, "G.E_MANAGER:add_event(Event({"));
       lines.push(pad(3, "func = function()"));
       lines.push(pad(4, "for _, c in ipairs(G.playing_cards or {}) do"));
-      lines.push(pad(5, `c:set_ability(G.P_CENTERS.${center})`));
+      lines.push(pad(5, `c:set_ability(G.P_CENTERS[${center}])`));
       lines.push(pad(4, "end"));
       lines.push(pad(4, "return true"));
       lines.push(pad(3, "end"));

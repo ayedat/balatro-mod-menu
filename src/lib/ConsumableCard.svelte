@@ -1,18 +1,19 @@
 <script lang="ts">
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeConsumable, setAppearance } from "./creator";
-  import type { CustomConsumable, CustomConsumableType } from "./types";
+  import type { CreatorMod, CustomConsumable, CustomConsumableType } from "./types";
 
   interface Props {
     card: CustomConsumable;
+    mod?: CreatorMod;
     types?: CustomConsumableType[];
     artUrl?: string | null;
     compact?: boolean;
   }
 
-  let { card, types = [], artUrl = null, compact = false }: Props = $props();
+  let { card, mod, types = [], artUrl = null, compact = false }: Props = $props();
 
-  const lines = $derived(card.description_auto ? describeConsumable(card) : card.description);
+  const lines = $derived(card.description_auto ? describeConsumable(card, mod) : card.description);
   const bg = $derived(cssHex(card.placeholder.bg, "1F232A"));
   const fg = $derived(cssHex(card.placeholder.fg, "F1F2F4"));
   const set = $derived(setAppearance(card.set, types));
