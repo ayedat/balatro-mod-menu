@@ -16,12 +16,13 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onsave: () => Promise<boolean>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
   }
 
-  let { mod, modId, index, tag, artUrl, fieldError, ondirty, onart, onrename, onremove, onback }: Props = $props();
+  let { mod, modId, index, tag, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
   const size = artSize("tag");
   const lines = $derived(describeTag(tag, mod));
 
@@ -93,7 +94,7 @@
   <section class="section-card">
     <h3 class="section-title">Art</h3>
     <p class="hint">Square tag icon, {size.px}×{size.py}.</p>
-    <ArtEditor {modId} item={tag} {artUrl} px={size.px} py={size.py} {onart} {ondirty} />
+    <ArtEditor {modId} item={tag} {artUrl} px={size.px} py={size.py} {onart} {ondirty} {onsave} />
   </section>
 
   <section class="section-card">

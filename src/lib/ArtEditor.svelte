@@ -17,9 +17,11 @@
     py?: number;
     onart: (url: string) => void;
     ondirty: () => void;
+    /** Writes the project first. Art is stored by key on the saved mod, so a new or renamed item has to be in that file before the upload. */
+    onsave: () => Promise<boolean>;
   }
 
-  let { modId, item, artUrl, px = 71, py = 95, onart, ondirty }: Props = $props();
+  let { modId, item, artUrl, px = 71, py = 95, onart, ondirty, onsave }: Props = $props();
 
   let mode = $state<"upload" | "placeholder">(untrack(() => (item.has_art ? "upload" : "placeholder")));
   let bg = $state(untrack(() => item.placeholder.bg));
@@ -62,6 +64,8 @@
       const png2 = drawn(px * 2, py * 2);
       onart(png2);
       item.placeholder = colors();
+      const saved = await onsave();
+      if (!saved) return;
       await api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
       item.has_art = true;
       artError = null;
@@ -149,8 +153,12 @@
         const png1 = drawn(px, py);
         const png2 = drawn(px * 2, py * 2);
         item.placeholder = colors();
-        item.has_art = true;
-        void api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
+        void (async () => {
+          const saved = await onsave();
+          if (!saved) return;
+          item.has_art = true;
+          await api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
+        })();
       } catch {
         // The debounced save didn't land; the next edit will try again.
       }

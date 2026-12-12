@@ -584,6 +584,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editing.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeJoker(jokerIndex ?? 0)}
       onback={() => (jokerIndex = null)}
@@ -598,6 +599,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editingCard.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeCard(cardIndex ?? 0)}
       onback={() => (cardIndex = null)}
@@ -632,6 +634,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editingDeck.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeDeck(deckIndex ?? 0)}
       onback={() => (deckIndex = null)}
@@ -646,6 +649,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editingVoucher.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeVoucher(voucherIndex ?? 0)}
       onback={() => (voucherIndex = null)}
@@ -670,6 +674,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editingTag.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeTag(tagIndex ?? 0)}
       onback={() => (tagIndex = null)}

@@ -17,12 +17,13 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onsave: () => Promise<boolean>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
   }
 
-  let { mod, modId, index, deck, artUrl, fieldError, ondirty, onart, onrename, onremove, onback }: Props = $props();
+  let { mod, modId, index, deck, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
 
   const size = artSize("deck");
 
@@ -81,7 +82,7 @@
   <section class="section-card">
     <h3 class="section-title">Art</h3>
     <p class="hint">Card back, {size.px}×{size.py}.</p>
-    <ArtEditor {modId} item={deck} {artUrl} px={size.px} py={size.py} {onart} {ondirty} />
+    <ArtEditor {modId} item={deck} {artUrl} px={size.px} py={size.py} {onart} {ondirty} {onsave} />
   </section>
 
   <section class="section-card">

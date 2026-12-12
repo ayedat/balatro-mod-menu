@@ -16,12 +16,13 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onsave: () => Promise<boolean>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
   }
 
-  let { modId, index, card, types, artUrl, fieldError, ondirty, onart, onrename, onremove, onback }: Props = $props();
+  let { modId, index, card, types, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
 
   let confirming = $state(false);
   const lines = $derived(card.description_auto ? describeConsumable(card) : card.description);
@@ -166,7 +167,7 @@
       <section class="section-card" aria-labelledby="card-art-{index}">
         <h3 id="card-art-{index}" class="section-title">Art</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
-        <ArtEditor {modId} item={card} {artUrl} {onart} {ondirty} />
+        <ArtEditor {modId} item={card} {artUrl} {onart} {ondirty} {onsave} />
       </section>
 
       <section class="section-card" aria-labelledby="card-select-{index}">
