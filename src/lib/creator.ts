@@ -10,6 +10,10 @@
 // v3 round 2 (blinds, boosters, enhancements, seals, editions) emits from
 // `src/lib/inRun.ts`, which notes the same date against `game_object.lua`,
 // `game_objects/blind.lua`, and `lovely/blind.toml`.
+// v3 round 3 (suits, ranks, sounds, music, texture patches) emits from
+// `src/lib/cards.ts`, which notes the same date against `game_object.lua`
+// (`SMODS.Suit`, `SMODS.Rank`, `SMODS.Sound`, `SMODS.Atlas`),
+// `src/overrides.lua` `get_straight`, and `lovely/playing_card.toml`.
 import type {
   Action,
   Blind,
@@ -31,11 +35,15 @@ import type {
   PokerHand,
   Rule,
   Seal,
+  SoundAsset,
   Stat,
   StoredCounters,
   Tag,
+  TexturePatch,
   Trigger,
   Voucher,
+  CustomRank,
+  CustomSuit,
 } from "./types";
 import {
   blindFromTemplate,
@@ -83,6 +91,18 @@ import {
   tagFromTemplate,
   voucherFromTemplate,
 } from "./runSetup";
+import {
+  assetWarnings,
+  checkCards,
+  emitCards,
+  fillCards,
+  makeRank,
+  makeSound,
+  makeSuit,
+  makeTexture,
+  rankFromTemplate,
+  suitFromTemplate,
+} from "./cards";
 
 export {
   CHALLENGE_RULES,
@@ -121,6 +141,12 @@ export {
   enhancementTemplateChoices,
   sealTemplateChoices,
 } from "./inRun";
+export {
+  MUSIC_WHENS,
+  VANILLA_SOUNDS,
+  rankTemplateChoices,
+  suitTemplateChoices,
+} from "./cards";
 export { CLASS_PREFIX, artSize, pickerRows, vanillaName, type ItemKind, type PickerRow } from "./vanillaItems";
 
 export const ID_RE = /^[a-z0-9_]{1,32}$/;
@@ -477,6 +503,10 @@ export function takenItemKeys(mod: {
   enhancements?: { key: string }[];
   seals?: { key: string }[];
   editions?: { key: string }[];
+  suits?: { key: string }[];
+  ranks?: { key: string }[];
+  sounds?: { key: string }[];
+  textures?: { key: string }[];
 }): Set<string> {
   return new Set([
     ...(mod.jokers ?? []).map((item) => item.key),
@@ -489,6 +519,10 @@ export function takenItemKeys(mod: {
     ...(mod.enhancements ?? []).map((item) => item.key),
     ...(mod.seals ?? []).map((item) => item.key),
     ...(mod.editions ?? []).map((item) => item.key),
+    ...(mod.suits ?? []).map((item) => item.key),
+    ...(mod.ranks ?? []).map((item) => item.key),
+    ...(mod.sounds ?? []).map((item) => item.key),
+    ...(mod.textures ?? []).map((item) => item.key),
   ]);
 }
 
@@ -614,6 +648,10 @@ export function createMod(name: string, existing: readonly CreatorMod[]): Creato
     enhancements: [],
     seals: [],
     editions: [],
+    suits: [],
+    ranks: [],
+    sounds: [],
+    textures: [],
     created_at: now,
     updated_at: now,
   };
@@ -705,6 +743,37 @@ export function newSealFromTemplate(id: string, taken: ReadonlySet<string>): Sea
   const sample = sealFromTemplate(id, "seal");
   if (!sample) return null;
   return finishSeal(sealFromTemplate(id, uniqueToken(sample.name, taken, "seal")) ?? sample);
+}
+
+export function blankSuit(taken: ReadonlySet<string>): CustomSuit {
+  const name = "New Suit";
+  return makeSuit(uniqueToken(name, taken, "suit"), name);
+}
+
+export function newSuitFromTemplate(id: string, taken: ReadonlySet<string>): CustomSuit | null {
+  const sample = suitFromTemplate(id, "suit");
+  if (!sample) return null;
+  return suitFromTemplate(id, uniqueToken(sample.name, taken, "suit"));
+}
+
+export function blankRank(taken: ReadonlySet<string>): CustomRank {
+  const name = "New Rank";
+  return makeRank(uniqueToken(name, taken, "rank"), name);
+}
+
+export function newRankFromTemplate(id: string, taken: ReadonlySet<string>): CustomRank | null {
+  const sample = rankFromTemplate(id, "rank");
+  if (!sample) return null;
+  return rankFromTemplate(id, uniqueToken(sample.name, taken, "rank"));
+}
+
+export function blankSound(taken: ReadonlySet<string>): SoundAsset {
+  const name = "New Sound";
+  return makeSound(uniqueToken(name, taken, "sound"), name);
+}
+
+export function blankTexture(taken: ReadonlySet<string>): TexturePatch {
+  return makeTexture(uniqueToken("patch", taken, "patch"));
 }
 
 export function blankEdition(taken: ReadonlySet<string>): Edition {
@@ -1770,6 +1839,7 @@ export function withCreatorDefaults(input: CreatorMod): CreatorMod {
   if (!Array.isArray(mod.consumables)) mod.consumables = [];
   fillRunSetup(mod);
   fillInRun(mod);
+  fillCards(mod);
   if (Array.isArray(mod.jokers)) {
     for (const joker of mod.jokers) {
       if (!joker || typeof joker !== "object") continue;
@@ -1885,6 +1955,7 @@ export function normaliseCreatorMod(input: CreatorMod, others: readonly CreatorM
   mod.consumables.forEach((card, index) => checkConsumable(card, index, keys, typeKeys, mod));
   checkRunSetup(mod, normHex);
   checkInRun(mod, normHex);
+  checkCards(mod, normHex);
   if (typeof mod.created_at !== "number" || !Number.isFinite(mod.created_at)) {
     mod.created_at = Math.floor(Date.now() / 1000);
   }
@@ -2424,6 +2495,10 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
   const enhancements = Array.isArray(safe.enhancements) ? safe.enhancements : [];
   const seals = Array.isArray(safe.seals) ? safe.seals : [];
   const editions = Array.isArray(safe.editions) ? safe.editions : [];
+  const suits = Array.isArray(safe.suits) ? safe.suits : [];
+  const ranks = Array.isArray(safe.ranks) ? safe.ranks : [];
+  const sounds = Array.isArray(safe.sounds) ? safe.sounds : [];
+  const textures = Array.isArray(safe.textures) ? safe.textures : [];
   if (
     jokers.length === 0 &&
     consumables.length === 0 &&
@@ -2435,12 +2510,17 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
     boosters.length === 0 &&
     enhancements.length === 0 &&
     seals.length === 0 &&
-    editions.length === 0
+    editions.length === 0 &&
+    suits.length === 0 &&
+    ranks.length === 0 &&
+    sounds.length === 0 &&
+    textures.length === 0
   ) {
     warnings.push("This mod has no jokers or cards.");
   }
   warnings.push(...runWarnings(safe));
   warnings.push(...inRunWarnings(safe));
+  warnings.push(...assetWarnings(safe));
   for (const joker of jokers) {
     const label = joker?.name || joker?.key || "A joker";
     if (!joker?.rules?.length) warnings.push(`${label} has no effects.`);
@@ -2478,6 +2558,7 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
     body.push(...consumableLua(safe, card));
     body.push("");
   }
+  body.push(...emitCards(safe));
   body.push(...emitRunSetup(safe));
   body.push(...emitInRun(safe));
   return {

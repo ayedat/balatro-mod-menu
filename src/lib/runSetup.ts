@@ -18,7 +18,10 @@
 // - `lovely/playing_card.toml`: `initial_deck.suits` / `initial_deck.ranks`
 //   (or `Suits` / `Ranks`) whitelist starting cards. Compared to `v.suit`
 //   and `v.value`, which `SMODS.inject_p_card` sets to the suit key
-//   (`Spades`) and rank key (`Ace`, `10`, `2`).
+//   (`Spades`) and rank key (`Ace`, `10`, `2`). A mod suit or rank is
+//   stored as its bare key and emitted as `<prefix>_<key>` (the registered
+//   key). Challenge `yes_suits` / `yes_ranks` use `card_key`, which is the
+//   same prefixed key for mod items and `S`/`T`/`A` for vanilla.
 // - `lovely/center.toml`: if a voucher defines `redeem`, `Card:apply_to_run`
 //   calls it and skips the vanilla name switch.
 // - `src/utils.lua`: `SMODS.add_card` / `SMODS.create_card` (`key`, `set`,
@@ -70,6 +73,7 @@ import {
   rankObjectKey,
   suitCardKey,
   vanillaName,
+  type ArtKind,
   type ItemKind,
 } from "./vanillaItems";
 
@@ -382,14 +386,40 @@ function fillPlaceholder(target: { placeholder?: { bg: string; fg: string; glyph
   };
 }
 
+function keepPoolSuit(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (isSuit(trimmed)) return trimmed;
+  const key = trimmed.toLowerCase();
+  return ID_RE.test(key) ? key : null;
+}
+
+function keepPoolRank(value: unknown): number | string | null {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 2 && value <= 14) return value;
+  if (typeof value === "string") {
+    const key = value.trim().toLowerCase();
+    if (ID_RE.test(key)) return key;
+  }
+  return null;
+}
+
+function poolList<T>(value: unknown, keep: (item: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) return null;
+  const next = value.flatMap((item) => {
+    const kept = keep(item);
+    return kept === null ? [] : [kept];
+  });
+  return next.length ? next : null;
+}
+
 function fillDeck(deck: Deck): void {
   deck.description = Array.isArray(deck.description) ? deck.description.map((line) => String(line)) : [];
   if (typeof deck.description_auto !== "boolean") deck.description_auto = true;
   deck.has_art = Boolean(deck.has_art);
   fillPlaceholder(deck, "1E3A5F", "F4E4C4", "D");
   const start = asObject(deck.start);
-  const suits = start && Array.isArray(start.suits) ? start.suits.filter((suit): suit is SuitName => typeof suit === "string" && isSuit(suit)) : null;
-  const ranks = start && Array.isArray(start.ranks) ? start.ranks.filter((rank): rank is number => typeof rank === "number") : null;
+  const suits = start ? poolList(start.suits, keepPoolSuit) : null;
+  const ranks = start ? poolList(start.ranks, keepPoolRank) : null;
   const enhancement = start && start.enhancement != null ? legacyCenterRef(start.enhancement, ENHANCEMENT_ALIASES) : null;
   deck.start = {
     dollars: numOr(start?.dollars, 0),
@@ -500,8 +530,8 @@ function fillChallenge(challenge: Challenge): void {
     tags: copyRefs(banned?.tags),
     blinds: copyRefs(banned?.blinds),
   };
-  challenge.suits = Array.isArray(challenge.suits) ? challenge.suits.filter((suit): suit is SuitName => typeof suit === "string" && isSuit(suit)) : null;
-  challenge.ranks = Array.isArray(challenge.ranks) ? challenge.ranks.filter((rank): rank is number => typeof rank === "number") : null;
+  challenge.suits = poolList(challenge.suits, keepPoolSuit);
+  challenge.ranks = poolList(challenge.ranks, keepPoolRank);
 }
 
 /** Fills every new array and field so a v1/v2 project still opens. Does not throw. */
@@ -618,28 +648,34 @@ function checkRefList(field: string, refs: ItemRef[], kind: ItemKind, mod: Creat
   refs.forEach((ref, index) => checkRef(`${field}[${index}]`, ref, kind, mod));
 }
 
-function checkSuitRank(field: string, suits: string[] | null, ranks: number[] | null): void {
+function checkSuitRank(field: string, suits: string[] | null, ranks: (number | string)[] | null, mod: CreatorMod): void {
   if (suits) {
     if (suits.length === 0) fail(field, "pick at least one suit, or leave every suit on");
     const seen = new Set<string>();
     for (const suit of suits) {
-      if (!isSuit(suit)) fail(field, "unknown suit");
+      const modSuit = !isSuit(suit) && (mod.suits ?? []).some((item) => item.key === suit);
+      if (!isSuit(suit) && !modSuit) fail(field, "unknown suit");
       if (seen.has(suit)) fail(field, "suit is listed twice");
       seen.add(suit);
     }
   }
   if (ranks) {
     if (ranks.length === 0) fail(field, "pick at least one rank, or leave every rank on");
-    const seen = new Set<number>();
+    const seen = new Set<string>();
     for (const rank of ranks) {
-      if (!Number.isInteger(rank) || rank < 2 || rank > 14) fail(field, "ranks must be whole numbers from 2 to 14");
-      if (seen.has(rank)) fail(field, "rank is listed twice");
-      seen.add(rank);
+      if (typeof rank === "number") {
+        if (!Number.isInteger(rank) || rank < 2 || rank > 14) fail(field, "ranks must be whole numbers from 2 to 14, or a rank in this mod");
+      } else if (!(mod.ranks ?? []).some((item) => item.key === rank)) {
+        fail(field, "unknown rank");
+      }
+      const token = String(rank);
+      if (seen.has(token)) fail(field, "rank is listed twice");
+      seen.add(token);
     }
   }
 }
 
-function checkDeck(deck: Deck, index: number, keys: Set<string>, normHex: (field: string, value: unknown) => string): void {
+function checkDeck(deck: Deck, index: number, keys: Set<string>, normHex: (field: string, value: unknown) => string, mod: CreatorMod): void {
   const base = `decks[${index}]`;
   if (!deck || typeof deck !== "object") fail(base, "expected a deck");
   deck.name = checkName(`${base}.name`, deck.name);
@@ -653,7 +689,7 @@ function checkDeck(deck: Deck, index: number, keys: Set<string>, normHex: (field
   whole(`${startField}.hand_size`, start.hand_size, -3, 5, "hand size");
   whole(`${startField}.joker_slots`, start.joker_slots, -2, 5, "joker slots");
   whole(`${startField}.consumable_slots`, start.consumable_slots, -2, 5, "consumable slots");
-  checkSuitRank(startField, start.suits, start.ranks);
+  checkSuitRank(startField, start.suits, start.ranks, mod);
   if (!Array.isArray(deck.description)) fail(`${base}.description`, "description must be a list of lines");
   deck.description = deck.description.map((line) => String(line));
   deck.description_auto = Boolean(deck.description_auto);
@@ -747,7 +783,7 @@ function checkModifier(field: string, value: number | null, min: number, max: nu
   whole(field, value, min, max, label);
 }
 
-function checkChallenge(challenge: Challenge, index: number, keys: Set<string>): void {
+function checkChallenge(challenge: Challenge, index: number, keys: Set<string>, mod: CreatorMod): void {
   const base = `challenges[${index}]`;
   if (!challenge || typeof challenge !== "object") fail(base, "expected a challenge");
   challenge.name = checkName(`${base}.name`, challenge.name);
@@ -766,18 +802,18 @@ function checkChallenge(challenge: Challenge, index: number, keys: Set<string>):
   checkModifier(`${base}.modifiers.joker_slots`, mods.joker_slots, 0, 20, "starting joker slots");
   checkModifier(`${base}.modifiers.consumable_slots`, mods.consumable_slots, 0, 10, "starting consumable slots");
   checkModifier(`${base}.modifiers.reroll_cost`, mods.reroll_cost, 0, 20, "reroll cost");
-  checkSuitRank(base, challenge.suits, challenge.ranks);
+  checkSuitRank(base, challenge.suits, challenge.ranks, mod);
 }
 
 export function checkRunSetup(mod: CreatorMod, normHex: (field: string, value: unknown) => string): void {
   const keys = new Set<string>();
   for (const joker of mod.jokers ?? []) if (joker?.key) keys.add(joker.key);
   for (const card of mod.consumables ?? []) if (card?.key) keys.add(card.key);
-  mod.decks.forEach((deck, index) => checkDeck(deck, index, keys, normHex));
+  mod.decks.forEach((deck, index) => checkDeck(deck, index, keys, normHex, mod));
   mod.vouchers.forEach((voucher, index) => checkVoucher(voucher, index, keys, normHex));
   mod.tags.forEach((tag, index) => checkTag(tag, index, keys, normHex, mod));
   const challengeKeys = new Set<string>();
-  mod.challenges.forEach((challenge, index) => checkChallenge(challenge, index, challengeKeys));
+  mod.challenges.forEach((challenge, index) => checkChallenge(challenge, index, challengeKeys, mod));
 
   mod.decks.forEach((deck, index) => {
     const base = `decks[${index}].start`;
@@ -832,6 +868,42 @@ function hostMod(mod?: CreatorMod): CreatorMod {
   return mod ?? EMPTY_MOD;
 }
 
+function suitLabel(mod: CreatorMod, suit: string): string {
+  if (isSuit(suit)) return suit;
+  return mod.suits?.find((item) => item.key === suit)?.name || suit;
+}
+
+function rankLabel(mod: CreatorMod, rank: number | string): string {
+  if (typeof rank === "number") return RANK_NAME[rank] ?? String(rank);
+  return mod.ranks?.find((item) => item.key === rank)?.name || rank;
+}
+
+function orderedPool(ranks: readonly (number | string)[]): (number | string)[] {
+  const numbers = ranks.filter((rank): rank is number => typeof rank === "number").sort((a, b) => a - b);
+  const keys = ranks.filter((rank): rank is string => typeof rank === "string").slice().sort();
+  return [...numbers, ...keys];
+}
+
+function suitPoolKey(mod: CreatorMod, suit: string): string {
+  if (isSuit(suit)) return suit;
+  return `${mod.prefix}_${suit}`;
+}
+
+function rankPoolKey(mod: CreatorMod, rank: number | string): string {
+  if (typeof rank === "number") return rankObjectKey(rank);
+  return `${mod.prefix}_${rank}`;
+}
+
+function suitYesKey(mod: CreatorMod, suit: string): string {
+  if (isSuit(suit)) return suitCardKey(suit);
+  return `${mod.prefix}_${suit}`;
+}
+
+function rankYesKey(mod: CreatorMod, rank: number | string): string {
+  if (typeof rank === "number") return rankCardKey(rank);
+  return `${mod.prefix}_${rank}`;
+}
+
 export function describeDeck(deck: Deck, mod?: CreatorMod): string[] {
   const start = deck.start ?? emptyStart();
   const host = hostMod(mod);
@@ -842,9 +914,9 @@ export function describeDeck(deck: Deck, mod?: CreatorMod): string[] {
   if (start.hand_size) lines.push(`${signedCount(start.hand_size, "card")} of hand size`);
   if (start.joker_slots) lines.push(`${signedCount(start.joker_slots, "Joker slot")}`);
   if (start.consumable_slots) lines.push(`${signedCount(start.consumable_slots, "consumable slot")}`);
-  if (start.suits?.length) lines.push(`Start with ${attention(joinAnd([...start.suits]))} only`);
+  if (start.suits?.length) lines.push(`Start with ${attention(joinAnd(start.suits.map((suit) => suitLabel(host, suit))))} only`);
   if (start.ranks?.length) {
-    const names = [...start.ranks].sort((a, b) => a - b).map((rank) => RANK_NAME[rank] ?? String(rank));
+    const names = orderedPool(start.ranks).map((rank) => rankLabel(host, rank));
     lines.push(`Ranks: ${attention(joinAnd(names))}`);
   }
   if (start.enhancement) {
@@ -908,7 +980,7 @@ export function finishTag(tag: Tag, mod?: CreatorMod): Tag {
   return tag;
 }
 
-export function artKind(mod: CreatorMod, key: string): "joker" | "consumable" | "deck" | "voucher" | "tag" | "blind" | "booster" | "enhancement" | "seal" | null {
+export function artKind(mod: CreatorMod, key: string): ArtKind | null {
   if (mod.jokers?.some((item) => item.key === key)) return "joker";
   if (mod.consumables?.some((item) => item.key === key)) return "consumable";
   if (mod.decks?.some((item) => item.key === key)) return "deck";
@@ -918,6 +990,8 @@ export function artKind(mod: CreatorMod, key: string): "joker" | "consumable" | 
   if (mod.boosters?.some((item) => item.key === key)) return "booster";
   if (mod.enhancements?.some((item) => item.key === key)) return "enhancement";
   if (mod.seals?.some((item) => item.key === key)) return "seal";
+  if (mod.suits?.some((item) => item.key === key)) return "suit";
+  if (mod.textures?.some((item) => item.key === key)) return "texture";
   return null;
 }
 
@@ -985,8 +1059,8 @@ function luaDeck(mod: CreatorMod, deck: Deck): string[] {
   ];
   if (start.suits?.length || start.ranks?.length) {
     const parts: string[] = [];
-    if (start.suits?.length) parts.push(`suits = { ${start.suits.map((suit) => luaString(suit)).join(", ")} }`);
-    if (start.ranks?.length) parts.push(`ranks = { ${[...start.ranks].sort((a, b) => a - b).map((rank) => luaString(rankObjectKey(rank))).join(", ")} }`);
+    if (start.suits?.length) parts.push(`suits = { ${start.suits.map((suit) => luaString(suitPoolKey(mod, suit))).join(", ")} }`);
+    if (start.ranks?.length) parts.push(`ranks = { ${orderedPool(start.ranks).map((rank) => luaString(rankPoolKey(mod, rank))).join(", ")} }`);
     lines.push(pad(1, `initial_deck = { ${parts.join(", ")} },`));
   }
   const needsApply = Boolean(start.enhancement) || start.vouchers.length > 0;
@@ -1151,8 +1225,8 @@ function luaChallenge(mod: CreatorMod, challenge: Challenge): string[] {
   const bannedTags = challenge.banned.tags.map((ref) => runtimeKey(mod.prefix, "tag", ref));
   const bannedBlinds = challenge.banned.blinds.map((ref) => runtimeKey(mod.prefix, "blind", ref));
   const deckParts = [`type = ${luaString("Challenge Deck")}`];
-  if (challenge.suits?.length) deckParts.push(`yes_suits = ${yesTable(challenge.suits.map((suit) => suitCardKey(suit)))}`);
-  if (challenge.ranks?.length) deckParts.push(`yes_ranks = ${yesTable([...challenge.ranks].sort((a, b) => a - b).map((rank) => rankCardKey(rank)))}`);
+  if (challenge.suits?.length) deckParts.push(`yes_suits = ${yesTable(challenge.suits.map((suit) => suitYesKey(mod, suit)))}`);
+  if (challenge.ranks?.length) deckParts.push(`yes_ranks = ${yesTable(orderedPool(challenge.ranks).map((rank) => rankYesKey(mod, rank)))}`);
   const lines = [
     "SMODS.Challenge {",
     pad(1, `key = ${luaString(challenge.key)},`),

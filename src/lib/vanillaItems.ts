@@ -40,10 +40,12 @@ export const ART_SIZE: Record<"card" | "chip", { px: number; py: number }> = {
   chip: { px: 34, py: 34 },
 };
 
-export type ArtKind = "joker" | "consumable" | "deck" | "voucher" | "tag" | "blind" | "booster" | "enhancement" | "seal";
+export type ArtKind = "joker" | "consumable" | "deck" | "voucher" | "tag" | "blind" | "booster" | "enhancement" | "seal" | "suit" | "texture";
 
 export function artSize(kind: ArtKind): { px: number; py: number } {
-  return kind === "tag" || kind === "blind" ? ART_SIZE.chip : ART_SIZE.card;
+  if (kind === "tag" || kind === "blind") return ART_SIZE.chip;
+  if (kind === "suit") return { px: 18, py: 18 };
+  return ART_SIZE.card;
 }
 
 /** Old plain-string enhancement/seal/edition values, and the game's own keys. */

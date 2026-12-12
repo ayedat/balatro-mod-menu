@@ -133,6 +133,8 @@
     <SuitRankPicker
       suits={deck.start.suits}
       ranks={deck.start.ranks}
+      modSuits={mod.suits}
+      modRanks={mod.ranks}
       onsuit={(suits) => { deck.start.suits = suits; touch(); }}
       onrank={(ranks) => { deck.start.ranks = ranks; touch(); }}
     />

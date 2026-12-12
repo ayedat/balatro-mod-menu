@@ -171,6 +171,8 @@
     <SuitRankPicker
       suits={challenge.suits}
       ranks={challenge.ranks}
+      modSuits={mod.suits}
+      modRanks={mod.ranks}
       onsuit={(suits) => { challenge.suits = suits; ondirty(); }}
       onrank={(ranks) => { challenge.ranks = ranks; ondirty(); }}
     />

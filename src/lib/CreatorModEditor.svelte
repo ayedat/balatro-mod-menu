@@ -17,6 +17,14 @@
   import DeckEditor from "./DeckEditor.svelte";
   import EditionCard from "./EditionCard.svelte";
   import EditionEditor from "./EditionEditor.svelte";
+  import RankCard from "./RankCard.svelte";
+  import RankEditor from "./RankEditor.svelte";
+  import SoundCard from "./SoundCard.svelte";
+  import SoundEditor from "./SoundEditor.svelte";
+  import SuitCard from "./SuitCard.svelte";
+  import SuitEditor from "./SuitEditor.svelte";
+  import TextureCard from "./TextureCard.svelte";
+  import TextureEditor from "./TextureEditor.svelte";
   import EnhancementCard from "./EnhancementCard.svelte";
   import EnhancementEditor from "./EnhancementEditor.svelte";
   import JokerCard from "./JokerCard.svelte";
@@ -39,8 +47,12 @@
     blankEnhancement,
     blankJoker,
     blankRarity,
+    blankRank,
     blankSeal,
+    blankSound,
+    blankSuit,
     blankTag,
+    blankTexture,
     blankVoucher,
     blindTemplateChoices,
     boosterTemplateChoices,
@@ -69,11 +81,15 @@
     newDeckFromTemplate,
     newEditionFromTemplate,
     newEnhancementFromTemplate,
+    newRankFromTemplate,
     newSealFromTemplate,
+    newSuitFromTemplate,
     newTagFromTemplate,
     newVoucherFromTemplate,
     parseSaveError,
+    rankTemplateChoices,
     sealTemplateChoices,
+    suitTemplateChoices,
     tagTemplateChoices,
     takenChallengeKeys,
     takenItemKeys,
@@ -96,7 +112,7 @@
   let { mod, status, onback, onsaved, onstatus, ondeleted }: Props = $props();
 
   let draft = $state(untrack(() => withCreatorDefaults(structuredClone($state.snapshot(mod)) as CreatorMod)));
-  let section = $state<"jokers" | "cards" | "types" | "rarities" | "decks" | "vouchers" | "challenges" | "tags" | "blinds" | "boosters" | "enhancements" | "seals" | "editions">("jokers");
+  let section = $state<"jokers" | "cards" | "types" | "rarities" | "decks" | "vouchers" | "challenges" | "tags" | "blinds" | "boosters" | "enhancements" | "seals" | "editions" | "suits" | "sounds" | "textures">("jokers");
   let jokerIndex = $state<number | null>(null);
   let cardIndex = $state<number | null>(null);
   let typeIndex = $state<number | null>(null);
@@ -110,6 +126,10 @@
   let enhancementIndex = $state<number | null>(null);
   let sealIndex = $state<number | null>(null);
   let editionIndex = $state<number | null>(null);
+  let suitIndex = $state<number | null>(null);
+  let rankIndex = $state<number | null>(null);
+  let soundIndex = $state<number | null>(null);
+  let textureIndex = $state<number | null>(null);
   let fieldError = $state<FieldError | null>(null);
   let saveState = $state<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   let busy = $state<string | null>(null);
@@ -125,6 +145,8 @@
   let pickingEnhancements = $state(false);
   let pickingSeals = $state(false);
   let pickingEditions = $state(false);
+  let pickingSuits = $state(false);
+  let pickingRanks = $state(false);
   let codeOpen = $state(false);
   let codeBusy = $state(false);
   let code = $state<CreatorBuild | null>(null);
@@ -143,6 +165,8 @@
   const enhancementTemplates = enhancementTemplateChoices();
   const sealTemplates = sealTemplateChoices();
   const editionTemplates = editionTemplateChoices();
+  const suitTemplates = suitTemplateChoices();
+  const rankTemplates = rankTemplateChoices();
 
   const editing = $derived(jokerIndex !== null ? draft.jokers[jokerIndex] : null);
   const editingCard = $derived(cardIndex !== null ? draft.consumables[cardIndex] : null);
@@ -157,6 +181,10 @@
   const editingEnhancement = $derived(enhancementIndex !== null ? draft.enhancements[enhancementIndex] : null);
   const editingSeal = $derived(sealIndex !== null ? draft.seals[sealIndex] : null);
   const editingEdition = $derived(editionIndex !== null ? draft.editions[editionIndex] : null);
+  const editingSuit = $derived(suitIndex !== null ? draft.suits[suitIndex] : null);
+  const editingRank = $derived(rankIndex !== null ? draft.ranks[rankIndex] : null);
+  const editingSound = $derived(soundIndex !== null ? draft.sounds[soundIndex] : null);
+  const editingTexture = $derived(textureIndex !== null ? draft.textures[textureIndex] : null);
   const installed = $derived(!!status?.installed);
   const outdated = $derived(!!status?.installed && !!status?.outdated);
 
@@ -301,6 +329,33 @@
         if (!local || local.key !== remote.key) return;
         if (local.description_auto) local.description = remote.description;
       });
+      saved.suits?.forEach((remote, i) => {
+        const local = draft.suits[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_icon = remote.has_icon;
+        local.lc_colour = remote.lc_colour;
+        local.hc_colour = remote.hc_colour;
+      });
+      saved.ranks?.forEach((remote, i) => {
+        const local = draft.ranks[i];
+        if (!local || local.key !== remote.key) return;
+        local.after = remote.after;
+        local.nominal = remote.nominal;
+      });
+      saved.sounds?.forEach((remote, i) => {
+        const local = draft.sounds[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_file = remote.has_file;
+        local.volume = remote.volume;
+        local.pitch = remote.pitch;
+      });
+      saved.textures?.forEach((remote, i) => {
+        const local = draft.textures[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.x = remote.x;
+        local.y = remote.y;
+      });
       fieldError = null;
       saveState = "saved";
       onsaved(structuredClone($state.snapshot(draft)) as CreatorMod);
@@ -353,6 +408,8 @@
       ...(draft.boosters ?? []).map((booster) => ({ key: booster.key, has: booster.has_art })),
       ...(draft.enhancements ?? []).map((card) => ({ key: card.key, has: card.has_art })),
       ...(draft.seals ?? []).map((seal) => ({ key: seal.key, has: seal.has_art })),
+      ...(draft.suits ?? []).map((suit) => ({ key: suit.key, has: suit.has_icon })),
+      ...(draft.textures ?? []).map((patch) => ({ key: patch.key, has: patch.has_art })),
     ];
     const signature = wanted.map((item) => `${item.key}:${item.has ? 1 : 0}`).join("|");
     void signature;
@@ -393,12 +450,12 @@
     if (!fieldError?.message) return null;
     if (!fieldError.field) return fieldError.message;
     if (["name", "author", "description", "version", "prefix", "badge_colour"].includes(fieldError.field)) return null;
-    if (/^(jokers|consumables|rarities|consumable_types|decks|vouchers|challenges|tags|blinds|boosters|enhancements|seals|editions)\[\d+\]/.test(fieldError.field)) return null;
+    if (/^(jokers|consumables|rarities|consumable_types|decks|vouchers|challenges|tags|blinds|boosters|enhancements|seals|editions|suits|ranks|sounds|textures)\[\d+\]/.test(fieldError.field)) return null;
     return fieldError.message;
   });
 
   function focusItem(
-    kind: "joker" | "card" | "type" | "rarity" | "deck" | "voucher" | "challenge" | "tag" | "blind" | "booster" | "enhancement" | "seal" | "edition",
+    kind: "joker" | "card" | "type" | "rarity" | "deck" | "voucher" | "challenge" | "tag" | "blind" | "booster" | "enhancement" | "seal" | "edition" | "suit" | "rank" | "sound" | "texture",
     index: number | null,
   ) {
     jokerIndex = kind === "joker" ? index : null;
@@ -414,6 +471,10 @@
     enhancementIndex = kind === "enhancement" ? index : null;
     sealIndex = kind === "seal" ? index : null;
     editionIndex = kind === "edition" ? index : null;
+    suitIndex = kind === "suit" ? index : null;
+    rankIndex = kind === "rank" ? index : null;
+    soundIndex = kind === "sound" ? index : null;
+    textureIndex = kind === "texture" ? index : null;
   }
 
   function addJoker(templateId: string | null) {
@@ -568,6 +629,42 @@
     markDirty();
   }
 
+  function addSuit(templateId: string | null) {
+    const suit = templateId ? newSuitFromTemplate(templateId, takenItemKeys(draft)) : blankSuit(takenItemKeys(draft));
+    if (!suit) return;
+    draft.suits = [...(draft.suits ?? []), suit];
+    section = "suits";
+    focusItem("suit", draft.suits.length - 1);
+    pickingSuits = false;
+    markDirty();
+  }
+
+  function addRank(templateId: string | null) {
+    const rank = templateId ? newRankFromTemplate(templateId, takenItemKeys(draft)) : blankRank(takenItemKeys(draft));
+    if (!rank) return;
+    draft.ranks = [...(draft.ranks ?? []), rank];
+    section = "suits";
+    focusItem("rank", draft.ranks.length - 1);
+    pickingRanks = false;
+    markDirty();
+  }
+
+  function addSound() {
+    const sound = blankSound(takenItemKeys(draft));
+    draft.sounds = [...(draft.sounds ?? []), sound];
+    section = "sounds";
+    focusItem("sound", draft.sounds.length - 1);
+    markDirty();
+  }
+
+  function addTexture() {
+    const patch = blankTexture(takenItemKeys(draft));
+    draft.textures = [...(draft.textures ?? []), patch];
+    section = "textures";
+    focusItem("texture", draft.textures.length - 1);
+    markDirty();
+  }
+
   function addEdition(templateId: string | null) {
     const edition = templateId ? newEditionFromTemplate(templateId, takenItemKeys(draft)) : blankEdition(takenItemKeys(draft));
     if (!edition) return;
@@ -604,6 +701,30 @@
   function removeEdition(index: number) {
     draft.editions = draft.editions.filter((_, i) => i !== index);
     editionIndex = null;
+    markDirty();
+  }
+
+  function removeSuit(index: number) {
+    draft.suits = draft.suits.filter((_, i) => i !== index);
+    suitIndex = null;
+    markDirty();
+  }
+
+  function removeRank(index: number) {
+    draft.ranks = draft.ranks.filter((_, i) => i !== index);
+    rankIndex = null;
+    markDirty();
+  }
+
+  function removeSound(index: number) {
+    draft.sounds = draft.sounds.filter((_, i) => i !== index);
+    soundIndex = null;
+    markDirty();
+  }
+
+  function removeTexture(index: number) {
+    draft.textures = draft.textures.filter((_, i) => i !== index);
+    textureIndex = null;
     markDirty();
   }
 
@@ -932,6 +1053,57 @@
       onremove={() => removeEdition(editionIndex ?? 0)}
       onback={() => (editionIndex = null)}
     />
+  {:else if editingSuit && suitIndex !== null}
+    <SuitEditor
+      modId={draft.id}
+      index={suitIndex}
+      suit={editingSuit}
+      artUrl={art[editingSuit.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingSuit.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeSuit(suitIndex ?? 0)}
+      onback={() => (suitIndex = null)}
+    />
+  {:else if editingRank && rankIndex !== null}
+    <RankEditor
+      mod={draft}
+      index={rankIndex}
+      rank={editingRank}
+      {fieldError}
+      ondirty={markDirty}
+      onrename={renameArt}
+      onremove={() => removeRank(rankIndex ?? 0)}
+      onback={() => (rankIndex = null)}
+    />
+  {:else if editingSound && soundIndex !== null}
+    <SoundEditor
+      modId={draft.id}
+      index={soundIndex}
+      sound={editingSound}
+      {fieldError}
+      ondirty={markDirty}
+      onrename={renameArt}
+      onsave={flush}
+      onremove={() => removeSound(soundIndex ?? 0)}
+      onback={() => (soundIndex = null)}
+    />
+  {:else if editingTexture && textureIndex !== null}
+    <TextureEditor
+      modId={draft.id}
+      index={textureIndex}
+      patch={editingTexture}
+      artUrl={art[editingTexture.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingTexture.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeTexture(textureIndex ?? 0)}
+      onback={() => (textureIndex = null)}
+    />
   {:else}
     <section class="section-card" aria-labelledby="mod-fields">
       <h3 id="mod-fields" class="section-title">Mod</h3>
@@ -1075,6 +1247,15 @@
       </button>
       <button type="button" class="segment" role="tab" aria-selected={section === "editions"} onclick={() => (section = "editions")}>
         Editions <span class="count">{draft.editions.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "suits"} onclick={() => (section = "suits")}>
+        Suits & ranks <span class="count">{draft.suits.length + draft.ranks.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "sounds"} onclick={() => (section = "sounds")}>
+        Sounds <span class="count">{draft.sounds.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "textures"} onclick={() => (section = "textures")}>
+        Textures <span class="count">{draft.textures.length}</span>
       </button>
     </div>
 
@@ -1412,6 +1593,109 @@
           </ul>
         {/if}
       </section>
+    {:else if section === "suits"}
+      <section aria-labelledby="suit-grid">
+        <div class="section-head">
+          <h3 id="suit-grid" class="section-title">{draft.suits.length} suit{draft.suits.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingSuits = true)}>
+            <Icon name="plus" size={16} /> New suit
+          </button>
+        </div>
+        {#if draft.suits.length === 0}
+          <p class="empty">No suits yet. A suit is a colour and a glyph, and the mod draws the faces.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.suits as suit, i (suit.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {suit.name}" onclick={() => focusItem("suit", i)}></button>
+                  <div aria-hidden="true">
+                    <SuitCard {suit} iconUrl={art[suit.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("suits", i)}<p class="field-error" role="alert">{itemError("suits", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+      <section aria-labelledby="rank-grid">
+        <div class="section-head">
+          <h3 id="rank-grid" class="section-title">{draft.ranks.length} rank{draft.ranks.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingRanks = true)}>
+            <Icon name="plus" size={16} /> New rank
+          </button>
+        </div>
+        {#if draft.ranks.length === 0}
+          <p class="empty">No ranks yet. A rank sits in the straight after another rank.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.ranks as rank, i (rank.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {rank.name}" onclick={() => focusItem("rank", i)}></button>
+                  <div aria-hidden="true">
+                    <RankCard {rank} compact />
+                  </div>
+                </div>
+                {#if itemError("ranks", i)}<p class="field-error" role="alert">{itemError("ranks", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "sounds"}
+      <section aria-labelledby="sound-grid">
+        <div class="section-head">
+          <h3 id="sound-grid" class="section-title">{draft.sounds.length} sound{draft.sounds.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={addSound}>
+            <Icon name="plus" size={16} /> New sound
+          </button>
+        </div>
+        {#if draft.sounds.length === 0}
+          <p class="empty">No sounds yet. Replace a game sound, or add music for the shop, a boss, or the menu.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.sounds as sound, i (sound.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {sound.name}" onclick={() => focusItem("sound", i)}></button>
+                  <div aria-hidden="true">
+                    <SoundCard {sound} compact />
+                  </div>
+                </div>
+                {#if itemError("sounds", i)}<p class="field-error" role="alert">{itemError("sounds", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "textures"}
+      <section aria-labelledby="texture-grid">
+        <div class="section-head">
+          <h3 id="texture-grid" class="section-title">{draft.textures.length} texture{draft.textures.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={addTexture}>
+            <Icon name="plus" size={16} /> New texture
+          </button>
+        </div>
+        {#if draft.textures.length === 0}
+          <p class="empty">No texture patches yet. Pick a cell on a game atlas and replace that sprite.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.textures as patch, i (patch.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {patch.atlas} {patch.x}, {patch.y}" onclick={() => focusItem("texture", i)}></button>
+                  <div aria-hidden="true">
+                    <TextureCard {patch} artUrl={art[patch.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("textures", i)}<p class="field-error" role="alert">{itemError("textures", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     {/if}
   {/if}
 </div>
@@ -1694,6 +1978,56 @@
         </button>
         {#each editionTemplates as template (template.id)}
           <button type="button" class="choice" onclick={() => addEdition(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingSuits}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingSuits = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-suit-title" use:modal={{ onclose: () => (pickingSuits = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-suit-title">New suit</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingSuits = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addSuit(null)}>
+          <strong>Blank</strong>
+          <span>An empty suit you fill in yourself</span>
+        </button>
+        {#each suitTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addSuit(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingRanks}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingRanks = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-rank-title" use:modal={{ onclose: () => (pickingRanks = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-rank-title">New rank</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingRanks = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addRank(null)}>
+          <strong>Blank</strong>
+          <span>An empty rank you fill in yourself</span>
+        </button>
+        {#each rankTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addRank(template.id)}>
             <strong>{template.name}</strong>
             <span>{template.blurb}</span>
           </button>
