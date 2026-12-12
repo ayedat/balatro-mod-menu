@@ -67,6 +67,11 @@
     font-weight: 700;
   }
 
+  .inactive {
+    color: var(--muted);
+    font-weight: 650;
+  }
+
   .xmult {
     color: #fff;
     background: #e5484d;

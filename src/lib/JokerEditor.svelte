@@ -1,16 +1,30 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import ArtEditor from "./ArtEditor.svelte";
   import BalatroText from "./BalatroText.svelte";
   import Icon from "./Icon.svelte";
   import JokerCard from "./JokerCard.svelte";
   import RuleBuilder from "./RuleBuilder.svelte";
-  import { RARITIES, TAG_HELP, describeJoker, type FieldError } from "./creator";
-  import type { CustomJoker, Rule } from "./types";
+  import {
+    RARITIES,
+    STAT_LABEL,
+    TAG_HELP,
+    defaultCounter,
+    describeJoker,
+    isVanillaRarity,
+    jokerPreviewLines,
+    rarityInfo,
+    statsUsedByRules,
+    syncStored,
+    type FieldError,
+  } from "./creator";
+  import type { CustomJoker, CustomRarity, Rule } from "./types";
 
   interface Props {
     modId: string;
     index: number;
     joker: CustomJoker;
+    rarities?: CustomRarity[];
     artUrl: string | null;
     fieldError: FieldError | null;
     ondirty: () => void;
@@ -24,6 +38,7 @@
     modId,
     index,
     joker,
+    rarities = [],
     artUrl,
     fieldError,
     ondirty,
@@ -47,9 +62,25 @@
   const rulesError = $derived(err("rules"));
   const descriptionError = $derived(err("description"));
   const placeholderError = $derived(err("placeholder") ?? err("placeholder.bg") ?? err("placeholder.fg") ?? err("placeholder.glyph"));
-  const lines = $derived(joker.description_auto ? describeJoker(joker) : joker.description);
+  const storedError = $derived(err("stored") ?? err("stored.chips") ?? err("stored.mult") ?? err("stored.xmult") ?? err("stored.dollars"));
+  const lines = $derived(jokerPreviewLines(joker));
+  const counters = $derived(statsUsedByRules(joker.rules));
+  const selectedRarity = $derived(rarityInfo(joker.rarity, rarities));
+
+  onMount(() => {
+    const missing = statsUsedByRules(joker.rules).some((stat) => joker.stored?.[stat] == null);
+    if (!missing) return;
+    syncStored(joker);
+    if (joker.description_auto) joker.description = describeJoker(joker);
+    ondirty();
+  });
+
+  function rarityValue(rarity: CustomJoker["rarity"]): string {
+    return isVanillaRarity(rarity) ? `vanilla:${rarity}` : `custom:${rarity}`;
+  }
 
   function touch() {
+    syncStored(joker);
     if (joker.description_auto) joker.description = describeJoker(joker);
     ondirty();
   }
@@ -81,7 +112,7 @@
 
   <div class="layout">
     <div class="preview">
-      <JokerCard {joker} {artUrl} />
+      <JokerCard {joker} {artUrl} {rarities} />
     </div>
 
     <div class="form">
@@ -116,24 +147,35 @@
                 ondirty();
               }}
             />
-            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Set when the joker is created.</span>
+            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Unique across this mod's jokers and cards.</span>
             {#if keyError}<span class="field-error" id="joker-key-error-{index}" role="alert">{keyError}</span>{/if}
           </label>
           <label class="field">
             <span class="field-label">Rarity</span>
-            <select
-              value={joker.rarity}
-              aria-invalid={rarityError ? true : undefined}
-              onchange={(e) => {
-                const n = Number(e.currentTarget.value);
-                if (n === 1 || n === 2 || n === 3 || n === 4) joker.rarity = n;
-                touch();
-              }}
-            >
-              {#each RARITIES as rarity (rarity.id)}
-                <option value={rarity.id}>{rarity.label}</option>
-              {/each}
-            </select>
+            <span class="rarity-pick">
+              <span class="swatch" style:background={selectedRarity.colour} aria-hidden="true"></span>
+              <select
+                value={rarityValue(joker.rarity)}
+                aria-invalid={rarityError ? true : undefined}
+                onchange={(e) => {
+                  const raw = e.currentTarget.value;
+                  if (raw.startsWith("vanilla:")) {
+                    const n = Number(raw.slice("vanilla:".length));
+                    if (n === 1 || n === 2 || n === 3 || n === 4) joker.rarity = n;
+                  } else if (raw.startsWith("custom:")) {
+                    joker.rarity = raw.slice("custom:".length);
+                  }
+                  touch();
+                }}
+              >
+                {#each RARITIES as rarity (rarity.id)}
+                  <option value="vanilla:{rarity.id}">{rarity.label}</option>
+                {/each}
+                {#each rarities as rarity (rarity.key)}
+                  <option value="custom:{rarity.key}">{rarity.name}</option>
+                {/each}
+              </select>
+            </span>
             {#if rarityError}<span class="field-error" role="alert">{rarityError}</span>{/if}
           </label>
           <label class="field">
@@ -167,7 +209,7 @@
       <section class="section-card" aria-labelledby="art-{index}">
         <h3 id="art-{index}" class="section-title">Art</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
-        <ArtEditor {modId} {joker} {artUrl} {onart} {ondirty} />
+        <ArtEditor {modId} item={joker} {artUrl} {onart} {ondirty} />
       </section>
 
       <section class="section-card" aria-labelledby="effects-{index}">
@@ -177,6 +219,31 @@
         {/if}
         {#if rulesError}<p class="field-error" role="alert">{rulesError}</p>{/if}
         <RuleBuilder rules={joker.rules} onchange={setRules} />
+        {#if counters.length}
+          <fieldset class="counters">
+            <legend class="field-label">Counters</legend>
+            <p class="hint">Starting value for each counter these effects use. X Mult starts at 1. The card preview shows that number on the Currently line.</p>
+            {#if storedError}<p class="field-error" role="alert">{storedError}</p>{/if}
+            <div class="grid">
+              {#each counters as stat (stat)}
+                <label class="field">
+                  <span class="field-label">Starting {STAT_LABEL[stat]}</span>
+                  <input
+                    type="number"
+                    step={stat === "xmult" ? "0.05" : "1"}
+                    aria-label="Starting {STAT_LABEL[stat]}"
+                    value={joker.stored[stat] ?? defaultCounter(stat)}
+                    oninput={(e) => {
+                      const n = Number(e.currentTarget.value);
+                      joker.stored[stat] = Number.isFinite(n) ? n : defaultCounter(stat);
+                      touch();
+                    }}
+                  />
+                </label>
+              {/each}
+            </div>
+          </fieldset>
+        {/if}
       </section>
 
       <section class="section-card" aria-labelledby="desc-{index}">
@@ -222,7 +289,7 @@
           </label>
           <details class="cheat">
             <summary>Colour tags</summary>
-            <p class="hint">#1# is the game's probability. #2#, #3#, and so on are the odds of each chance, in order.</p>
+            <p class="hint">#1# is the game's probability. Each chance uses the next number, in order. After those, counters fill chips, mult, X Mult, then dollars.</p>
             <ul>
               {#each TAG_HELP as item (item.tag)}
                 <li>
@@ -335,11 +402,38 @@
     color: var(--text-2);
   }
 
-  .flags {
+  .flags,
+  .counters {
     border: none;
     padding: 0;
     margin: 0;
     flex-wrap: wrap;
+  }
+
+  .counters {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+  }
+
+  .rarity-pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rarity-pick select {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 99px;
+    border: 1px solid var(--line-hi);
+    flex: none;
   }
 
   .flags label {

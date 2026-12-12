@@ -309,14 +309,41 @@ export interface CreatorMod {
   prefix: string;
   badge_colour: string;
   jokers: CustomJoker[];
+  rarities: CustomRarity[];
+  consumable_types: CustomConsumableType[];
+  consumables: CustomConsumable[];
   created_at: number;
   updated_at: number;
+}
+
+export interface CustomRarity {
+  key: string;
+  name: string;
+  badge_colour: string;
+  weight: number;
+}
+
+export interface CustomConsumableType {
+  key: string;
+  name: string;
+  primary_colour: string;
+  secondary_colour: string;
+  shop_rate: number;
+}
+
+export type Stat = "chips" | "mult" | "xmult" | "dollars";
+
+export interface StoredCounters {
+  chips: number | null;
+  mult: number | null;
+  xmult: number | null;
+  dollars: number | null;
 }
 
 export interface CustomJoker {
   key: string;
   name: string;
-  rarity: 1 | 2 | 3 | 4;
+  rarity: 1 | 2 | 3 | 4 | string;
   cost: number;
   blueprint_compat: boolean;
   eternal_compat: boolean;
@@ -326,6 +353,35 @@ export interface CustomJoker {
   placeholder: { bg: string; fg: string; glyph: string };
   has_art: boolean;
   rules: Rule[];
+  stored: StoredCounters;
+}
+
+export type Enhancement = "bonus" | "mult" | "wild" | "glass" | "steel" | "stone" | "gold" | "lucky";
+
+export type Action =
+  | { kind: "enhance"; enhancement: Enhancement }
+  | { kind: "set_suit"; suit: "Spades" | "Hearts" | "Clubs" | "Diamonds" }
+  | { kind: "rank_up"; amount: number }
+  | { kind: "add_seal"; seal: "Gold" | "Red" | "Blue" | "Purple" }
+  | { kind: "add_edition"; edition: "foil" | "holo" | "polychrome"; target: "selected" | "random_joker" }
+  | { kind: "destroy_selected" }
+  | { kind: "copy_selected"; copies: number }
+  | { kind: "money"; amount: number }
+  | { kind: "double_money"; max: number }
+  | { kind: "level_up_hand"; hand: PokerHand | "most_played"; levels: number }
+  | { kind: "create"; set: "Tarot" | "Planet" | "Spectral" | "Joker" | string; count: number };
+
+export interface CustomConsumable {
+  key: string;
+  name: string;
+  set: "Tarot" | "Planet" | "Spectral" | string;
+  cost: number;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  select: { min: number; max: number };
+  actions: Action[];
 }
 
 export interface Rule {
@@ -335,6 +391,7 @@ export interface Rule {
 }
 
 export type Trigger =
+  | "before_scoring"
   | "hand_scored"
   | "card_scored"
   | "card_held"
@@ -371,7 +428,10 @@ export type Effect =
   | { kind: "mult"; amount: number }
   | { kind: "xmult"; amount: number }
   | { kind: "dollars"; amount: number }
-  | { kind: "repetitions"; amount: number };
+  | { kind: "repetitions"; amount: number }
+  | { kind: "grow"; stat: Stat; amount: number }
+  | { kind: "reset"; stat: Stat }
+  | { kind: "give_stored"; stat: Stat };
 
 export interface CreatorBuild {
   main_lua: string;

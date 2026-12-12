@@ -4,18 +4,21 @@
     EFFECT_LABEL,
     POKER_HANDS,
     RANKS,
+    STATS,
+    STAT_LABEL,
     SUITS,
     TRIGGERS,
     coerceRule,
     defaultCondition,
     defaultEffect,
+    effectStats,
     emptyRule,
     rankShort,
     triggerSpec,
     type ConditionKind,
     type EffectKind,
   } from "./creator";
-  import type { Condition, Effect, Rule, Trigger } from "./types";
+  import type { Condition, Effect, Rule, Stat, Trigger } from "./types";
 
   interface Props {
     rules: Rule[];
@@ -74,14 +77,37 @@
     });
   }
 
+  function hasAmount(effect: Effect): effect is Extract<Effect, { amount: number }> {
+    return effect.kind !== "reset" && effect.kind !== "give_stored";
+  }
+
+  function isCounterEffect(effect: Effect): effect is Extract<Effect, { kind: "grow" | "reset" | "give_stored" }> {
+    return effect.kind === "grow" || effect.kind === "reset" || effect.kind === "give_stored";
+  }
+
   function setEffectKind(ruleIndex: number, effectIndex: number, kind: EffectKind) {
     update((next) => {
+      const trigger = next[ruleIndex].trigger;
       const current = next[ruleIndex].effects[effectIndex];
-      const fresh = defaultEffect(kind);
-      if (kind === "repetitions") fresh.amount = Math.min(10, Math.max(1, Math.round(current.amount) || 1));
-      else if (kind === "xmult") fresh.amount = current.amount > 0 ? current.amount : 2;
-      else fresh.amount = Number.isFinite(current.amount) ? current.amount : fresh.amount;
+      const fresh = defaultEffect(kind, trigger);
+      if (hasAmount(fresh) && hasAmount(current) && Number.isFinite(current.amount)) {
+        if (fresh.kind === "repetitions") fresh.amount = Math.min(10, Math.max(1, Math.round(current.amount) || 1));
+        else if (fresh.kind === "xmult") fresh.amount = current.amount > 0 ? current.amount : 2;
+        else fresh.amount = current.amount;
+      }
+      if (isCounterEffect(fresh) && isCounterEffect(current) && effectStats(trigger, fresh.kind).includes(current.stat)) {
+        fresh.stat = current.stat;
+      }
       next[ruleIndex].effects[effectIndex] = fresh;
+    });
+  }
+
+  function setEffectStat(ruleIndex: number, effectIndex: number, stat: Stat) {
+    update((next) => {
+      const effect = next[ruleIndex].effects[effectIndex];
+      if (effect.kind === "grow" || effect.kind === "reset" || effect.kind === "give_stored") {
+        next[ruleIndex].effects[effectIndex] = { ...effect, stat };
+      }
     });
   }
 
@@ -270,20 +296,34 @@
                 <option value={kind}>{EFFECT_LABEL[kind]}</option>
               {/each}
             </select>
-            <input
-              class="tiny"
-              type="number"
-              aria-label="Amount"
-              min={effect.kind === "repetitions" ? 1 : effect.kind === "xmult" ? 0.1 : undefined}
-              max={effect.kind === "repetitions" ? 10 : undefined}
-              step={effect.kind === "xmult" ? 0.1 : 1}
-              value={effect.amount}
-              oninput={(e) =>
-                patchEffect(ri, ei, {
-                  ...effect,
-                  amount: readNumber(e.currentTarget.value, effect.amount),
-                })}
-            />
+            {#if effect.kind === "grow" || effect.kind === "reset" || effect.kind === "give_stored"}
+              {@const stats = effect.kind === "give_stored" ? effectStats(rule.trigger, effect.kind) : STATS}
+              <select
+                aria-label="Counter"
+                value={effect.stat}
+                onchange={(e) => setEffectStat(ri, ei, e.currentTarget.value as Stat)}
+              >
+                {#each stats as stat (stat)}
+                  <option value={stat}>{STAT_LABEL[stat]}</option>
+                {/each}
+              </select>
+            {/if}
+            {#if effect.kind !== "reset" && effect.kind !== "give_stored"}
+              <input
+                class="tiny"
+                type="number"
+                aria-label="Amount"
+                min={effect.kind === "repetitions" ? 1 : effect.kind === "xmult" ? 0.1 : undefined}
+                max={effect.kind === "repetitions" ? 10 : undefined}
+                step={effect.kind === "xmult" || effect.kind === "grow" ? 0.05 : 1}
+                value={effect.amount}
+                oninput={(e) =>
+                  patchEffect(ri, ei, {
+                    ...effect,
+                    amount: readNumber(e.currentTarget.value, effect.amount),
+                  })}
+              />
+            {/if}
             <button
               type="button"
               class="btn ghost sm icon-only"
