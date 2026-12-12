@@ -4,8 +4,11 @@ use std::collections::HashSet;
 
 use super::lua::{Buf, emit_loc_text, format_number, lua_amount, lua_quote};
 use super::{
-    Action, CreatorMod, CustomConsumable, EditionTarget, LevelHand, Result, check_display_name,
-    check_key, field_err, has_control, normalise_hex,
+    Action, CreatorMod, CustomConsumable, EditionTarget, LevelHand, NameBook, Result,
+    book_edition_label, book_enhancement_label, book_seal_label, check_display_name,
+    check_edition_pick, check_enhancement_pick, check_key, check_seal_pick, edition_set_arg,
+    enhancement_center_key, field_err, has_control, lua_center, normalise_hex, seal_set_arg,
+    trim_edition_pick, trim_enhancement_pick, trim_seal_pick,
 };
 
 const VANILLA_SETS: [&str; 3] = ["Tarot", "Planet", "Spectral"];
@@ -24,6 +27,7 @@ pub(super) fn normalise_consumable(
     c: &mut CustomConsumable,
     seen: &mut HashSet<String>,
     type_keys: &HashSet<String>,
+    names: &NameBook,
 ) -> Result<()> {
     let p = format!("consumables[{i}]");
     c.key = c.key.trim().to_string();
@@ -82,7 +86,7 @@ pub(super) fn normalise_consumable(
         ));
     }
     if c.description_auto {
-        c.description = auto_consumable_description(c);
+        c.description = auto_consumable_description(c, names);
     }
     if c.description.len() > 200 {
         return Err(field_err(&format!("{p}.description"), "too many lines"));
@@ -106,6 +110,12 @@ fn normalise_action(
     type_keys: &HashSet<String>,
 ) -> Result<()> {
     let ap = format!("{p}.actions[{ai}]");
+    match action {
+        Action::Enhance { enhancement } => trim_enhancement_pick(enhancement),
+        Action::AddSeal { seal } => trim_seal_pick(seal),
+        Action::AddEdition { edition, .. } => trim_edition_pick(edition),
+        _ => {}
+    }
     match action {
         Action::RankUp { amount } if !(1..=12).contains(amount) => {
             return Err(field_err(&format!("{ap}.amount"), "must be 1..12"));
@@ -150,16 +160,40 @@ fn normalise_action(
     Ok(())
 }
 
-fn auto_consumable_description(c: &CustomConsumable) -> Vec<String> {
-    c.actions.iter().map(|a| describe_action(c, a)).collect()
+fn auto_consumable_description(c: &CustomConsumable, names: &NameBook) -> Vec<String> {
+    c.actions
+        .iter()
+        .map(|a| describe_action(c, a, names))
+        .collect()
 }
 
-fn describe_action(c: &CustomConsumable, a: &Action) -> String {
+pub(super) fn check_consumable_refs(m: &CreatorMod) -> Result<()> {
+    for (i, c) in m.consumables.iter().enumerate() {
+        for (ai, action) in c.actions.iter().enumerate() {
+            let p = format!("consumables[{i}].actions[{ai}]");
+            match action {
+                Action::Enhance { enhancement } => {
+                    check_enhancement_pick(&format!("{p}.enhancement"), enhancement, m)?;
+                }
+                Action::AddSeal { seal } => {
+                    check_seal_pick(&format!("{p}.seal"), seal, m)?;
+                }
+                Action::AddEdition { edition, .. } => {
+                    check_edition_pick(&format!("{p}.edition"), edition, m)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn describe_action(c: &CustomConsumable, a: &Action, names: &NameBook) -> String {
     let n = c.select.max;
     match a {
         Action::Enhance { enhancement } => format!(
             "Enhances up to {{C:attention}}{n}{{}} selected cards to {{C:attention}}{}{{}}",
-            enhancement.display_name(n != 1)
+            book_enhancement_label(names, enhancement, n != 1)
         ),
         Action::SetSuit { suit } => format!(
             "Converts up to {{C:attention}}{n}{{}} selected cards to {{C:attention}}{}{{}}",
@@ -170,16 +204,16 @@ fn describe_action(c: &CustomConsumable, a: &Action) -> String {
         ),
         Action::AddSeal { seal } => format!(
             "Adds a {{C:attention}}{} Seal{{}} to up to {{C:attention}}{n}{{}} selected cards",
-            seal.as_str()
+            book_seal_label(names, seal)
         ),
         Action::AddEdition { edition, target } => match target {
             EditionTarget::Selected => format!(
                 "Adds {{C:attention}}{}{{}} to up to {{C:attention}}{n}{{}} selected cards",
-                edition.display_name()
+                book_edition_label(names, edition)
             ),
             EditionTarget::RandomJoker => format!(
                 "Adds {{C:attention}}{}{{}} to a random Joker",
-                edition.display_name()
+                book_edition_label(names, edition)
             ),
         },
         Action::DestroySelected => {
@@ -315,7 +349,7 @@ fn emit_use(buf: &mut Buf, m: &CreatorMod, c: &CustomConsumable) {
     }
     emit_event(buf, "0.15", |buf| {
         for action in &c.actions {
-            emit_action(buf, 4, action, &seed);
+            emit_action(buf, 4, m, action, &seed);
         }
     });
     if consumable_needs_flip(c) {
@@ -345,14 +379,12 @@ fn emit_event(buf: &mut Buf, delay: &str, body: impl FnOnce(&mut Buf)) {
     buf.line(2, "}))");
 }
 
-fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
+fn emit_action(buf: &mut Buf, indent: usize, m: &CreatorMod, action: &Action, seed: &str) {
     match action {
         Action::Enhance { enhancement } => {
+            let center = lua_center(&enhancement_center_key(m, enhancement));
             emit_for_selected(buf, indent, |buf, at| {
-                buf.line(
-                    at,
-                    &format!("c:set_ability(G.P_CENTERS.{})", enhancement.center_key()),
-                );
+                buf.line(at, &format!("c:set_ability({center})"));
             });
         }
         Action::SetSuit { suit } => {
@@ -369,17 +401,16 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
             });
         }
         Action::AddSeal { seal } => {
+            let arg = seal_set_arg(m, seal);
             emit_for_selected(buf, indent, |buf, at| {
-                buf.line(
-                    at,
-                    &format!("c:set_seal({}, nil, true)", lua_quote(seal.as_str())),
-                );
+                buf.line(at, &format!("c:set_seal({arg}, nil, true)"));
             });
         }
         Action::AddEdition { edition, target } => match target {
             EditionTarget::Selected => {
+                let arg = edition_set_arg(m, edition);
                 emit_for_selected(buf, indent, |buf, at| {
-                    buf.line(at, &format!("c:set_edition({}, true)", edition.lua_table()));
+                    buf.line(at, &format!("c:set_edition({arg}, true)"));
                 });
             }
             EditionTarget::RandomJoker => {
@@ -396,10 +427,8 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
                     ),
                 );
                 buf.line(indent + 2, "if j then");
-                buf.line(
-                    indent + 3,
-                    &format!("j:set_edition({}, true)", edition.lua_table()),
-                );
+                let arg = edition_set_arg(m, edition);
+                buf.line(indent + 3, &format!("j:set_edition({arg}, true)"));
                 buf.line(indent + 3, "j:juice_up(0.3, 0.5)");
                 buf.line(indent + 2, "end");
                 buf.line(indent + 1, "end");
