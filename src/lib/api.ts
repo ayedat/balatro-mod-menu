@@ -17,6 +17,11 @@ import type {
   PackReport,
   Profile,
   ProfilesInfo,
+  CreatorBuild,
+  CreatorExport,
+  CreatorInstall,
+  CreatorMod,
+  CreatorStatus,
   RestoreOptions,
   RestoreReport,
   Settings,
@@ -188,6 +193,17 @@ export const api = {
   runDiagnostics: (lovelyLatest?: string | null) =>
     call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),
   cleanDuplicateLovely: () => call<LovelyStatus>("clean_duplicate_lovely"),
+  creatorList: () => call<CreatorMod[]>("creator_list"),
+  creatorSave: (mod: CreatorMod) => call<CreatorMod>("creator_save", { mod }),
+  creatorDelete: (id: string) => call<void>("creator_delete", { id }),
+  creatorSetArt: (id: string, jokerKey: string, png1x: string, png2x: string) =>
+    call<void>("creator_set_art", { id, jokerKey, png1x, png2x }),
+  creatorGetArt: (id: string, jokerKey: string) => call<string | null>("creator_get_art", { id, jokerKey }),
+  creatorBuild: (mod: CreatorMod) => call<CreatorBuild>("creator_build", { mod }),
+  creatorInstall: (id: string) => call<CreatorInstall>("creator_install", { id }),
+  creatorUninstall: (id: string) => call<void>("creator_uninstall", { id }),
+  creatorStatus: (id: string) => call<CreatorStatus>("creator_status", { id }),
+  creatorExport: (id: string) => call<CreatorExport>("creator_export", { id }),
 };
 
 export function errText(e: unknown): string {

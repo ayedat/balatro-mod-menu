@@ -1,0 +1,338 @@
+<script lang="ts">
+  import { onMount, untrack } from "svelte";
+  import { api, errText } from "./api";
+  import { cssHex, renderJokerArt, stripDataUrl } from "./creator";
+  import { app } from "./state.svelte";
+  import type { CustomJoker } from "./types";
+
+  interface Props {
+    modId: string;
+    joker: CustomJoker;
+    artUrl: string | null;
+    onart: (url: string) => void;
+    ondirty: () => void;
+  }
+
+  let { modId, joker, artUrl, onart, ondirty }: Props = $props();
+
+  let mode = $state<"upload" | "placeholder">(untrack(() => (joker.has_art ? "upload" : "placeholder")));
+  let bg = $state(untrack(() => joker.placeholder.bg));
+  let fg = $state(untrack(() => joker.placeholder.fg));
+  let glyph = $state(untrack(() => joker.placeholder.glyph));
+  let source = $state<HTMLImageElement | null>(null);
+  let sourceW = $state(0);
+  let sourceH = $state(0);
+  let saving = $state(false);
+  let artError = $state<string | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function colors() {
+    return { bg, fg, glyph: glyph.trim() || "?" };
+  }
+
+  function drawn(width: number, height: number): string {
+    const useImage = mode === "upload" && source !== null && sourceW > 0 && sourceH > 0;
+    return renderJokerArt(width, height, useImage ? source : null, useImage ? sourceW : 0, useImage ? sourceH : 0, colors());
+  }
+
+  function preview() {
+    try {
+      onart(drawn(142, 190));
+      artError = null;
+    } catch (e) {
+      artError = errText(e);
+    }
+  }
+
+  async function persist() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (mode === "upload" && !source) return;
+    saving = true;
+    try {
+      const png1 = drawn(71, 95);
+      const png2 = drawn(142, 190);
+      onart(png2);
+      joker.placeholder = colors();
+      await api.creatorSetArt(modId, joker.key, stripDataUrl(png1), stripDataUrl(png2));
+      joker.has_art = true;
+      artError = null;
+      ondirty();
+    } catch (e) {
+      artError = errText(e);
+      app.toastError(e, "Couldn't save art");
+    } finally {
+      saving = false;
+    }
+  }
+
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      void persist();
+    }, 400);
+  }
+
+  function touchPlaceholder() {
+    joker.placeholder = colors();
+    if (mode !== "placeholder") return;
+    preview();
+    schedule();
+  }
+
+  function setHex(which: "bg" | "fg", value: string) {
+    const next = value.replace(/^#/, "").replace(/[^0-9a-fA-F]/g, "").slice(0, 6).toUpperCase();
+    if (which === "bg") bg = next;
+    else fg = next;
+    touchPlaceholder();
+  }
+
+  function choosePlaceholder() {
+    mode = "placeholder";
+    source = null;
+    sourceW = 0;
+    sourceH = 0;
+    joker.placeholder = colors();
+    preview();
+    void persist();
+  }
+
+  async function onFile(file: File | undefined) {
+    if (!file) return;
+    const ok = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+    if (file.type && !ok.includes(file.type)) {
+      app.toast("Upload a png, jpg, gif, or webp.", "err");
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Couldn't read that image"));
+        img.src = url;
+      });
+      mode = "upload";
+      source = img;
+      sourceW = img.naturalWidth;
+      sourceH = img.naturalHeight;
+      preview();
+      await persist();
+    } catch (e) {
+      artError = errText(e);
+      app.toastError(e, "Couldn't read that image");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  onMount(() => {
+    if (!joker.has_art) {
+      mode = "placeholder";
+      preview();
+      void persist();
+    }
+    return () => {
+      if (!timer) return;
+      clearTimeout(timer);
+      timer = undefined;
+      if (mode === "upload" && !source) return;
+      try {
+        const png1 = drawn(71, 95);
+        const png2 = drawn(142, 190);
+        joker.placeholder = colors();
+        joker.has_art = true;
+        void api.creatorSetArt(modId, joker.key, stripDataUrl(png1), stripDataUrl(png2));
+      } catch {
+        // The debounced save didn't land; the next edit will try again.
+      }
+    };
+  });
+</script>
+
+<div class="art-editor">
+  <div class="modes" role="radiogroup" aria-label="Art source">
+    <label class="mode">
+      <input type="radio" name="art-{joker.key}" value="upload" checked={mode === "upload"} onchange={() => (mode = "upload")} />
+      Upload
+    </label>
+    <label class="mode">
+      <input
+        type="radio"
+        name="art-{joker.key}"
+        value="placeholder"
+        checked={mode === "placeholder"}
+        onchange={choosePlaceholder}
+      />
+      Placeholder
+    </label>
+  </div>
+
+  <div class="preview" style:background={cssHex(bg)} style:color={cssHex(fg)}>
+    {#if artUrl}
+      <img src={artUrl} alt="Joker art preview" />
+    {:else}
+      <span>{glyph.trim() || "?"}</span>
+    {/if}
+  </div>
+
+  {#if mode === "upload"}
+    <label class="field">
+      <span class="field-label">Image file</span>
+      <input
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        onchange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          void onFile(file);
+        }}
+      />
+      <span class="hint">png, jpg, gif, or webp. It is cropped to fill the card. Small pixel art stays sharp.</span>
+    </label>
+  {:else}
+    <div class="swatches">
+      <label class="field">
+        <span class="field-label">Background</span>
+        <span class="hex">
+          <input type="color" aria-label="Background colour" value={cssHex(bg)} oninput={(e) => setHex("bg", e.currentTarget.value)} />
+          <input
+            value={bg}
+            maxlength="6"
+            spellcheck="false"
+            autocapitalize="characters"
+            aria-label="Background hex"
+            oninput={(e) => setHex("bg", e.currentTarget.value)}
+          />
+        </span>
+      </label>
+      <label class="field">
+        <span class="field-label">Foreground</span>
+        <span class="hex">
+          <input type="color" aria-label="Foreground colour" value={cssHex(fg)} oninput={(e) => setHex("fg", e.currentTarget.value)} />
+          <input
+            value={fg}
+            maxlength="6"
+            spellcheck="false"
+            autocapitalize="characters"
+            aria-label="Foreground hex"
+            oninput={(e) => setHex("fg", e.currentTarget.value)}
+          />
+        </span>
+      </label>
+      <label class="field">
+        <span class="field-label">Glyph</span>
+        <input
+          value={glyph}
+          maxlength="8"
+          aria-label="Placeholder glyph"
+          oninput={(e) => {
+            glyph = e.currentTarget.value;
+            touchPlaceholder();
+          }}
+        />
+      </label>
+    </div>
+  {/if}
+
+  {#if saving}
+    <p class="hint" role="status">Saving art...</p>
+  {/if}
+  {#if artError}
+    <p class="field-error" role="alert">{artError}</p>
+  {/if}
+</div>
+
+<style>
+  .art-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .modes {
+    display: flex;
+    gap: var(--space-3);
+  }
+
+  .mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+  }
+
+  .preview {
+    width: 142px;
+    aspect-ratio: 71 / 95;
+    border-radius: 10px;
+    border: 1px solid var(--line-hi);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    font-size: 2.6rem;
+    font-weight: 800;
+  }
+
+  .preview img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .field-label {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-2);
+  }
+
+  .hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+
+  .field-error {
+    margin: 0;
+    color: var(--red-text);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: var(--space-3);
+  }
+
+  .hex {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .hex input[type="color"] {
+    width: 42px;
+    height: 36px;
+    padding: 2px;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+  }
+
+  .hex input:not([type="color"]) {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+  }
+</style>
