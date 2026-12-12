@@ -5,6 +5,7 @@
   //   balatro-mod-menu://pack/<share code>
   import { api } from "./api";
   import { parseDeepLink } from "./deeplink";
+  import { t } from "./i18n/index.svelte";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { backdropClose, modal } from "./modal";
@@ -54,14 +55,14 @@
         return {
           kind: "bad",
           why: app.indexError
-            ? `Couldn't load the mod list: ${app.indexError}`
-            : "The mod list isn't loaded yet.",
+            ? t("link.indexFailed", { error: app.indexError })
+            : t("link.indexNotLoaded"),
         };
       }
       const m = app.byId.get(parsed.id);
       return m
         ? { kind: "mod", mod: m }
-        : { kind: "bad", why: `Couldn't find "${parsed.id}" in the community mod list.` };
+        : { kind: "bad", why: t("link.modNotFound", { id: parsed.id }) };
     }
     try {
       return { kind: "pack", pack: await api.packParse(parsed.code) };
@@ -75,19 +76,19 @@
   const modStatus = $derived(ask?.kind === "mod" ? app.state(ask.mod) : null);
 
   const heading = $derived.by(() => {
-    if (!ask) return "Reading install link...";
-    if (ask.kind === "bad") return "Can't open this link";
-    if (ask.kind === "mod") return modStatus === "update" ? "Update mod from link?" : "Install mod from link?";
-    if (ask.kind === "link") return "Install from external URL?";
-    return "Install modpack from link?";
+    if (!ask) return t("link.reading");
+    if (ask.kind === "bad") return t("link.cantOpen");
+    if (ask.kind === "mod") return modStatus === "update" ? t("link.updateMod") : t("link.installMod");
+    if (ask.kind === "link") return t("link.installUrl");
+    return t("link.installPack");
   });
 
   const busyLabel = $derived.by(() => {
-    if (!ask) return "Working...";
-    if (ask.kind === "mod") return `Installing ${ask.mod.title}...`;
-    if (ask.kind === "link") return "Downloading from external URL...";
-    if (ask.kind === "pack") return `Installing ${ask.pack.name}...`;
-    return "Working...";
+    if (!ask) return t("link.working");
+    if (ask.kind === "mod") return t("link.installingName", { name: ask.mod.title });
+    if (ask.kind === "link") return t("link.downloadingUrl");
+    if (ask.kind === "pack") return t("link.installingName", { name: ask.pack.name });
+    return t("link.working");
   });
 
   const canInstall = $derived(
@@ -156,15 +157,15 @@
       <div class="header-text">
         <div class="eyebrow-row">
           {#if !ask}
-            <span class="pill">External request</span>
+            <span class="pill">{t("link.externalRequest")}</span>
           {:else if ask.kind === "mod"}
-            <span class="pill info"><Icon name="package" size={11} /> Mod</span>
+            <span class="pill info"><Icon name="package" size={11} /> {t("link.mod")}</span>
           {:else if ask.kind === "link"}
-            <span class="pill warn"><Icon name="shield-alert" size={11} /> External URL</span>
+            <span class="pill warn"><Icon name="shield-alert" size={11} /> {t("link.externalUrl")}</span>
           {:else if ask.kind === "pack"}
-            <span class="pill info"><Icon name="layers" size={11} /> Modpack</span>
+            <span class="pill info"><Icon name="layers" size={11} /> {t("link.modpack")}</span>
           {:else}
-            <span class="pill err"><Icon name="alert-circle" size={11} /> Invalid link</span>
+            <span class="pill err"><Icon name="alert-circle" size={11} /> {t("link.invalid")}</span>
           {/if}
         </div>
         <h2 id={titleId}>{heading}</h2>
@@ -173,8 +174,8 @@
       <button
         type="button"
         class="close-btn"
-        aria-label="Close install dialog"
-        title="Close (Esc)"
+        aria-label={t("link.close")}
+        title={t("detail.closeEsc")}
         disabled={busy}
         onclick={onclose}
       >
@@ -187,7 +188,7 @@
         <div class="loading-box" aria-busy="true">
           <div class="loading-status">
             <span class="spinner" aria-hidden="true"></span>
-            <span class="muted">Inspecting link target...</span>
+            <span class="muted">{t("link.inspecting")}</span>
           </div>
           <Skeleton variant="text" lines={3} />
         </div>
@@ -196,11 +197,11 @@
           icon="alert-circle"
           tone="error"
           compact
-          title="Link not recognized"
+          title={t("link.notRecognized")}
           description={ask.why}
         />
       {:else if ask.kind === "mod"}
-        <p class="lead muted">A website asked to install this mod:</p>
+        <p class="lead muted">{t("link.websiteAsked")}</p>
         <div class="preview-card mod-preview">
           <div class="mod-thumb">
             <Thumb src={ask.mod.thumbnail_url} title={ask.mod.title} category={ask.mod.categories[0]} />
@@ -209,25 +210,25 @@
             <div class="mod-title-row">
               <strong>{ask.mod.title}</strong>
               {#if modStatus === "installed"}
-                <span class="pill ok"><Icon name="check" size={11} /> Installed</span>
+                <span class="pill ok"><Icon name="check" size={11} /> {t("common.installed")}</span>
               {:else if modStatus === "update"}
-                <span class="pill warn">Update available</span>
+                <span class="pill warn">{t("detail.updateAvailable")}</span>
               {/if}
             </div>
-            <p class="muted small">by {ask.mod.author} · {ver(ask.mod.version)}</p>
+            <p class="muted small">{t("card.by", { author: ask.mod.author })} · {ver(ask.mod.version)}</p>
             {#if ask.mod.summary}
               <p class="mod-summary">{ask.mod.summary}</p>
             {/if}
           </div>
         </div>
-        <p class="hint muted">Required dependencies will be installed automatically.</p>
+        <p class="hint muted">{t("link.depsAuto")}</p>
       {:else if ask.kind === "link"}
         <div class="banner warn security-banner" role="alert">
           <Icon name="shield-alert" size={20} />
           <div class="banner-copy">
-            <strong>Unverified external source</strong>
+            <strong>{t("link.unverified")}</strong>
             <span>
-              This link isn't from the community mod list. Only install it if you trust the website and author that shared it.
+              {t("link.unverifiedBody")}
             </span>
           </div>
         </div>
@@ -244,11 +245,11 @@
           <div class="pack-title-row">
             <strong>{ask.pack.name}</strong>
             <span class="pill info">
-              {ask.pack.mods.length} mod{ask.pack.mods.length === 1 ? "" : "s"}
+              {t("profiles.mods", { count: ask.pack.mods.length })}
             </span>
           </div>
           {#if ask.pack.author}
-            <p class="muted small">by {ask.pack.author}</p>
+            <p class="muted small">{t("card.by", { author: ask.pack.author })}</p>
           {/if}
           {#if ask.pack.description}
             <p class="pack-desc">{ask.pack.description}</p>
@@ -257,7 +258,7 @@
 
         {#if ask.pack.mods.length > 0}
           <div class="pack-list-wrap">
-            <div class="pack-list-label">Included mods</div>
+            <div class="pack-list-label">{t("packs.included")}</div>
             <ul class="pack-list">
               {#each ask.pack.mods as m (m.id)}
                 {@const alreadyIn = app.installedById.has(m.id)}
@@ -268,7 +269,7 @@
                       <span class="mono muted">{ver(m.version)}</span>
                     {/if}
                     {#if alreadyIn}
-                      <span class="pill ok"><Icon name="check" size={11} /> Installed</span>
+                      <span class="pill ok"><Icon name="check" size={11} /> {t("common.installed")}</span>
                     {/if}
                   </span>
                 </li>
@@ -279,8 +280,8 @@
           <EmptyState
             icon="package"
             compact
-            title="Empty modpack"
-            description="This modpack doesn't list any mods to install."
+            title={t("link.emptyPack")}
+            description={t("link.emptyPackBody")}
           />
         {/if}
       {/if}
@@ -288,7 +289,7 @@
       {#if ask && ask.kind !== "bad" && !app.status?.paths.mods_dir}
         <div class="banner err mods-dir-banner" role="alert">
           <Icon name="alert-triangle" size={16} />
-          <span>Set your Mods folder in Settings before installing mods.</span>
+          <span>{t("link.setModsFirst")}</span>
         </div>
       {/if}
 
@@ -306,12 +307,12 @@
     </div>
 
     {#if queued > 0}
-      <p class="queued-note">{queued} more link{queued === 1 ? "" : "s"} waiting after this one.</p>
+      <p class="queued-note">{t("link.queued", { count: queued })}</p>
     {/if}
 
     <footer class="dialog-footer">
       <button type="button" class="btn ghost" disabled={busy} onclick={onclose}>
-        {ask?.kind === "bad" ? "Close" : "Cancel"}
+        {ask?.kind === "bad" ? t("common.close") : t("common.cancel")}
       </button>
       {#if ask && ask.kind !== "bad"}
         <button
@@ -324,16 +325,16 @@
         >
           {#if busy}
             <span class="spinner" aria-hidden="true"></span>
-            <span>Installing...</span>
+            <span>{t("common.installing")}</span>
           {:else if modStatus === "update"}
             <Icon name="refresh" size={15} />
-            <span>Update mod</span>
+            <span>{t("link.updateBtn")}</span>
           {:else if ask.kind === "link"}
             <Icon name="download" size={15} />
-            <span>Trust &amp; Install</span>
+            <span>{t("link.trustInstall")}</span>
           {:else}
             <Icon name="download" size={15} />
-            <span>Install</span>
+            <span>{t("common.install")}</span>
           {/if}
         </button>
       {/if}

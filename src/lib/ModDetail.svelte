@@ -48,6 +48,7 @@
   import { app, compact, depAlternatives, formatError, norm, timeAgo } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { ModEntry } from "./types";
+  import { t, tSplit } from "./i18n/index.svelte";
 
   let { mod, onclose, onopen }: { mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void } = $props();
 
@@ -62,6 +63,7 @@
 
   const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
 
+  const byParts = $derived(tSplit("card.by", "author"));
   const isFav = $derived(app.favorites.has(mod.id));
   const installedEntry = $derived(app.installedById.get(mod.id));
   const modState = $derived(app.state(mod));
@@ -71,7 +73,7 @@
   const busyText = $derived(
     app.busyLabel[mod.id] ??
       (installedEntry ? app.busyLabel[installedEntry.folder] : undefined) ??
-      (isRemoving ? "Removing mod..." : "Installing..."),
+      (isRemoving ? t("detail.removing") : t("common.installing")),
   );
   const isGithubRepo = $derived(Boolean(mod.repo && /github\.com/i.test(mod.repo)));
   const updatedText = $derived(mod.updated_at ? timeAgo(mod.updated_at) : "");
@@ -154,7 +156,7 @@
 
   function openExternal(url: string) {
     if (!isSafeHttpsUrl(url)) {
-      app.toast("Only https:// links can be opened", "err");
+      app.toast(t("detail.httpsOnly"), "err");
       return;
     }
     api.openUrl(url).catch((e) => app.toastError(e));
@@ -193,8 +195,8 @@
     <button
       type="button"
       class="close-btn"
-      aria-label="Close mod details"
-      title="Close (Esc)"
+      aria-label={t("detail.close")}
+      title={t("detail.closeEsc")}
       disabled={isBusy}
       onclick={onclose}
     >
@@ -215,8 +217,8 @@
               class="fav-btn"
               class:on={isFav}
               aria-pressed={isFav}
-              aria-label={isFav ? `Remove ${mod.title} from favorites` : `Add ${mod.title} to favorites`}
-              title={isFav ? "Remove from favorites" : "Add to favorites"}
+              aria-label={isFav ? t("card.unfavAria", { title: mod.title }) : t("card.favAria", { title: mod.title })}
+              title={isFav ? t("card.unfav") : t("card.fav")}
               onclick={() => app.toggleFavorite(mod.id)}
             >
               <Icon name={isFav ? "star-filled" : "star"} size={18} />
@@ -224,7 +226,7 @@
           </div>
           <p class="by">
             <Icon name="user" size={13} />
-            <span>by <strong>{mod.author}</strong></span>
+            <span>{byParts[0]}<strong>{mod.author}</strong>{byParts[1]}</span>
           </p>
         </div>
 
@@ -234,9 +236,9 @@
           {:else if mod.source === "github"}
             <span class="pill gh"><Icon name="github" size={11} /> GitHub</span>
           {:else if mod.source === "builtin"}
-            <span class="pill ok"><Icon name="sparkles" size={11} /> Core</span>
+            <span class="pill ok"><Icon name="sparkles" size={11} /> {t("detail.core")}</span>
           {:else}
-            <span class="pill info"><Icon name="layers" size={11} /> Mod Index</span>
+            <span class="pill info"><Icon name="layers" size={11} /> {t("browse.modIndex")}</span>
           {/if}
 
           {#each mod.categories as c}
@@ -244,19 +246,19 @@
           {/each}
 
           {#if isHeavy(mod)}
-            <span class="pill warn" title={heavyReason(mod)}><Icon name="flame" size={11} /> Heavy</span>
+            <span class="pill warn" title={heavyReason(mod)}><Icon name="flame" size={11} /> {t("card.heavy")}</span>
           {/if}
 
           {#if installedEntry && !installedEntry.enabled}
-            <span class="pill warn">Disabled</span>
+            <span class="pill warn">{t("installed.disabled")}</span>
           {:else if modState === "update"}
-            <span class="pill warn">Update available</span>
+            <span class="pill warn">{t("detail.updateAvailable")}</span>
           {/if}
         </div>
 
         <dl class="meta-grid">
           <div class="meta-cell">
-            <dt>Version</dt>
+            <dt>{t("detail.version")}</dt>
             <dd class="mono">
               {#if modState === "update" && installedEntry?.marker?.version}
                 <span class="old-ver">{ver(installedEntry.marker.version)}</span>
@@ -269,13 +271,13 @@
           </div>
           {#if mod.updated_at}
             <div class="meta-cell">
-              <dt><Icon name="clock" size={11} /> Updated</dt>
+              <dt><Icon name="clock" size={11} /> {t("detail.updated")}</dt>
               <dd>{updatedText}</dd>
             </div>
           {/if}
           {#if mod.downloads}
             <div class="meta-cell">
-              <dt><Icon name="download" size={11} /> Downloads</dt>
+              <dt><Icon name="download" size={11} /> {t("detail.downloads")}</dt>
               <dd>{downloadsText}</dd>
             </div>
           {/if}
@@ -302,7 +304,7 @@
                   onclick={() => (showConfig = true)}
                 >
                   <Icon name="sliders" size={14} />
-                  <span>Configure</span>
+                  <span>{t("detail.configure")}</span>
                 </button>
 
                 {#if confirmRemove}
@@ -313,7 +315,7 @@
                     onclick={removeInstalled}
                   >
                     <Icon name="trash" size={14} />
-                    <span>Confirm remove</span>
+                    <span>{t("bulk.confirmRemove")}</span>
                   </button>
                   <button
                     type="button"
@@ -321,7 +323,7 @@
                     disabled={isBusy}
                     onclick={() => (confirmRemove = false)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                 {:else}
                   <button
@@ -334,10 +336,10 @@
                   >
                     {#if isRemoving}
                       <span class="spinner" aria-hidden="true"></span>
-                      <span>Removing...</span>
+                      <span>{t("task.removing")}</span>
                     {:else}
                       <Icon name="trash" size={14} />
-                      <span>Remove</span>
+                      <span>{t("common.remove")}</span>
                     {/if}
                   </button>
                 {/if}
@@ -350,7 +352,7 @@
                   onclick={() => api.openUrl(mod.repo!)}
                 >
                   <Icon name={isGithubRepo ? "github" : "external-link"} size={14} />
-                  <span>Project page</span>
+                  <span>{t("detail.projectPage")}</span>
                   <Icon name="arrow-up-right" size={13} />
                 </button>
               {/if}
@@ -373,13 +375,13 @@
     </div>
 
     {#if deps.length}
-      <section class="deps-box" aria-label="Dependencies">
+      <section class="deps-box" aria-label={t("detail.deps")}>
         <div class="deps-head">
           <span class="deps-title">
             <Icon name="package" size={14} />
-            <span>Dependencies</span>
+            <span>{t("detail.deps")}</span>
           </span>
-          <span class="deps-hint">Missing mods are installed automatically</span>
+          <span class="deps-hint">{t("detail.depsHint")}</span>
         </div>
         <div class="deps-list">
           {#each deps as d (d.id)}
@@ -387,18 +389,18 @@
               <button
                 type="button"
                 class="pill ok link dep-pill"
-                title="Installed — click to view mod details"
+                title={t("detail.depInstalledTitle")}
                 onclick={() => onopen(d.mod!)}
               >
                 <Icon name="check" size={12} />
                 <span>{d.mod.title}</span>
-                <span class="dep-tag">installed</span>
+                <span class="dep-tag">{t("detail.depInstalled")}</span>
               </button>
             {:else if d.mod}
               <button
                 type="button"
                 class="pill info link dep-pill"
-                title="Available in mod list — click to view details"
+                title={t("detail.depAvailableTitle")}
                 onclick={() => onopen(d.mod!)}
               >
                 <Icon name="download" size={12} />
@@ -408,11 +410,11 @@
             {:else}
               <span
                 class="pill warn dep-pill"
-                title="Not in the mod list — you'll need to install this dependency manually"
+                title={t("detail.depManualTitle")}
               >
                 <Icon name="alert-circle" size={12} />
                 <span>{d.id.replace(/^\w+:/, "")}</span>
-                <span class="dep-tag">manual</span>
+                <span class="dep-tag">{t("detail.depManual")}</span>
               </span>
             {/if}
           {/each}
@@ -424,17 +426,17 @@
       <div class="banner err clash" role="alert">
         <Icon name="alert-triangle" size={18} />
         <div class="clash-copy">
-          <strong>Mod conflict detected</strong>
+          <strong>{t("detail.conflict")}</strong>
           <span>
-            Doesn't work with {clashes.join(", ")}, which {clashes.length === 1 ? "is" : "are"} currently enabled.
+            {t("detail.conflictBody", { count: clashes.length, names: clashes.join(", ") })}
           </span>
         </div>
       </div>
     {/if}
 
-    <section class="desc-section" aria-label="Description">
+    <section class="desc-section" aria-label={t("detail.description")}>
       <div class="desc-head">
-        <h3 class="section-title">About this mod</h3>
+        <h3 class="section-title">{t("detail.about")}</h3>
       </div>
 
       <div class="desc" onclick={onLinkClick} onauxclick={onLinkClick} role="presentation">
@@ -445,8 +447,8 @@
             <EmptyState
               icon="info"
               compact
-              title="No description provided"
-              description="This mod didn't include a README or summary."
+              title={t("detail.noDesc")}
+              description={t("detail.noDescBody")}
             />
           {/if}
         {:else if descError}
@@ -454,13 +456,13 @@
             <p class="fallback-summary">{mod.summary}</p>
             <div class="banner warn desc-error-banner" role="status">
               <Icon name="alert-circle" size={16} />
-              <span class="desc-error-text">Couldn't load the full README ({descError})</span>
+              <span class="desc-error-text">{t("detail.readmeFailed", { error: descError })}</span>
               <button
                 type="button"
                 class="btn ghost sm"
                 onclick={() => (retryCount += 1)}
               >
-                Retry
+                {t("common.retry")}
               </button>
             </div>
           {:else}
@@ -468,16 +470,16 @@
               icon="alert-circle"
               tone="warn"
               compact
-              title="Couldn't load description"
+              title={t("detail.descFailed")}
               description={descError}
-              actionLabel="Try again"
+              actionLabel={t("browse.tryAgain")}
               actionTone="ghost"
               onaction={() => (retryCount += 1)}
             />
           {/if}
         {:else}
           <div class="desc-skeleton" aria-busy="true">
-            <span class="sr-only">Loading description for {mod.title}...</span>
+            <span class="sr-only">{t("detail.loadingDesc", { title: mod.title })}</span>
             <Skeleton variant="text" lines={4} />
             <Skeleton variant="text" lines={3} />
           </div>

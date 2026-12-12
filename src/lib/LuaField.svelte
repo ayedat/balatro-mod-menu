@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   // One setting from a mod's config. Tables nest; plain values get a control.
   import Icon from "./Icon.svelte";
   import LuaField from "./LuaField.svelte";
@@ -41,7 +42,7 @@
       </summary>
       <div class="nested-body" role="group" aria-label={pretty(label)}>
         {#if value.value.length === 0}
-          <p class="empty-group muted">No entries in this group.</p>
+          <p class="empty-group muted">{t("config.emptyGroup")}</p>
         {:else}
           {#each value.value as entry, i (i)}
             <LuaField
@@ -63,7 +64,7 @@
         </legend>
       {/if}
       {#if value.value.length === 0}
-        <p class="empty-group muted">No entries in this group.</p>
+        <p class="empty-group muted">{t("config.emptyGroup")}</p>
       {:else}
         {#each value.value as entry, i (i)}
           <LuaField

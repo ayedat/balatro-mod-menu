@@ -3,6 +3,7 @@
   import { api } from "./api";
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
 
   const MENU_ID = "play";
 
@@ -101,13 +102,13 @@
     try {
       await api.launchGame(vanilla);
       if (vanilla) {
-        app.toast("Starting Balatro without mods.", {
+        app.toast(t("play.vanillaToast"), {
           tone: "info",
-          detail: "Your mods stay installed for next time.",
+          detail: t("play.vanillaDetail"),
         });
       }
     } catch (e) {
-      app.toastError(e, "Couldn't launch Balatro");
+      app.toastError(e, t("play.launchFailed"));
     } finally {
       launching = false;
     }
@@ -127,10 +128,10 @@
   >
     {#if launching}
       <span class="spinner" aria-hidden="true"></span>
-      <span>Launching...</span>
+      <span>{t("play.launching")}</span>
     {:else}
       <Icon name="play" size={14} />
-      <span class="play-label">Play Balatro</span>
+      <span class="play-label">{t("play.play")}</span>
     {/if}
   </button>
 
@@ -140,7 +141,7 @@
     class="btn green play-more"
     class:open
     disabled={launching}
-    aria-label="More launch options"
+    aria-label={t("play.moreOptions")}
     aria-haspopup="menu"
     aria-expanded={open}
     aria-controls="play-launch-menu"
@@ -156,22 +157,22 @@
       id="play-launch-menu"
       class="menu"
       role="menu"
-      aria-label="Launch options"
+      aria-label={t("play.options")}
       tabindex="-1"
       onkeydown={onMenuKeydown}
     >
       <button type="button" class="item" role="menuitem" tabindex="-1" onclick={() => play(false)}>
         <span class="item-icon mod" aria-hidden="true"><Icon name="play" size={14} /></span>
         <span class="item-copy">
-          <strong>Play with mods</strong>
-          <small>Launch with Lovely and enabled mods</small>
+          <strong>{t("play.withMods")}</strong>
+          <small>{t("play.withModsSub")}</small>
         </span>
       </button>
       <button type="button" class="item" role="menuitem" tabindex="-1" onclick={() => play(true)}>
         <span class="item-icon vanilla" aria-hidden="true"><Icon name="spade" size={14} /></span>
         <span class="item-copy">
-          <strong>Play vanilla</strong>
-          <small>Launch once without loading mods</small>
+          <strong>{t("play.vanilla")}</strong>
+          <small>{t("play.vanillaSub")}</small>
         </span>
       </button>
     </div>

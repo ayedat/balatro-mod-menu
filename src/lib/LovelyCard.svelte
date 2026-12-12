@@ -3,6 +3,7 @@
   // the compact one sits on the home screen until lovely is ready to go.
   import Icon, { type IconName } from "./Icon.svelte";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
 
   let { full = false }: { full?: boolean } = $props();
 
@@ -31,7 +32,7 @@
         copiedTimer = null;
       }, 2000);
     } catch {
-      app.toast("Couldn't copy automatically — select the command and copy it manually.", "err");
+      app.toast(t("lovely.copyFailed"), "err");
     }
   }
 </script>
@@ -44,33 +45,33 @@
     <div class="text">
       {#if tone === "nogame"}
         <div class="title-row">
-          <strong>Lovely injector</strong>
-          <span class="pill warn">Game folder needed</span>
+          <strong>{t("lovely.injector")}</strong>
+          <span class="pill warn">{t("lovely.gameNeeded")}</span>
         </div>
-        <p>Find Balatro first (set the game folder below), then you can install Lovely in one click.</p>
+        <p>{t("lovely.gameNeededBody")}</p>
       {:else if tone === "missing"}
         <div class="title-row">
-          <strong>Install Lovely to make mods work</strong>
-          <span class="pill err">Required</span>
+          <strong>{t("lovely.missingTitle")}</strong>
+          <span class="pill err">{t("lovely.required")}</span>
         </div>
-        <p>Lovely is the lightweight injector that lets Balatro load mods. One click installs it into your game folder, and you can remove it anytime.</p>
+        <p>{t("lovely.missingBody")}</p>
       {:else}
         <div class="title-row">
-          <strong>Lovely is installed</strong>
+          <strong>{t("lovely.installedTitle")}</strong>
           {#if st?.version}
             <span class="pill ok mono">{st.version}</span>
           {/if}
           {#if tone === "update" && app.lovelyLatest}
-            <span class="pill warn">Update {app.lovelyLatest}</span>
+            <span class="pill warn">{t("lovely.updatePill", { version: app.lovelyLatest })}</span>
           {/if}
         </div>
         <p>
           {#if tone === "update"}
-            A newer version ({app.lovelyLatest}) is available.
+            {t("lovely.newer", { version: app.lovelyLatest ?? "" })}
           {:else if !st?.version}
-            Installed outside Balatro Mod Menu, so its version can't be read. Reinstall to get the latest release.
+            {t("lovely.unknownVersion")}
           {:else}
-            You're up to date and ready to load mods.
+            {t("lovely.upToDate")}
           {/if}
         </p>
       {/if}
@@ -88,10 +89,10 @@
         >
           {#if app.lovelyBusy}
             <span class="spinner" aria-hidden="true"></span>
-            <span>Installing...</span>
+            <span>{t("common.installing")}</span>
           {:else}
             <Icon name="download" size={15} />
-            <span>Install Lovely</span>
+            <span>{t("lovelyBtn.install")}</span>
           {/if}
         </button>
       {:else if tone === "update"}
@@ -105,10 +106,10 @@
         >
           {#if app.lovelyBusy}
             <span class="spinner" aria-hidden="true"></span>
-            <span>Updating...</span>
+            <span>{t("common.updating")}</span>
           {:else}
             <Icon name="refresh" size={15} />
-            <span>Update to {app.lovelyLatest}</span>
+            <span>{t("lovely.updateTo", { version: app.lovelyLatest ?? "" })}</span>
           {/if}
         </button>
       {:else if tone === "ok" && full}
@@ -122,10 +123,10 @@
         >
           {#if app.lovelyBusy}
             <span class="spinner" aria-hidden="true"></span>
-            <span>Installing...</span>
+            <span>{t("common.installing")}</span>
           {:else}
             <Icon name="rotate-ccw" size={14} />
-            <span>Reinstall</span>
+            <span>{t("lovely.reinstall")}</span>
           {/if}
         </button>
       {/if}
@@ -141,10 +142,10 @@
               app.uninstallLovely();
             }}
           >
-            Confirm remove
+            {t("bulk.confirmRemove")}
           </button>
           <button type="button" class="btn ghost sm" onclick={() => (confirmRemove = false)}>
-            Cancel
+            {t("common.cancel")}
           </button>
         {:else}
           <button
@@ -154,7 +155,7 @@
             onclick={() => (confirmRemove = true)}
           >
             <Icon name="trash" size={14} />
-            <span>Remove</span>
+            <span>{t("common.remove")}</span>
           </button>
         {/if}
       {/if}
@@ -169,10 +170,10 @@
           <code class="mono">{st.launch_option}</code>
           <button type="button" class="btn blue sm" onclick={() => copy(st.launch_option!)}>
             <Icon name={copied ? "check" : "copy"} size={14} />
-            <span>{copied ? "Copied" : "Copy"}</span>
+            <span>{copied ? t("common.copied") : t("common.copy")}</span>
           </button>
         </div>
-        <small>Steam → right-click Balatro → Properties → Launch Options</small>
+        <small>{t("lovely.steamPath")}</small>
       {/if}
     </div>
   {/if}

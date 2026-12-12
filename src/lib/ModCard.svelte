@@ -5,6 +5,7 @@
   import Thumb from "./Thumb.svelte";
   import { app, compact, timeAgo } from "./state.svelte";
   import type { ModEntry } from "./types";
+  import { t } from "./i18n/index.svelte";
 
   let { mod, onopen }: { mod: ModEntry; onopen: (m: ModEntry) => void } = $props();
 
@@ -49,12 +50,12 @@
     {#if modState === "update"}
       <span class="status-badge pill warn">
         <Icon name="sparkles" size={11} />
-        <span>Update</span>
+        <span>{t("common.update")}</span>
       </span>
     {:else if modState === "installed"}
       <span class="status-badge pill ok">
         <Icon name="check" size={11} />
-        <span>Installed</span>
+        <span>{t("common.installed")}</span>
       </span>
     {/if}
 
@@ -63,8 +64,8 @@
       class="star"
       class:on={isFav}
       aria-pressed={isFav}
-      aria-label={isFav ? `Remove ${mod.title} from favorites` : `Favorite ${mod.title}`}
-      title={isFav ? "Remove from favorites" : "Add to favorites"}
+      aria-label={isFav ? t("card.unfavAria", { title: mod.title }) : t("card.favAria", { title: mod.title })}
+      title={isFav ? t("card.unfav") : t("card.fav")}
       onclick={() => app.toggleFavorite(mod.id)}
     >
       <Icon name={isFav ? "star-filled" : "star"} size={15} />
@@ -77,7 +78,7 @@
         <span class="title-text">{mod.title}</span>
       </button>
     </h3>
-    <p class="by">by {mod.author}</p>
+    <p class="by">{t("card.by", { author: mod.author })}</p>
 
     {#if mod.source === "thunderstore" || mod.source === "github" || primaryCategory || heavy}
       <div class="tags">
@@ -95,7 +96,7 @@
         {#if heavy}
           <span class="pill warn heavy-pill" title={heavyReason(mod)}>
             <Icon name="flame" size={11} />
-            <span>Heavy</span>
+            <span>{t("card.heavy")}</span>
           </span>
         {/if}
       </div>
@@ -109,13 +110,13 @@
   <div class="foot">
     <span class="meta">
       {#if downloadsText}
-        <span class="stat" title="{mod.downloads?.toLocaleString()} downloads">
+        <span class="stat" title={t("card.downloads", { count: mod.downloads ?? 0 })}>
           <Icon name="download" size={12} />
           <span>{downloadsText}</span>
         </span>
       {/if}
       {#if updatedText}
-        <span class="stat" title="Updated {updatedText}">
+        <span class="stat" title={t("card.updated", { when: updatedText })}>
           <Icon name="clock" size={12} />
           <span>{updatedText}</span>
         </span>

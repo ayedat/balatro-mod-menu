@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
 
   let showLog = $state(false);
   let disabling = $state(false);
@@ -18,7 +19,7 @@
     try {
       const ok = await app.setEnabled(folder, false);
       if (ok) {
-        app.toast(`Turned off ${titleOf(folder)}.`, "ok");
+        app.toast(t("crash.turnedOff", { name: titleOf(folder) }), "ok");
         app.dismissCrash();
       }
     } finally {
@@ -30,10 +31,10 @@
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
-      app.toast("Crash log copied — you can paste it to the mod author.", "ok");
+      app.toast(t("crash.copied"), "ok");
       setTimeout(() => (copied = false), 2000);
     } catch {
-      app.toast("Couldn't copy automatically — select the log text to copy it.", "err");
+      app.toast(t("crash.copyFailed"), "err");
     }
   }
 </script>
@@ -46,23 +47,24 @@
       </span>
 
       <div class="body">
-        <strong>Balatro crashed on its last run</strong>
+        <strong>{t("crash.title")}</strong>
         {#if c.suspects.length}
+          {@const parts = t("crash.causedBy").split("{mod}")}
           <p>
-            Most likely caused by <span class="suspect">{titleOf(c.suspects[0])}</span>{#if c.suspects.length > 1}
-              <span class="also"> (also involved: {c.suspects.slice(1).map(titleOf).join(", ")})</span>
-            {/if}.
+            {parts[0]}<span class="suspect">{titleOf(c.suspects[0])}</span>{#if c.suspects.length > 1}
+              <span class="also"> {t("crash.alsoInvolved", { names: c.suspects.slice(1).map(titleOf).join(", ") })}</span>
+            {/if}{parts[1] ?? ""}
           </p>
         {:else}
-          <p>The crash log didn't identify a specific mod.</p>
+          <p>{t("crash.noSuspect")}</p>
         {/if}
       </div>
 
       <button
         type="button"
         class="dismiss"
-        aria-label="Dismiss crash report"
-        title="Dismiss"
+        aria-label={t("crash.dismiss")}
+        title={t("common.dismiss")}
         onclick={() => app.dismissCrash()}
       >
         <Icon name="x" size={16} />
@@ -80,10 +82,10 @@
         >
           {#if disabling}
             <span class="spinner" aria-hidden="true"></span>
-            <span>Disabling...</span>
+            <span>{t("bulk.disabling")}</span>
           {:else}
             <Icon name="minus" size={14} />
-            <span>Turn off {titleOf(c.suspects[0])}</span>
+            <span>{t("crash.turnOff", { name: titleOf(c.suspects[0]) })}</span>
           {/if}
         </button>
       {/if}
@@ -95,7 +97,7 @@
         aria-expanded={showLog}
         onclick={() => (showLog = !showLog)}
       >
-        <span>{showLog ? "Hide error log" : "Show error log"}</span>
+        <span>{showLog ? t("crash.hideLog") : t("crash.showLog")}</span>
         <Icon name="chevron-down" size={14} />
       </button>
     </div>
@@ -103,14 +105,14 @@
     {#if showLog}
       <div class="log-box">
         <div class="log-head">
-          <span class="section-title">Lovely crash excerpt</span>
+          <span class="section-title">{t("crash.excerpt")}</span>
           <button
             type="button"
             class="btn ghost sm"
             onclick={() => copyExcerpt(c.excerpt)}
           >
             <Icon name={copied ? "check" : "copy"} size={14} />
-            <span>{copied ? "Copied" : "Copy error"}</span>
+            <span>{copied ? t("common.copied") : t("crash.copyError")}</span>
           </button>
         </div>
         <pre class="mono">{c.excerpt}</pre>

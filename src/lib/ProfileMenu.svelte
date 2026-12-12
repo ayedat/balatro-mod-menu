@@ -3,6 +3,7 @@
   import { tick } from "svelte";
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
 
   const MENU_ID = "profile";
 
@@ -147,19 +148,19 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-controls="profile-switcher-menu"
-    aria-label={app.activeProfile ? `Profile: ${app.activeProfile}` : "Switch profile"}
-    title={app.activeProfile ? `Active profile: ${app.activeProfile}` : "No active profile"}
+    aria-label={app.activeProfile ? t("profiles.aria", { name: app.activeProfile }) : t("profiles.switch")}
+    title={app.activeProfile ? t("profiles.active", { name: app.activeProfile }) : t("profiles.noActive")}
     onclick={toggleMenu}
     onkeydown={onTriggerKeydown}
   >
     {#if busy}
       <span class="spinner" aria-hidden="true"></span>
-      <span class="label">Switching...</span>
+      <span class="label">{t("profiles.switching")}</span>
     {:else}
       <span class="user-icon" class:active={!!app.activeProfile} aria-hidden="true">
         <Icon name="user" size={14} />
       </span>
-      <span class="label">{app.activeProfile ?? "No profile"}</span>
+      <span class="label">{app.activeProfile ?? t("profiles.none")}</span>
       <Icon name="chevron-down" size={14} class="caret" />
     {/if}
   </button>
@@ -170,13 +171,13 @@
       id="profile-switcher-menu"
       class="menu"
       role="menu"
-      aria-label="Mod profiles"
+      aria-label={t("profiles.menu")}
       tabindex="-1"
       onkeydown={onMenuKeydown}
     >
       <div class="menu-head">
-        <span class="section-title">Profiles</span>
-        <p class="hint">Each profile keeps its own enabled mods and save slots.</p>
+        <span class="section-title">{t("profiles.title")}</span>
+        <p class="hint">{t("profiles.hint")}</p>
       </div>
 
       <div class="list">
@@ -203,12 +204,12 @@
                 <span class="item-name truncate">{p.name}</span>
               </span>
               <span class="pill" class:ok={active}>
-                {p.enabled.length} {p.enabled.length === 1 ? "mod" : "mods"}
+                {t("profiles.mods", { count: p.enabled.length })}
               </span>
             </button>
           {/each}
         {:else}
-          <p class="empty-profiles">No profiles yet — create one below.</p>
+          <p class="empty-profiles">{t("profiles.empty")}</p>
         {/if}
       </div>
 
@@ -219,14 +220,14 @@
           <input
             bind:this={inputEl}
             type="text"
-            placeholder="New profile name..."
-            aria-label="New profile name"
+            placeholder={t("profiles.namePlaceholder")}
+            aria-label={t("profiles.name")}
             bind:value={name}
             disabled={creating}
           />
           <div class="form-actions">
             <button type="submit" class="btn blue sm" disabled={!name.trim() || creating || busy}>
-              {creating ? "Creating..." : "Create"}
+              {creating ? t("profiles.creating") : t("profiles.create")}
             </button>
             <button
               type="button"
@@ -237,16 +238,16 @@
                 name = "";
               }}
             >
-              Cancel
+              {t("common.cancel")}
             </button>
           </div>
-          <p class="hint form-hint">Starts as a copy of your current enabled mods and saves.</p>
+          <p class="hint form-hint">{t("profiles.createHint")}</p>
         </form>
       {:else}
         <button type="button" class="item add" role="menuitem" tabindex="-1" onclick={startNaming}>
           <span class="item-left">
             <Icon name="plus" size={15} />
-            <span>New profile from current setup</span>
+            <span>{t("profiles.new")}</span>
           </span>
         </button>
       {/if}

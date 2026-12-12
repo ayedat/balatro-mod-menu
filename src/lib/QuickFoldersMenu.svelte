@@ -3,15 +3,16 @@
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
   import type { FolderTarget } from "./types";
+  import { t, type TKey } from "./i18n/index.svelte";
 
   let open = $state(false);
   let wrap = $state<HTMLDivElement | null>(null);
 
-  const items: { label: string; hint: string; icon: "folder" | "info" | "package" | "save"; target: FolderTarget }[] = [
-    { label: "Mods folder", hint: "Mods", icon: "folder", target: { kind: "mods" } },
-    { label: "Lovely logs", hint: "lovely/log", icon: "info", target: { kind: "logs" } },
-    { label: "Game folder", hint: "Balatro", icon: "package", target: { kind: "game" } },
-    { label: "Saves and config", hint: "slots and .jkr", icon: "save", target: { kind: "saves" } },
+  const items: { label: TKey; hint: string; icon: "folder" | "info" | "package" | "save"; target: FolderTarget }[] = [
+    { label: "folders.mods", hint: "Mods", icon: "folder", target: { kind: "mods" } },
+    { label: "folders.logs", hint: "lovely/log", icon: "info", target: { kind: "logs" } },
+    { label: "folders.game", hint: "Balatro", icon: "package", target: { kind: "game" } },
+    { label: "folders.saves", hint: "", icon: "save", target: { kind: "saves" } },
   ];
 
   function onWindowClick(e: MouseEvent) {
@@ -48,7 +49,7 @@
     onclick={() => (open = !open)}
   >
     <Icon name="folder-open" size={15} />
-    Folders
+    {t("folders.button")}
     <Icon name="chevron-down" size={14} class="caret" />
   </button>
   {#if open}
@@ -60,8 +61,8 @@
           role="menuitem"
           onclick={() => openTarget(item.target)}
         >
-          <span class="item-label"><Icon name={item.icon} size={14} />{item.label}</span>
-          <small>{item.hint}</small>
+          <span class="item-label"><Icon name={item.icon} size={14} />{t(item.label)}</span>
+          <small>{item.hint || t("folders.savesHint")}</small>
         </button>
       {/each}
     </div>
