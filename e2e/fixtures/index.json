@@ -1,0 +1,78 @@
+{
+  "generated_at": 1765500000,
+  "mods": [
+    {
+      "id": "Steamodded",
+      "source": "builtin",
+      "title": "Steamodded",
+      "author": "Steamodded team",
+      "summary": "The mod loader most Balatro mods need.",
+      "description": "# Steamodded\n\nA mod loader for Balatro.",
+      "categories": [
+        "API"
+      ],
+      "version": "1.0.0",
+      "download_url": "https://example.invalid/steamodded.zip",
+      "repo": "https://github.com/example/steamodded",
+      "requires": [],
+      "downloads": 500000,
+      "updated_at": 1765400000
+    },
+    {
+      "id": "Tester@Sample Jokers",
+      "source": "bmi",
+      "title": "Sample Jokers",
+      "author": "Tester",
+      "summary": "Ten silly jokers for testing the mod menu.",
+      "description": "# Sample Jokers\n\nAdds **ten** jokers.\n\n## Changelog\n\n- 1.2.0: more jokers",
+      "categories": [
+        "Content",
+        "Joker"
+      ],
+      "version": "1.2.0",
+      "download_url": "https://example.invalid/sample-jokers.zip",
+      "repo": "https://github.com/example/sample-jokers",
+      "requires": [
+        "Steamodded"
+      ],
+      "downloads": 1234,
+      "updated_at": 1765300000
+    },
+    {
+      "id": "Tester@Quality of Life",
+      "source": "thunderstore",
+      "title": "Quality of Life",
+      "author": "Tester",
+      "summary": "Small tweaks that make runs faster.",
+      "description": "Speeds things up.",
+      "categories": [
+        "Quality of Life"
+      ],
+      "version": "0.4.1",
+      "download_url": "https://example.invalid/qol.zip",
+      "requires": [],
+      "downloads": 98,
+      "updated_at": 1765200000
+    },
+    {
+      "id": "Tester@Big Content",
+      "source": "github",
+      "title": "Big Content",
+      "author": "Someone Else",
+      "summary": "A huge content mod, tagged heavy so the lag tip shows.",
+      "description": "Lots of stuff.",
+      "categories": [
+        "Content"
+      ],
+      "version": "2.0.0",
+      "download_url": "https://example.invalid/big.zip",
+      "repo": "https://github.com/example/big-content",
+      "mod_ids": [
+        "cryptid"
+      ],
+      "requires": [],
+      "downloads": 40,
+      "updated_at": 1765100000
+    }
+  ]
+}
