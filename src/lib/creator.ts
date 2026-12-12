@@ -1973,8 +1973,10 @@ function consumableTypeLua(type: CustomConsumableType): string[] {
 }
 
 function luaRegisteredSet(mod: CreatorMod, set: string): string {
-  if (set === "Tarot" || set === "Planet" || set === "Spectral" || set === "Joker") return set;
-  return `${mod.prefix}_${set}`;
+  // SMODS.ConsumableType sets prefix_config.key = false, so custom set keys stay unprefixed
+  // (matches the Rust codegen). `mod` is kept for call-site symmetry.
+  void mod;
+  return set;
 }
 
 const ENHANCEMENT_CENTER: Record<Enhancement, string> = {
