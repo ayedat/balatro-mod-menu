@@ -2932,7 +2932,7 @@ impl Store {
         if !project.is_file() {
             return Err(Error::msg("no creator mod with that id"));
         }
-        let current = sha256_hex(&std::fs::read(&project)?);
+        let current = project_hash(&std::fs::read(&project)?);
         let Some(dir) = mods_dir else {
             return Ok(CreatorStatus {
                 installed: false,
@@ -3089,7 +3089,7 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
     let generated = generate(m)?;
     let marker = serde_json::to_vec_pretty(&CreatorMarker {
         id: m.id.clone(),
-        hash: sha256_hex(project),
+        hash: project_hash(project),
     })?;
     let mut files = vec![
         (
@@ -3130,6 +3130,18 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
         files.push((format!("assets/2x/c_{}.png", c.key), b2));
     }
     Ok(files)
+}
+
+/// Bump when the generated Lua changes, so mods installed by an older app
+/// show as "outdated" and a reinstall picks up the fixes.
+const GENERATOR_VERSION: u32 = 2;
+
+/// What an installed mod's marker records. Old markers (plain project hash)
+/// never match, which is what we want: they predate this generator.
+fn project_hash(project: &[u8]) -> String {
+    let mut data = format!("bmm-creator-gen-{GENERATOR_VERSION}\n").into_bytes();
+    data.extend_from_slice(project);
+    sha256_hex(&data)
 }
 
 fn read_marker(dir: &Path) -> Option<CreatorMarker> {
