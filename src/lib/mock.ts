@@ -1,7 +1,9 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
+import { consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
 import type {
   Backup,
   BootstrapData,
+  CreatorMod,
   DiagnosticIssue,
   DiagnosticReport,
   FolderTarget,
@@ -36,6 +38,156 @@ let index: ModIndex | null = null;
 let lovely: { installed: boolean; version?: string; launch_option?: string } = { installed: false };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+let creatorMods: CreatorMod[] = [];
+let creatorReady = false;
+const creatorArt = new Map<string, string>();
+const creatorInstalls = new Map<string, { folder: string; hash: string }>();
+
+function creatorArtKey(id: string, key: string): string {
+  return `${id}/${key}`;
+}
+
+function seedCreator() {
+  if (creatorReady) return;
+  creatorReady = true;
+  const taken = new Set<string>();
+  const flush = jokerFromTemplate("flush_fan", taken);
+  if (flush) taken.add(flush.key);
+  const snow = jokerFromTemplate("snowball", taken);
+  if (snow) {
+    snow.rarity = "mythic";
+    taken.add(snow.key);
+  }
+  const gild = consumableFromTemplate("gild", taken);
+  if (gild) taken.add(gild.key);
+  const spark = consumableFromTemplate("windfall", taken);
+  if (spark) {
+    spark.name = "Spark";
+    spark.key = "spark";
+    spark.set = "rune";
+    taken.add(spark.key);
+  }
+  const jokers = [flush, snow].flatMap((joker) => (joker ? [joker] : []));
+  const consumables = [gild, spark].flatMap((card) => (card ? [card] : []));
+  const now = Math.floor(Date.now() / 1000);
+  for (const item of [...jokers, ...consumables]) {
+    try {
+      const url = renderJokerArt(142, 190, null, 0, 0, item.placeholder);
+      creatorArt.set(creatorArtKey("sample_jokers", item.key), url);
+      item.has_art = true;
+    } catch {
+      item.has_art = false;
+    }
+  }
+  creatorMods = [
+    {
+      id: "sample_jokers",
+      name: "Sample Jokers",
+      author: "you",
+      description: "A scaling joker, a custom rarity, a card type, and a couple of cards.",
+      version: "1.0.0",
+      prefix: "samplejk",
+      badge_colour: "E5484D",
+      rarities: [{ key: "mythic", name: "Mythic", badge_colour: "8A2BE2", weight: 0.02 }],
+      consumable_types: [{ key: "rune", name: "Rune", primary_colour: "2F6FED", secondary_colour: "C9D8FF", shop_rate: 2 }],
+      jokers,
+      consumables,
+      created_at: now - 86400,
+      updated_at: now - 3600,
+    },
+  ];
+}
+
+function creatorStamp(mod: CreatorMod): string {
+  const { created_at: _created, updated_at: _updated, ...rest } = mod;
+  void _created;
+  void _updated;
+  const artStamp = [...mod.jokers, ...(mod.consumables ?? [])]
+    .map((item) => {
+      const img = creatorArt.get(creatorArtKey(mod.id, item.key)) ?? "";
+      return `${item.key}:${img.length}:${img.slice(-32)}`;
+    })
+    .join("|");
+  return `${JSON.stringify(rest)}@${artStamp}`;
+}
+
+function creatorById(id: string): CreatorMod {
+  seedCreator();
+  const mod = creatorMods.find((item) => item.id === id);
+  if (!mod) throw "id: no joker mod with that id";
+  return mod;
+}
+
+function creatorItemKeys(mod: CreatorMod | undefined): string[] {
+  if (!mod) return [];
+  return [...(mod.jokers ?? []).map((joker) => joker.key), ...(mod.consumables ?? []).map((card) => card.key)];
+}
+
+function syncCreatorArt(id: string, prevKeys: string[], nextKeys: string[]) {
+  const removed = prevKeys.filter((key) => !nextKeys.includes(key));
+  const added = nextKeys.filter((key) => !prevKeys.includes(key));
+  if (removed.length === 1 && added.length === 1) {
+    const from = creatorArtKey(id, removed[0]);
+    const to = creatorArtKey(id, added[0]);
+    const img = creatorArt.get(from);
+    if (img && !creatorArt.has(to)) creatorArt.set(to, img);
+    creatorArt.delete(from);
+    return;
+  }
+  for (const key of removed) creatorArt.delete(creatorArtKey(id, key));
+}
+
+function creatorFolder(mod: CreatorMod): string {
+  const clean = mod.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").trim().replace(/[. ]+$/g, "");
+  const base = clean || mod.id;
+  const markerId = `bmm_${mod.id}`;
+  const clash = installed.some((item) => item.folder === base && item.marker?.id !== markerId);
+  return clash ? `${base}_${mod.id}` : base;
+}
+
+function rememberCreatorInstall(mod: CreatorMod, folder: string) {
+  creatorInstalls.set(mod.id, { folder, hash: creatorStamp(mod) });
+  const markerId = `bmm_${mod.id}`;
+  installed = installed.filter((item) => item.marker?.id !== markerId && item.folder !== folder);
+  installed.push({
+    folder,
+    path: `C:/Users/you/AppData/Roaming/Balatro/Mods/${folder}`,
+    enabled: true,
+    marker: {
+      id: markerId,
+      title: mod.name,
+      version: mod.version,
+      source: "builtin",
+      installed_at: Math.floor(Date.now() / 1000),
+    },
+  });
+}
+
+function forgetCreatorInstall(id: string) {
+  const rec = creatorInstalls.get(id);
+  creatorInstalls.delete(id);
+  const markerId = `bmm_${id}`;
+  installed = installed.filter((item) => item.marker?.id !== markerId && item.folder !== rec?.folder);
+}
+
+function creatorStatusOf(mod: CreatorMod) {
+  const rec = creatorInstalls.get(mod.id);
+  if (!rec) return { installed: false, folder: null, outdated: false };
+  return { installed: true, folder: rec.folder, outdated: rec.hash !== creatorStamp(mod) };
+}
+
+function saveCreatorMod(input: CreatorMod): CreatorMod {
+  seedCreator();
+  const prev = creatorMods.find((item) => item.id === input?.id);
+  const saved = normaliseCreatorMod(input, creatorMods);
+  syncCreatorArt(saved.id, creatorItemKeys(prev), creatorItemKeys(saved));
+  for (const item of [...saved.jokers, ...(saved.consumables ?? [])]) {
+    item.has_art = creatorArt.has(creatorArtKey(saved.id, item.key));
+  }
+  creatorMods = [saved, ...creatorMods.filter((item) => item.id !== saved.id)];
+  return saved;
+}
 
 export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(150);
@@ -366,6 +518,69 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         },
         issues,
       } satisfies DiagnosticReport);
+    }
+    case "creator_list": {
+      seedCreator();
+      const list = [...creatorMods].sort((a, b) => b.updated_at - a.updated_at);
+      return r(structuredClone(list));
+    }
+    case "creator_save":
+      return r(structuredClone(saveCreatorMod(args.mod as CreatorMod)));
+    case "creator_delete": {
+      const id = String(args.id ?? "");
+      creatorById(id);
+      forgetCreatorInstall(id);
+      for (const key of [...creatorArt.keys()]) {
+        if (key.startsWith(`${id}/`)) creatorArt.delete(key);
+      }
+      creatorMods = creatorMods.filter((item) => item.id !== id);
+      return r(undefined);
+    }
+    case "creator_set_art": {
+      const id = String(args.id ?? "");
+      const jokerKey = String(args.jokerKey ?? "");
+      const png1x = String(args.png1x ?? "")
+        .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "")
+        .replace(/\s/g, "");
+      const png2x = String(args.png2x ?? "")
+        .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "")
+        .replace(/\s/g, "");
+      const mod = creatorById(id);
+      const item = mod.jokers.find((entry) => entry.key === jokerKey) ?? mod.consumables?.find((entry) => entry.key === jokerKey);
+      if (!item) throw "jokerKey: no item with that key";
+      if (!png1x) throw "png1x: image data is empty";
+      if (!png2x) throw "png2x: image data is empty";
+      if (!/^[A-Za-z0-9+/=]+$/.test(png1x)) throw "png1x: expected base64 image data";
+      if (!/^[A-Za-z0-9+/=]+$/.test(png2x)) throw "png2x: expected base64 image data";
+      creatorArt.set(creatorArtKey(id, jokerKey), `data:image/png;base64,${png2x}`);
+      item.has_art = true;
+      mod.updated_at = Math.floor(Date.now() / 1000);
+      return r(undefined);
+    }
+    case "creator_get_art": {
+      seedCreator();
+      return r(creatorArt.get(creatorArtKey(String(args.id ?? ""), String(args.jokerKey ?? ""))) ?? null);
+    }
+    case "creator_build":
+      return r(previewBuild(args.mod as CreatorMod));
+    case "creator_install": {
+      const mod = creatorById(String(args.id ?? ""));
+      const folder = creatorFolder(mod);
+      rememberCreatorInstall(mod, folder);
+      return r({ folder });
+    }
+    case "creator_uninstall": {
+      const id = String(args.id ?? "");
+      creatorById(id);
+      forgetCreatorInstall(id);
+      return r(undefined);
+    }
+    case "creator_status":
+      return r(creatorStatusOf(creatorById(String(args.id ?? ""))));
+    case "creator_export": {
+      const mod = creatorById(String(args.id ?? ""));
+      const safe = mod.name.replace(/[^\w.-]+/g, "_") || mod.id;
+      return r({ path: `C:/Users/you/Downloads/${safe}.zip` });
     }
     case "mod_config_get":
       return r({ mod_id: "x", is_default: false, config: { type: "table", value: [

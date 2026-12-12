@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use mm_core::bulk::{self, BulkReport, FolderTarget};
 use mm_core::changelog::{self, ModChangelog};
 use mm_core::config::Settings;
+use mm_core::creator;
 use mm_core::diagnostics::{self, DiagnosticReport};
 use mm_core::game::{self, GamePaths};
 use mm_core::install::{self, InstallReport, InstalledMod, PackReport};
@@ -1444,16 +1445,21 @@ async fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
-async fn open_folder(app: AppHandle, state: State<'_, AppState>, target: FolderTarget) -> Result<()> {
+async fn open_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target: FolderTarget,
+) -> Result<()> {
     let st = state.inner().clone();
     let _guard = st.inner.fs_lock.lock().await;
     let st_bg = st.clone();
     run_blocking_result(move || {
         let paths = st_bg.paths();
         if let FolderTarget::Mod { ref folder } = target {
-            let mods_dir = paths.mods_dir.as_deref().ok_or_else(|| {
-                Error::msg("can't find your Mods folder. set it in settings.")
-            })?;
+            let mods_dir = paths
+                .mods_dir
+                .as_deref()
+                .ok_or_else(|| Error::msg("can't find your Mods folder. set it in settings."))?;
             validate_mod_folder(mods_dir, folder)?;
         }
         let dir = bulk::resolve_folder(&paths, &target)?;
@@ -1979,6 +1985,89 @@ async fn clean_duplicate_lovely(state: State<'_, AppState>) -> Result<LovelyStat
     run_blocking_result(move || diagnostics::clean_duplicate_lovely(&st_bg.paths())).await
 }
 
+// ----- joker creator -----
+
+#[tauri::command]
+async fn creator_list() -> Result<Vec<creator::CreatorMod>> {
+    run_blocking_result(|| creator::Store::from_config().list()).await
+}
+
+#[tauri::command]
+async fn creator_save(r#mod: creator::CreatorMod) -> Result<creator::CreatorMod> {
+    run_blocking_result(move || creator::Store::from_config().save(r#mod)).await
+}
+
+#[tauri::command]
+async fn creator_delete(state: State<'_, AppState>, id: String) -> Result<()> {
+    let st = state.inner().clone();
+    let _guard = st.inner.fs_lock.lock().await;
+    let st_bg = st.clone();
+    run_blocking_result(move || {
+        let mods = st_bg.mods_dir().ok();
+        creator::Store::from_config().delete(&id, mods.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_set_art(
+    id: String,
+    joker_key: String,
+    png1x: String,
+    png2x: String,
+) -> Result<()> {
+    run_blocking_result(move || {
+        creator::Store::from_config().set_art(&id, &joker_key, &png1x, &png2x)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_get_art(id: String, joker_key: String) -> Result<Option<String>> {
+    run_blocking_result(move || creator::Store::from_config().get_art(&id, &joker_key)).await
+}
+
+#[tauri::command]
+async fn creator_build(r#mod: creator::CreatorMod) -> Result<creator::GeneratedMod> {
+    run_blocking_result(move || creator::build(&r#mod)).await
+}
+
+#[tauri::command]
+async fn creator_install(state: State<'_, AppState>, id: String) -> Result<creator::InstallResult> {
+    let st = state.inner().clone();
+    st.run_mods_blocking(move |mods| creator::Store::from_config().install(&id, &mods))
+        .await
+}
+
+#[tauri::command]
+async fn creator_uninstall(state: State<'_, AppState>, id: String) -> Result<()> {
+    let st = state.inner().clone();
+    st.run_mods_blocking(move |mods| creator::Store::from_config().uninstall(&id, &mods))
+        .await
+}
+
+#[tauri::command]
+async fn creator_status(state: State<'_, AppState>, id: String) -> Result<creator::CreatorStatus> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let mods = st.mods_dir().ok();
+        creator::Store::from_config().status(&id, mods.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_export(app: AppHandle, id: String) -> Result<creator::ExportResult> {
+    run_blocking_result(move || {
+        let path = creator::Store::from_config().export(&id)?;
+        let _ = app.opener().reveal_item_in_dir(&path);
+        Ok(creator::ExportResult {
+            path: path.to_string_lossy().into_owned(),
+        })
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new(Settings::load());
@@ -2090,6 +2179,16 @@ pub fn run() {
             take_pending_deep_links,
             run_diagnostics,
             clean_duplicate_lovely,
+            creator_list,
+            creator_save,
+            creator_delete,
+            creator_set_art,
+            creator_get_art,
+            creator_build,
+            creator_install,
+            creator_uninstall,
+            creator_status,
+            creator_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
