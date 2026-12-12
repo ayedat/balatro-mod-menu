@@ -15,8 +15,17 @@
 //!   `context.blueprint` (set when Blueprint copies `calculate`). Copying is
 //!   already gated by `blueprint_compat`, so generated checks do not also
 //!   reject `context.blueprint`.
-//! - Manifest dependency `Steamodded (>=1.0.0~BETA)` still matches current
-//!   26.x releases (`26.1002.0` > `1.0.0~BETA`). Docs: docs.smods.dev Mod Metadata.
+//! - Manifest dependency is `Steamodded (>=1.0.0~BETA-0711a)`. Checked by tag
+//!   on 2026-12-12: `SMODS.destroy_cards` first ships in `1.0.0-beta-0530b`,
+//!   `SMODS.pseudorandom_probability` in `1.0.0-beta-0711a`, so a plain
+//!   `>=1.0.0~BETA` let older Steamodded load the mod and crash on use.
+//!   26.x releases still match (`26.1002.0` > `1.0.0~BETA-0711a`).
+//! - Chance rolls use `SMODS.pseudorandom_probability(card, seed, 1, odds)` so
+//!   Oops! All 6s and other mods' `mod_probability` hooks apply.
+//! - Before `1.0.0-beta-1221a` (no `SMODS.upgrade_poker_hands`),
+//!   `level_up_hand` did not set the hand name in the hand text box; callers
+//!   wrapped it in `update_hand_text`. Generated code does that only on old
+//!   Steamodded.
 //!
 //! v2 names were checked against Steamodded `main` on 2026-12-11
 //! (`src/game_object.lua`, `src/utils.lua`):
@@ -70,7 +79,7 @@ use crate::{Error, Result};
 
 const MARKER_FILE: &str = ".bmm-creator.json";
 /// Same string the spec shows. See the module docs for the version check.
-pub const STEAMODDED_DEPENDENCY: &str = "Steamodded (>=1.0.0~BETA)";
+pub const STEAMODDED_DEPENDENCY: &str = "Steamodded (>=1.0.0~BETA-0711a)";
 const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 
@@ -1775,7 +1784,7 @@ fn cond_src(c: &Condition, odds: Option<usize>, seed_prefix: &str) -> String {
             let i = odds.unwrap_or(1);
             let seed = lua_quote(&format!("{seed_prefix}_{i}"));
             format!(
-                "pseudorandom({seed}) < G.GAME.probabilities.normal / card.ability.extra.odds_{i}"
+                "SMODS.pseudorandom_probability(card, {seed}, 1, card.ability.extra.odds_{i})"
             )
         }
     }
@@ -2133,7 +2142,7 @@ fn loc_var_exprs(j: &CustomJoker) -> Vec<String> {
     if rest.is_empty() {
         return Vec::new();
     }
-    let mut out = vec!["G.GAME.probabilities.normal or 1".to_string()];
+    let mut out = vec!["(G.GAME and G.GAME.probabilities.normal or 1)".to_string()];
     out.append(&mut rest);
     out
 }
@@ -2313,7 +2322,11 @@ fn emit_can_use(buf: &mut Buf, c: &CustomConsumable) {
                 2,
                 "local croom = (G.consumeables and G.consumeables.config and G.consumeables.cards and (G.consumeables.config.card_limit - #G.consumeables.cards)) or 0",
             );
-            buf.line(2, "if croom < 1 then return false end");
+            // Like The Emperor: using a card from the consumable row frees its slot.
+            buf.line(
+                2,
+                "if croom < 1 and not (card.area and card.area == G.consumeables) then return false end",
+            );
         }
     }
     buf.line(2, "return true");
@@ -2359,6 +2372,10 @@ fn emit_use(buf: &mut Buf, m: &CreatorMod, c: &CustomConsumable) {
             buf.line(6, "c:flip()");
             buf.line(5, "end");
             buf.line(4, "end");
+        });
+        // Vanilla Tarots deselect the hand when they finish.
+        emit_event(buf, "0.2", |buf| {
+            buf.line(4, "if G.hand then G.hand:unhighlight_all() end");
         });
     }
     buf.line(1, "end,");
@@ -2414,14 +2431,19 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
             }
             EditionTarget::RandomJoker => {
                 buf.line(indent, "do");
-                buf.line(
-                    indent + 1,
-                    "if G.jokers and G.jokers.cards and #G.jokers.cards > 0 then",
-                );
+                // Like Wheel of Fortune: only jokers with no edition, so a
+                // Negative joker is never overwritten (that loses a slot).
+                buf.line(indent + 1, "local pool = {}");
+                buf.line(indent + 1, "if G.jokers and G.jokers.cards then");
+                buf.line(indent + 2, "for _, v in ipairs(G.jokers.cards) do");
+                buf.line(indent + 3, "if not v.edition then pool[#pool + 1] = v end");
+                buf.line(indent + 2, "end");
+                buf.line(indent + 1, "end");
+                buf.line(indent + 1, "if #pool > 0 then");
                 buf.line(
                     indent + 2,
                     &format!(
-                        "local j = pseudorandom_element(G.jokers.cards, pseudoseed({}))",
+                        "local j = pseudorandom_element(pool, pseudoseed({}))",
                         lua_quote(&format!("{seed}_edition"))
                     ),
                 );
@@ -2459,6 +2481,7 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
                 buf.line(at + 2, "G.hand:emplace(copy)");
                 buf.line(at + 1, "end");
                 buf.line(at + 1, "copy:start_materialize()");
+                buf.line(at + 1, "playing_card_joker_effects({ copy })");
                 buf.line(at, "end");
             });
             buf.line(indent, "end");
@@ -2479,13 +2502,7 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
         }
         Action::LevelUpHand { hand, levels } => match hand {
             LevelHand::Hand(h) => {
-                buf.line(
-                    indent,
-                    &format!(
-                        "level_up_hand(card, {}, nil, {levels})",
-                        lua_quote(h.as_str())
-                    ),
-                );
+                emit_level_up(buf, indent, &lua_quote(h.as_str()), *levels);
             }
             LevelHand::MostPlayed(_) => {
                 buf.line(indent, "do");
@@ -2501,10 +2518,7 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
                 buf.line(indent + 3, "end");
                 buf.line(indent + 2, "end");
                 buf.line(indent + 1, "end");
-                buf.line(
-                    indent + 1,
-                    &format!("level_up_hand(card, best, nil, {levels})"),
-                );
+                emit_level_up(buf, indent + 1, "best", *levels);
                 buf.line(indent, "end");
             }
         },
@@ -2535,6 +2549,27 @@ fn emit_action(buf: &mut Buf, indent: usize, action: &Action, seed: &str) {
             buf.line(indent, "end");
         }
     }
+}
+
+/// `level_up_hand` for `hand` (a Lua expression). Steamodded before
+/// `1.0.0-beta-1221a` left the hand name blank and the chips/mult on screen
+/// unless the caller wrapped it in `update_hand_text`, like vanilla planets.
+fn emit_level_up(buf: &mut Buf, indent: usize, hand: &str, levels: u32) {
+    buf.line(indent, "if SMODS.upgrade_poker_hands then");
+    buf.line(indent + 1, &format!("level_up_hand(card, {hand}, nil, {levels})"));
+    buf.line(indent, "else");
+    buf.line(
+        indent + 1,
+        &format!(
+            "update_hand_text({{ sound = \"button\", volume = 0.7, pitch = 0.8, delay = 0.3 }}, {{ handname = localize({hand}, \"poker_hands\"), chips = G.GAME.hands[{hand}].chips, mult = G.GAME.hands[{hand}].mult, level = G.GAME.hands[{hand}].level }})"
+        ),
+    );
+    buf.line(indent + 1, &format!("level_up_hand(card, {hand}, nil, {levels})"));
+    buf.line(
+        indent + 1,
+        "update_hand_text({ sound = \"button\", volume = 0.7, pitch = 1.1, delay = 0 }, { mult = 0, chips = 0, handname = \"\", level = \"\" })",
+    );
+    buf.line(indent, "end");
 }
 
 fn emit_for_selected(buf: &mut Buf, indent: usize, body: impl FnOnce(&mut Buf, usize)) {
@@ -3492,9 +3527,9 @@ mod tests {
         assert!(lua.contains("#context.full_hand <= 3"));
         assert!(lua.contains("#context.full_hand >= 4"));
         assert!(lua.contains("G.GAME.current_round.discards_left == 0"));
-        assert!(lua.contains("pseudorandom("));
-        assert!(lua.contains("G.GAME.probabilities.normal / card.ability.extra.odds_1"));
-        assert!(lua.contains("G.GAME.probabilities.normal or 1"));
+        assert!(lua.contains("SMODS.pseudorandom_probability(card, \""));
+        assert!(lua.contains("_1\", 1, card.ability.extra.odds_1)"));
+        assert!(lua.contains("(G.GAME and G.GAME.probabilities.normal or 1)"));
         assert!(lua.contains("odds_1 = 4"));
         assert!(lua.contains("key = \"j_lucky_fan\""));
         assert!(lua.contains("path = \"j_lucky_fan.png\""));
@@ -3563,6 +3598,9 @@ local J
 SMODS = { Atlas = function(t) end, Joker = function(t) J = t end }
 G = { play = "play", hand = "hand", GAME = { probabilities = { normal = 1 }, current_round = { discards_left = 0 } } }
 function pseudorandom(s) return 0.01 end
+function SMODS.pseudorandom_probability(_, seed, num, den)
+  return pseudorandom(seed) < G.GAME.probabilities.normal * num / den
+end
 dofile(arg[1])
 local card = { ability = { extra = J.config.extra } }
 local function pc(suit, id, face)
@@ -4167,7 +4205,7 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(lua.contains("card.ability.extra.s_mult = card.ability.extra.s_mult + 2"));
         assert!(lua.contains("card.ability.extra.s_mult = 4"));
         assert!(lua.contains(
-            "G.GAME.probabilities.normal or 1, card.ability.extra.s_chips, card.ability.extra.s_mult, card.ability.extra.s_xmult, card.ability.extra.s_dollars"
+            "(G.GAME and G.GAME.probabilities.normal or 1), card.ability.extra.s_chips, card.ability.extra.s_mult, card.ability.extra.s_xmult, card.ability.extra.s_dollars"
         ));
         assert!(lua.contains("{C:inactive}(Currently {C:mult}+#3#{C:inactive} Mult)"));
         assert!(lua.contains("This Joker gains {C:mult}+2{} Mult"));
@@ -4418,6 +4456,10 @@ call("xskip", { joker_main = true, blueprint = 1 })
             "ease_dollars:20",
             "level_up_hand:Flush:2",
             "level_up_hand:Flush:1",
+            "update_hand_text:Flush",
+            "update_hand_text:",
+            "playing_card_added:1",
+            "unhighlight",
             "add_card:Joker:myjokers_kit",
             "joker_edition:holo:true",
             "joker_juice",
@@ -4467,6 +4509,12 @@ function ease_dollars(n) print("ease_dollars:" .. tostring(n)) end
 function level_up_hand(_, hand, _, amount)
   print("level_up_hand:" .. tostring(hand) .. ":" .. tostring(amount))
 end
+function update_hand_text(_, vals)
+  print("update_hand_text:" .. tostring(vals.handname))
+end
+function playing_card_joker_effects(cards)
+  print("playing_card_added:" .. tostring(#cards))
+end
 function copy_card(_, _, _, id)
   print("copy_card:" .. tostring(id))
   return {
@@ -4504,6 +4552,7 @@ G = {
   hand = {
     highlighted = {},
     emplace = function() print("emplace") end,
+    unhighlight_all = function() print("unhighlight") end,
   },
   deck = { config = { card_limit = 52 } },
   playing_cards = {},

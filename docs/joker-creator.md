@@ -161,7 +161,7 @@ Manifest (check current Steamodded docs for the exact minimum version string):
   "main_file": "main.lua",
   "version": "1.0.0",
   "badge_colour": "E5484D",
-  "dependencies": ["Steamodded (>=1.0.0~BETA)"]
+  "dependencies": ["Steamodded (>=1.0.0~BETA-0711a)"]
 }
 ```
 

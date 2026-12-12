@@ -1691,7 +1691,7 @@ function condExpr(condition: Condition, seed: string, slot: number): string {
     case "no_discards_left":
       return "G.GAME.current_round.discards_left == 0";
     case "chance":
-      return `pseudorandom(${luaString(`${seed}_${slot}`)}) < (G.GAME.probabilities.normal or 1) / card.ability.extra.odds_${slot}`;
+      return `SMODS.pseudorandom_probability(card, ${luaString(`${seed}_${slot}`)}, 1, card.ability.extra.odds_${slot})`;
   }
 }
 
@@ -2188,7 +2188,7 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
     main_file: "main.lua",
     version: safe.version ?? "1.0.0",
     badge_colour: safe.badge_colour ?? "E5484D",
-    dependencies: ["Steamodded (>=1.0.0~BETA)"],
+    dependencies: ["Steamodded (>=1.0.0~BETA-0711a)"],
   };
   const body = ["-- made with Balatro Mod Menu's joker creator", ""];
   for (const rarity of rarities) {
