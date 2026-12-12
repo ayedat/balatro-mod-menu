@@ -351,14 +351,18 @@ pub fn apply_in(
 }
 
 /// Put back the values the tweaks replaced. Anything else changed in the game
-/// since then (volume, resolution...) is kept.
+/// since then (volume, resolution...) is kept, and so is a tweaked option the
+/// player has changed again themselves (say game speed set to 2 in game, or a
+/// speed mod's 8x): only values still equal to what we wrote go back.
 pub fn undo_in(save_root: &Path, mods_dir: Option<&Path>, state_dir: &Path) -> Result<PerfStatus> {
     let originals = read_originals(state_dir);
     if !originals.is_empty()
         && let Some(Loaded { mut table, enc, .. }) = load(save_root)?
     {
         for t in TWEAKS {
-            if let (Some(old), Some(cur)) = (originals.get(t.id), get_mut(&mut table, t.path)) {
+            if let (Some(old), Some(cur)) = (originals.get(t.id), get_mut(&mut table, t.path))
+                && (t.target)(old).as_ref() == Some(&*cur)
+            {
                 *cur = old.clone();
             }
         }
@@ -538,6 +542,20 @@ mod tests {
         );
         assert_eq!(get(&t, &["screenshake"]), Some(&Lua::Number(30.0)));
         assert_eq!(get(&t, &["SOUND", "volume"]), Some(&Lua::Number(80.0)));
+    }
+
+    #[test]
+    fn undo_keeps_an_option_the_player_changed_again() {
+        let (_d, save, state) = setup(&deflate(SAMPLE));
+        apply_in(&save, None, &state, &all_ids()).unwrap();
+        let mut t = reload(&save);
+        *get_mut(&mut t, &["GAMESPEED"]).unwrap() = Lua::Number(2.0);
+        save_for_test(&save, &t);
+        let st = undo_in(&save, None, &state).unwrap();
+        assert!(!st.can_undo);
+        let t = reload(&save);
+        assert_eq!(get(&t, &["GAMESPEED"]), Some(&Lua::Number(2.0)));
+        assert_eq!(get(&t, &["GRAPHICS", "crt"]), Some(&Lua::Number(70.0)));
     }
 
     fn save_for_test(save_root: &Path, t: &Lua) {
