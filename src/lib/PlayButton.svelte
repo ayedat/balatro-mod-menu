@@ -120,6 +120,7 @@
   <button
     type="button"
     class="btn green play-main"
+    aria-keyshortcuts="Control+P"
     class:loading={launching}
     disabled={launching}
     aria-busy={launching}

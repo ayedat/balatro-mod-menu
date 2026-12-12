@@ -350,24 +350,6 @@
     }
   }
 
-  function onWindowKeydown(e: KeyboardEvent) {
-    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      (target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT" ||
-        target.isContentEditable)
-    ) {
-      return;
-    }
-    if (document.querySelector('[role="dialog"]')) return;
-    e.preventDefault();
-    searchEl?.focus();
-    searchEl?.select();
-  }
-
   function onSearchKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       if (query) {
@@ -380,8 +362,6 @@
   }
 </script>
 
-<svelte:window onkeydown={onWindowKeydown} />
-
 <div class="toolbar">
   <div class="bar">
     <div class="search-wrap">
@@ -390,8 +370,10 @@
       </span>
       <input
         bind:this={searchEl}
+        id="browse-search"
         type="search"
         class="search"
+        aria-keyshortcuts="Control+K /"
         placeholder="Search mods by title, author, or description..."
         aria-label="Search mods"
         bind:value={query}
@@ -408,7 +390,7 @@
           <Icon name="x" size={14} />
         </button>
       {:else}
-        <kbd class="kbd" aria-hidden="true" title="Press / to focus search">/</kbd>
+        <kbd class="kbd" aria-hidden="true" title="Press / or Ctrl+K to search">/</kbd>
       {/if}
     </div>
 
