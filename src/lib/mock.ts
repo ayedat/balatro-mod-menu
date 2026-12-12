@@ -1,5 +1,5 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import { consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
+import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
 import type {
   Backup,
   BootstrapData,
@@ -67,6 +67,25 @@ function creatorArtKey(id: string, key: string): string {
   return `${id}/${key}`;
 }
 
+function pngSize(b64: string): { width: number; height: number } | null {
+  let bytes: Uint8Array;
+  try {
+    const bin = atob(b64);
+    bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  if (bytes.length < 24) return null;
+  const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  return { width, height };
+}
+
+function expectPng(label: string, b64: string, width: number, height: number) {
+  const size = pngSize(b64);
+  if (!size || size.width !== width || size.height !== height) throw `${label}: expected ${width}x${height}`;
+}
+
 function seedCreator() {
   if (creatorReady) return;
   creatorReady = true;
@@ -112,6 +131,10 @@ function seedCreator() {
       consumable_types: [{ key: "rune", name: "Rune", primary_colour: "2F6FED", secondary_colour: "C9D8FF", shop_rate: 2 }],
       jokers,
       consumables,
+      decks: [],
+      vouchers: [],
+      challenges: [],
+      tags: [],
       created_at: now - 86400,
       updated_at: now - 3600,
     },
@@ -122,7 +145,7 @@ function creatorStamp(mod: CreatorMod): string {
   const { created_at: _created, updated_at: _updated, ...rest } = mod;
   void _created;
   void _updated;
-  const artStamp = [...mod.jokers, ...(mod.consumables ?? [])]
+  const artStamp = [...mod.jokers, ...(mod.consumables ?? []), ...(mod.decks ?? []), ...(mod.vouchers ?? []), ...(mod.tags ?? [])]
     .map((item) => {
       const img = creatorArt.get(creatorArtKey(mod.id, item.key)) ?? "";
       return `${item.key}:${img.length}:${img.slice(-32)}`;
@@ -140,7 +163,13 @@ function creatorById(id: string): CreatorMod {
 
 function creatorItemKeys(mod: CreatorMod | undefined): string[] {
   if (!mod) return [];
-  return [...(mod.jokers ?? []).map((joker) => joker.key), ...(mod.consumables ?? []).map((card) => card.key)];
+  return [
+    ...(mod.jokers ?? []).map((joker) => joker.key),
+    ...(mod.consumables ?? []).map((card) => card.key),
+    ...(mod.decks ?? []).map((deck) => deck.key),
+    ...(mod.vouchers ?? []).map((voucher) => voucher.key),
+    ...(mod.tags ?? []).map((tag) => tag.key),
+  ];
 }
 
 function syncCreatorArt(id: string, prevKeys: string[], nextKeys: string[]) {
@@ -201,7 +230,7 @@ function saveCreatorMod(input: CreatorMod): CreatorMod {
   const prev = creatorMods.find((item) => item.id === input?.id);
   const saved = normaliseCreatorMod(input, creatorMods);
   syncCreatorArt(saved.id, creatorItemKeys(prev), creatorItemKeys(saved));
-  for (const item of [...saved.jokers, ...(saved.consumables ?? [])]) {
+  for (const item of [...saved.jokers, ...(saved.consumables ?? []), ...(saved.decks ?? []), ...(saved.vouchers ?? []), ...(saved.tags ?? [])]) {
     item.has_art = creatorArt.has(creatorArtKey(saved.id, item.key));
   }
   creatorMods = [saved, ...creatorMods.filter((item) => item.id !== saved.id)];
@@ -576,12 +605,27 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "")
         .replace(/\s/g, "");
       const mod = creatorById(id);
-      const item = mod.jokers.find((entry) => entry.key === jokerKey) ?? mod.consumables?.find((entry) => entry.key === jokerKey);
-      if (!item) throw "jokerKey: no item with that key";
+      const kind = artKind(mod, jokerKey);
+      const item =
+        kind === "joker"
+          ? mod.jokers.find((entry) => entry.key === jokerKey)
+          : kind === "consumable"
+            ? mod.consumables?.find((entry) => entry.key === jokerKey)
+            : kind === "deck"
+              ? mod.decks?.find((entry) => entry.key === jokerKey)
+              : kind === "voucher"
+                ? mod.vouchers?.find((entry) => entry.key === jokerKey)
+                : kind === "tag"
+                  ? mod.tags?.find((entry) => entry.key === jokerKey)
+                  : undefined;
+      if (!item || !kind) throw "jokerKey: no item with that key";
       if (!png1x) throw "png1x: image data is empty";
       if (!png2x) throw "png2x: image data is empty";
       if (!/^[A-Za-z0-9+/=]+$/.test(png1x)) throw "png1x: expected base64 image data";
       if (!/^[A-Za-z0-9+/=]+$/.test(png2x)) throw "png2x: expected base64 image data";
+      const size = artSize(kind);
+      expectPng("png1x", png1x, size.px, size.py);
+      expectPng("png2x", png2x, size.px * 2, size.py * 2);
       creatorArt.set(creatorArtKey(id, jokerKey), `data:image/png;base64,${png2x}`);
       item.has_art = true;
       mod.updated_at = Math.floor(Date.now() / 1000);

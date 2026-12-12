@@ -333,6 +333,10 @@ export interface CreatorMod {
   rarities: CustomRarity[];
   consumable_types: CustomConsumableType[];
   consumables: CustomConsumable[];
+  decks: Deck[];
+  vouchers: Voucher[];
+  challenges: Challenge[];
+  tags: Tag[];
   created_at: number;
   updated_at: number;
 }
@@ -403,6 +407,118 @@ export interface CustomConsumable {
   has_art: boolean;
   select: { min: number; max: number };
   actions: Action[];
+}
+
+export type SuitName = "Spades" | "Hearts" | "Clubs" | "Diamonds";
+
+export interface ItemRef {
+  source: "vanilla" | "mod";
+  key: string;
+}
+
+export interface DeckStart {
+  dollars: number;
+  hands: number;
+  discards: number;
+  hand_size: number;
+  joker_slots: number;
+  consumable_slots: number;
+  suits: SuitName[] | null;
+  ranks: number[] | null;
+  enhancement: Enhancement | null;
+  jokers: ItemRef[];
+  consumables: ItemRef[];
+  vouchers: ItemRef[];
+}
+
+export interface Deck {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  start: DeckStart;
+}
+
+export type VoucherSlot = "hand_size" | "hands" | "discards" | "joker_slots" | "consumable_slots" | "shop_slots";
+
+export type VoucherEffect =
+  | { kind: VoucherSlot; amount: number }
+  | { kind: "dollars"; amount: number }
+  | { kind: "interest_cap"; amount: number }
+  | { kind: "reroll_discount"; amount: number }
+  | { kind: "shop_discount"; percent: number };
+
+export interface Voucher {
+  key: string;
+  name: string;
+  cost: number;
+  requires: ItemRef | null;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  effects: VoucherEffect[];
+}
+
+export interface ChallengeRule {
+  id: string;
+}
+
+export interface ChallengeModifiers {
+  dollars: number | null;
+  hands: number | null;
+  discards: number | null;
+  hand_size: number | null;
+  joker_slots: number | null;
+  consumable_slots: number | null;
+  reroll_cost: number | null;
+}
+
+export type ChallengeEdition = "foil" | "holo" | "polychrome" | "negative";
+
+export interface ChallengeJoker {
+  item: ItemRef;
+  eternal: boolean;
+  edition: ChallengeEdition | null;
+}
+
+export interface Challenge {
+  key: string;
+  name: string;
+  deck: ItemRef;
+  rules: ChallengeRule[];
+  modifiers: ChallengeModifiers;
+  jokers: ChallengeJoker[];
+  consumables: ItemRef[];
+  vouchers: ItemRef[];
+  banned: {
+    jokers: ItemRef[];
+    consumables: ItemRef[];
+    vouchers: ItemRef[];
+    tags: ItemRef[];
+    blinds: ItemRef[];
+  };
+  suits: SuitName[] | null;
+  ranks: number[] | null;
+}
+
+export type TagReward =
+  | { kind: "dollars"; amount: number }
+  | { kind: "booster"; pack: ItemRef }
+  | { kind: "create"; item: ItemRef | null; set: "Joker" | "Tarot" | "Planet" | "Spectral" | string; rarity?: 1 | 2 | 3 | 4 | string }
+  | { kind: "free_reroll"; count: number };
+
+export interface Tag {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  min_ante: number;
+  reward: TagReward;
 }
 
 export interface Rule {
