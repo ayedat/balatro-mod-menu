@@ -55,6 +55,45 @@
 //!   return those same keys, so grow/reset, blueprint, and `give_stored` stay
 //!   in one `calculate` result. `scale_card` also bails when `G.deck` is nil
 //!   and opens a nested `calculate_context`.
+//!
+//! v3 round 1 (decks, vouchers, challenges, tags) was checked against
+//! Steamodded `main` on 2026-12-12:
+//! - `src/game_object.lua`: `SMODS.Back` `class_prefix = 'b'`; `SMODS.Voucher`
+//!   `class_prefix = 'v'`, `cost = 10`; `SMODS.Challenge` `class_prefix = 'c'`,
+//!   `consumeables`, `rules`, `jokers`, `vouchers`, `restrictions`, `deck`;
+//!   `SMODS.Tag` `class_prefix = 'tag'`, `min_ante`. `SMODS.add_prefixes` adds
+//!   the mod prefix, then the class prefix (`j`, `c`, `v`, `b`, `bl`, `tag`,
+//!   `p`, `m`, `e`).
+//! - `lovely/back.toml`: `apply(self, back)` runs at the start of
+//!   `Back:apply_to_run`. The same file grants `config.jokers` with
+//!   `create_card`. Starting-stat edits are done in `apply` by writing
+//!   `G.GAME.starting_params` (`dollars`, `hands`, `discards`, `hand_size`,
+//!   `joker_slots`, `consumable_slots`), the keys SMODS.Challenge modifiers
+//!   use. Stake code in `game_object.lua` already writes
+//!   `G.GAME.starting_params.discards`.
+//! - `lovely/playing_card.toml`: `initial_deck.ranks` / `initial_deck.suits`
+//!   (also `Ranks` / `Suits`) are whitelists compared to `v.value` (`"Ace"`,
+//!   `"10"`) and `v.suit` (`"Spades"`).
+//! - `lovely/center.toml`: `redeem(self, card)` runs from `Card:apply_to_run`.
+//!   `requires` is the documented list of full voucher keys on that center
+//!   (docs.smods.dev); this file does not rename it.
+//! - `lovely/challenge.toml` plus docs.smods.dev `SMODS.Challenge`: `rules.custom`
+//!   entries are `{id}` and default `value` to true (`G.GAME.modifiers[id]`).
+//!   Rules kept, because true is their real behaviour: `all_eternal`,
+//!   `chips_dollar_cap`, `debuff_played_cards`, `flipped_cards`, `inflation`,
+//!   `no_extra_hand_money`, `no_interest`, `no_reward`, `no_shop_jokers`.
+//!   Not accepted: `discard_cost`, `minus_hand_size_per_X_dollar`,
+//!   `no_reward_specific`, `set_eternal_ante`, `set_joker_slots_ante`,
+//!   `set_seed` (they need a non-boolean value this spec does not carry),
+//!   plus `daily` and `none`. Modifier ids: `dollars`, `discards`, `hands`,
+//!   `reroll_cost`, `joker_slots`, `consumable_slots`, `hand_size`.
+//!   `deck.yes_ranks` / `deck.yes_suits` are card-key maps (`"T"`, `"S"`).
+//!   `banned_other` entries use `type = "blind"`. Edition strings have no
+//!   `e_` prefix.
+//! - `lovely/tag.toml`: `apply(self, tag, context)` runs from `Tag:apply_to_run`;
+//!   a return value skips the vanilla body. `in_pool` is what
+//!   `SMODS.add_to_pool` calls (`src/utils.lua`). Trigger with `tag:yep`.
+//!   `SMODS.add_card` and `SMODS.change_free_rerolls` are in `src/utils.lua`.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -75,10 +114,14 @@ const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 
 mod card_type;
+mod challenge;
 mod consumable;
+mod deck;
 mod joker;
 mod lua;
 mod rarity;
+mod tag;
+mod voucher;
 
 pub use lua::lua_quote;
 
@@ -105,6 +148,18 @@ pub struct CreatorMod {
     /// Custom tarot/planet/spectral-style cards. Missing on v1 projects.
     #[serde(default)]
     pub consumables: Vec<CustomConsumable>,
+    /// Custom decks (`SMODS.Back`). Missing on older projects.
+    #[serde(default)]
+    pub decks: Vec<Deck>,
+    /// Custom vouchers. Missing on older projects.
+    #[serde(default)]
+    pub vouchers: Vec<Voucher>,
+    /// Custom challenges. No art. Missing on older projects.
+    #[serde(default)]
+    pub challenges: Vec<Challenge>,
+    /// Custom tags. Missing on older projects.
+    #[serde(default)]
+    pub tags: Vec<Tag>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -519,6 +574,250 @@ pub struct CustomConsumable {
     pub actions: Vec<Action>,
 }
 
+/// A vanilla center key, or a key from this mod. Mod keys are stored without
+/// the Steamodded prefix; emission adds `<class>_<prefix>_<key>`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ItemRef {
+    pub source: ItemSource,
+    pub key: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemSource {
+    Vanilla,
+    Mod,
+}
+
+/// Class prefix Steamodded prepends (`SMODS.modify_key`). `tag` and `bl` are
+/// the full prefix, not a single letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RefClass {
+    Joker,
+    Consumable,
+    Voucher,
+    Deck,
+    Blind,
+    Tag,
+    Booster,
+}
+
+impl RefClass {
+    pub(super) fn prefix(self) -> &'static str {
+        match self {
+            Self::Joker => "j",
+            Self::Consumable => "c",
+            Self::Voucher => "v",
+            Self::Deck => "b",
+            Self::Blind => "bl",
+            Self::Tag => "tag",
+            Self::Booster => "p",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Deck {
+    pub key: String,
+    pub name: String,
+    pub description: Vec<String>,
+    pub description_auto: bool,
+    pub placeholder: Placeholder,
+    pub has_art: bool,
+    #[serde(default)]
+    pub start: DeckStart,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct DeckStart {
+    #[serde(default)]
+    pub dollars: i64,
+    #[serde(default)]
+    pub hands: i64,
+    #[serde(default)]
+    pub discards: i64,
+    #[serde(default)]
+    pub hand_size: i64,
+    #[serde(default)]
+    pub joker_slots: i64,
+    #[serde(default)]
+    pub consumable_slots: i64,
+    #[serde(default)]
+    pub suits: Option<Vec<Suit>>,
+    #[serde(default)]
+    pub ranks: Option<Vec<u8>>,
+    #[serde(default)]
+    pub enhancement: Option<Enhancement>,
+    #[serde(default)]
+    pub jokers: Vec<ItemRef>,
+    #[serde(default)]
+    pub consumables: Vec<ItemRef>,
+    #[serde(default)]
+    pub vouchers: Vec<ItemRef>,
+}
+
+fn default_voucher_cost() -> i64 {
+    10
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Voucher {
+    pub key: String,
+    pub name: String,
+    #[serde(default = "default_voucher_cost")]
+    pub cost: i64,
+    #[serde(default)]
+    pub requires: Option<ItemRef>,
+    pub description: Vec<String>,
+    pub description_auto: bool,
+    pub placeholder: Placeholder,
+    pub has_art: bool,
+    #[serde(default)]
+    pub effects: Vec<VoucherEffect>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VoucherEffect {
+    HandSize { amount: i64 },
+    Hands { amount: i64 },
+    Discards { amount: i64 },
+    JokerSlots { amount: i64 },
+    ConsumableSlots { amount: i64 },
+    ShopSlots { amount: i64 },
+    Dollars { amount: i64 },
+    InterestCap { amount: i64 },
+    RerollDiscount { amount: i64 },
+    ShopDiscount { percent: i64 },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Challenge {
+    pub key: String,
+    pub name: String,
+    pub deck: ItemRef,
+    #[serde(default)]
+    pub rules: Vec<ChallengeRule>,
+    #[serde(default)]
+    pub modifiers: ChallengeModifiers,
+    #[serde(default)]
+    pub jokers: Vec<ChallengeJoker>,
+    #[serde(default)]
+    pub consumables: Vec<ItemRef>,
+    #[serde(default)]
+    pub vouchers: Vec<ItemRef>,
+    #[serde(default)]
+    pub banned: ChallengeBanned,
+    #[serde(default)]
+    pub suits: Option<Vec<Suit>>,
+    #[serde(default)]
+    pub ranks: Option<Vec<u8>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ChallengeRule {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct ChallengeModifiers {
+    #[serde(default)]
+    pub dollars: Option<i64>,
+    #[serde(default)]
+    pub hands: Option<i64>,
+    #[serde(default)]
+    pub discards: Option<i64>,
+    #[serde(default)]
+    pub hand_size: Option<i64>,
+    #[serde(default)]
+    pub joker_slots: Option<i64>,
+    #[serde(default)]
+    pub consumable_slots: Option<i64>,
+    #[serde(default)]
+    pub reroll_cost: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ChallengeJoker {
+    pub item: ItemRef,
+    pub eternal: bool,
+    #[serde(default)]
+    pub edition: Option<ChallengeEdition>,
+}
+
+/// Edition id without the `e_` prefix, as `SMODS.Challenge` jokers expect.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeEdition {
+    Foil,
+    Holo,
+    Polychrome,
+    Negative,
+}
+
+impl ChallengeEdition {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Foil => "foil",
+            Self::Holo => "holo",
+            Self::Polychrome => "polychrome",
+            Self::Negative => "negative",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct ChallengeBanned {
+    #[serde(default)]
+    pub jokers: Vec<ItemRef>,
+    #[serde(default)]
+    pub consumables: Vec<ItemRef>,
+    #[serde(default)]
+    pub vouchers: Vec<ItemRef>,
+    #[serde(default)]
+    pub tags: Vec<ItemRef>,
+    #[serde(default)]
+    pub blinds: Vec<ItemRef>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub key: String,
+    pub name: String,
+    pub description: Vec<String>,
+    pub description_auto: bool,
+    pub placeholder: Placeholder,
+    pub has_art: bool,
+    #[serde(default = "default_min_ante")]
+    pub min_ante: u8,
+    pub reward: TagReward,
+}
+
+fn default_min_ante() -> u8 {
+    1
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TagReward {
+    Dollars {
+        amount: i64,
+    },
+    Booster {
+        pack: ItemRef,
+    },
+    Create {
+        #[serde(default)]
+        item: Option<ItemRef>,
+        set: String,
+        #[serde(default)]
+        rarity: Option<JokerRarity>,
+    },
+    FreeReroll {
+        count: u32,
+    },
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SelectRange {
     pub min: u8,
@@ -905,6 +1204,25 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     for (i, c) in m.consumables.iter_mut().enumerate() {
         consumable::normalise_consumable(i, c, &mut seen, &type_keys)?;
     }
+    for (i, d) in m.decks.iter_mut().enumerate() {
+        deck::normalise_deck(i, d, &mut seen)?;
+    }
+    for (i, v) in m.vouchers.iter_mut().enumerate() {
+        voucher::normalise_voucher(i, v, &mut seen)?;
+    }
+    for (i, t) in m.tags.iter_mut().enumerate() {
+        tag::normalise_tag(i, t, &mut seen)?;
+    }
+    let mut challenge_keys = HashSet::new();
+    for (i, c) in m.challenges.iter_mut().enumerate() {
+        challenge::normalise_challenge(i, c, &mut challenge_keys)?;
+    }
+    // Refs are checked after every key exists, so a voucher can require one
+    // that is declared later in the list. Keys were trimmed in the pass above.
+    deck::check_deck_refs(m)?;
+    voucher::check_voucher_refs(m)?;
+    tag::check_tag_refs(m, &type_keys, &rarity_keys)?;
+    challenge::check_challenge_refs(m)?;
     Ok(())
 }
 
@@ -928,9 +1246,238 @@ fn check_display_name(path: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn check_placeholder(path: &str, ph: &mut Placeholder) -> Result<()> {
+    ph.glyph = ph.glyph.trim().to_string();
+    ph.bg =
+        normalise_hex(&ph.bg).ok_or_else(|| field_err(&format!("{path}.bg"), "must be RRGGBB"))?;
+    ph.fg =
+        normalise_hex(&ph.fg).ok_or_else(|| field_err(&format!("{path}.fg"), "must be RRGGBB"))?;
+    if ph.glyph.chars().count() > 32 || has_control(&ph.glyph) {
+        return Err(field_err(
+            &format!("{path}.glyph"),
+            "must be at most 32 characters",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_lines(path: &str, lines: &[String]) -> Result<()> {
+    if lines.len() > 200 {
+        return Err(field_err(path, "too many lines"));
+    }
+    for (li, line) in lines.iter().enumerate() {
+        if line.chars().count() > 400 || has_control(line) {
+            return Err(field_err(
+                &format!("{path}[{li}]"),
+                "must be at most 400 characters",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_i64(path: &str, n: i64, lo: i64, hi: i64) -> Result<()> {
+    if !(lo..=hi).contains(&n) {
+        return Err(field_err(path, &format!("must be {lo}..{hi}")));
+    }
+    Ok(())
+}
+
+/// Rank `value` Steamodded compares in `initial_deck` (`v.value`).
+pub(super) fn rank_value_name(r: u8) -> &'static str {
+    match r {
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "10",
+        11 => "Jack",
+        12 => "Queen",
+        13 => "King",
+        14 => "Ace",
+        _ => "2",
+    }
+}
+
+/// Rank `card_key` used by challenge `yes_ranks` (`"T"` for 10).
+pub(super) fn rank_card_key(r: u8) -> &'static str {
+    match r {
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "T",
+        11 => "J",
+        12 => "Q",
+        13 => "K",
+        14 => "A",
+        _ => "2",
+    }
+}
+
+pub(super) fn suit_card_key(s: Suit) -> &'static str {
+    match s {
+        Suit::Spades => "S",
+        Suit::Hearts => "H",
+        Suit::Clubs => "C",
+        Suit::Diamonds => "D",
+    }
+}
+
+pub(super) fn normalise_ranks(path: &str, ranks: &mut Vec<u8>) -> Result<()> {
+    if ranks.is_empty() {
+        return Err(field_err(path, "must not be empty"));
+    }
+    for r in ranks.iter() {
+        if !(2..=14).contains(r) {
+            return Err(field_err(path, "must be 2..14"));
+        }
+    }
+    ranks.sort_unstable();
+    ranks.dedup();
+    Ok(())
+}
+
+pub(super) fn normalise_suits(path: &str, suits: &mut Vec<Suit>) -> Result<()> {
+    if suits.is_empty() {
+        return Err(field_err(path, "must not be empty"));
+    }
+    let mut out = Vec::new();
+    for s in suits.drain(..) {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    *suits = out;
+    Ok(())
+}
+
+/// Internal name of a vanilla deck. `Back:register` stores this on `name`,
+/// and a challenge's `deck.type` has to match it.
+pub(super) fn vanilla_deck_name(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "b_red" => "Red Deck",
+        "b_blue" => "Blue Deck",
+        "b_yellow" => "Yellow Deck",
+        "b_green" => "Green Deck",
+        "b_black" => "Black Deck",
+        "b_magic" => "Magic Deck",
+        "b_nebula" => "Nebula Deck",
+        "b_ghost" => "Ghost Deck",
+        "b_abandoned" => "Abandoned Deck",
+        "b_checkered" => "Checkered Deck",
+        "b_zodiac" => "Zodiac Deck",
+        "b_painted" => "Painted Deck",
+        "b_anaglyph" => "Anaglyph Deck",
+        "b_plasma" => "Plasma Deck",
+        "b_erratic" => "Erratic Deck",
+        _ => return None,
+    })
+}
+
+pub(super) fn full_item_key(mod_prefix: &str, class: RefClass, r: &ItemRef) -> String {
+    match r.source {
+        ItemSource::Vanilla => r.key.clone(),
+        ItemSource::Mod => format!("{}_{}_{}", class.prefix(), mod_prefix, r.key),
+    }
+}
+
+fn is_vanilla_key(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=64).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+fn mod_has(m: &CreatorMod, class: RefClass, key: &str) -> bool {
+    match class {
+        RefClass::Joker => m.jokers.iter().any(|j| j.key == key),
+        RefClass::Consumable => m.consumables.iter().any(|c| c.key == key),
+        RefClass::Voucher => m.vouchers.iter().any(|v| v.key == key),
+        RefClass::Deck => m.decks.iter().any(|d| d.key == key),
+        RefClass::Tag => m.tags.iter().any(|t| t.key == key),
+        RefClass::Blind | RefClass::Booster => false,
+    }
+}
+
+pub(super) fn trim_ref(r: &mut ItemRef) {
+    r.key = r.key.trim().to_string();
+}
+
+pub(super) fn check_item_ref(
+    path: &str,
+    class: RefClass,
+    r: &ItemRef,
+    m: &CreatorMod,
+) -> Result<()> {
+    match r.source {
+        ItemSource::Vanilla => {
+            if !is_vanilla_key(&r.key) {
+                return Err(field_err(&format!("{path}.key"), "must be a vanilla key"));
+            }
+            let pfx = class.prefix();
+            if !r.key.starts_with(&format!("{pfx}_")) {
+                return Err(field_err(
+                    &format!("{path}.key"),
+                    &format!("must start with {pfx}_"),
+                ));
+            }
+            if class == RefClass::Deck && vanilla_deck_name(&r.key).is_none() {
+                return Err(field_err(
+                    &format!("{path}.key"),
+                    "must be a vanilla deck key",
+                ));
+            }
+        }
+        ItemSource::Mod => {
+            if !is_id(&r.key) {
+                return Err(field_err(
+                    &format!("{path}.key"),
+                    "must match [a-z0-9_]{1,32}",
+                ));
+            }
+            if matches!(class, RefClass::Blind | RefClass::Booster) {
+                return Err(field_err(
+                    &format!("{path}.source"),
+                    "this mod has no items of that kind",
+                ));
+            }
+            if !mod_has(m, class, &r.key) {
+                return Err(field_err(
+                    &format!("{path}.key"),
+                    "must be a key in this mod",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn signed_delta(n: i64) -> String {
+    if n < 0 {
+        n.to_string()
+    } else {
+        format!("+{n}")
+    }
+}
+
 fn warnings_for(m: &CreatorMod) -> Vec<String> {
     let mut w = Vec::new();
-    if m.jokers.is_empty() && m.consumables.is_empty() {
+    let empty = m.jokers.is_empty()
+        && m.consumables.is_empty()
+        && m.decks.is_empty()
+        && m.vouchers.is_empty()
+        && m.challenges.is_empty()
+        && m.tags.is_empty();
+    if empty {
         w.push("mod: no jokers".into());
     }
     for (i, j) in m.jokers.iter().enumerate() {
@@ -944,6 +1491,21 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
     for (i, c) in m.consumables.iter().enumerate() {
         if !c.has_art {
             w.push(format!("consumables[{i}]: no art"));
+        }
+    }
+    for (i, d) in m.decks.iter().enumerate() {
+        if !d.has_art {
+            w.push(format!("decks[{i}]: no art"));
+        }
+    }
+    for (i, v) in m.vouchers.iter().enumerate() {
+        if !v.has_art {
+            w.push(format!("vouchers[{i}]: no art"));
+        }
+    }
+    for (i, t) in m.tags.iter().enumerate() {
+        if !t.has_art {
+            w.push(format!("tags[{i}]: no art"));
         }
     }
     w
@@ -1002,6 +1564,22 @@ fn generate(m: &CreatorMod) -> Result<GeneratedMod> {
     for c in &m.consumables {
         sep(&mut buf);
         consumable::emit_consumable(&mut buf, m, c);
+    }
+    for d in &m.decks {
+        sep(&mut buf);
+        deck::emit_deck(&mut buf, m, d);
+    }
+    for v in &m.vouchers {
+        sep(&mut buf);
+        voucher::emit_voucher(&mut buf, m, v);
+    }
+    for c in &m.challenges {
+        sep(&mut buf);
+        challenge::emit_challenge(&mut buf, m, c);
+    }
+    for t in &m.tags {
+        sep(&mut buf);
+        tag::emit_tag(&mut buf, m, t);
     }
     Ok(GeneratedMod {
         main_lua: buf.s,
@@ -1102,6 +1680,65 @@ fn placeholder_png(w: u32, h: u32, ph: &Placeholder) -> Result<Vec<u8>> {
 
 fn is_png(bytes: &[u8]) -> bool {
     bytes.len() >= 24 && bytes.starts_with(PNG_SIG) && &bytes[12..16] == b"IHDR"
+}
+
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !is_png(bytes) || bytes.len() < 24 {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((w, h))
+}
+
+fn expect_png_size(label: &str, bytes: &[u8], w: u32, h: u32) -> Result<()> {
+    match png_size(bytes) {
+        Some((aw, ah)) if aw == w && ah == h => Ok(()),
+        _ => Err(field_err(label, &format!("must be {w}x{h}"))),
+    }
+}
+
+/// 1x pixel size for an art-bearing item. 2x is double each side.
+fn art_pixels(m: &CreatorMod, key: &str) -> Option<(u32, u32)> {
+    let card = m.jokers.iter().any(|j| j.key == key)
+        || m.consumables.iter().any(|c| c.key == key)
+        || m.decks.iter().any(|d| d.key == key)
+        || m.vouchers.iter().any(|v| v.key == key);
+    if card {
+        Some((71, 95))
+    } else if m.tags.iter().any(|t| t.key == key) {
+        Some((34, 34))
+    } else {
+        None
+    }
+}
+
+fn mark_has_art(m: &mut CreatorMod, key: &str) -> bool {
+    if let Some(i) = m.jokers.iter().position(|j| j.key == key) {
+        m.jokers[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.consumables.iter().position(|c| c.key == key) {
+        m.consumables[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.decks.iter().position(|d| d.key == key) {
+        m.decks[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.vouchers.iter().position(|v| v.key == key) {
+        m.vouchers[i].has_art = true;
+        return true;
+    }
+    if let Some(i) = m.tags.iter().position(|t| t.key == key) {
+        m.tags[i].has_art = true;
+        return true;
+    }
+    false
+}
+
+fn item_known(m: &CreatorMod, key: &str) -> bool {
+    art_pixels(m, key).is_some()
 }
 
 fn decode_png_b64(label: &str, data: &str) -> Result<Vec<u8>> {
@@ -1248,17 +1885,15 @@ impl Store {
             return Err(field_err("joker_key", "must match [a-z0-9_]{1,32}"));
         }
         let mut m = self.load(id)?;
-        let joker_idx = m.jokers.iter().position(|j| j.key == joker_key);
-        let card_idx = m.consumables.iter().position(|c| c.key == joker_key);
-        if joker_idx.is_none() && card_idx.is_none() {
+        let Some((w, h)) = art_pixels(&m, joker_key) else {
             return Err(Error::msg(format!("no item with key {joker_key}")));
-        }
+        };
         let b1 = decode_png_b64("png1x", png1x)?;
         let b2 = decode_png_b64("png2x", png2x)?;
-        if let Some(i) = joker_idx {
-            m.jokers[i].has_art = true;
-        } else if let Some(i) = card_idx {
-            m.consumables[i].has_art = true;
+        expect_png_size("png1x", &b1, w, h)?;
+        expect_png_size("png2x", &b2, w * 2, h * 2)?;
+        if !mark_has_art(&mut m, joker_key) {
+            return Err(Error::msg(format!("no item with key {joker_key}")));
         }
         m.updated_at = now_unix();
         let art = self.art_dir(id);
@@ -1271,9 +1906,7 @@ impl Store {
 
     pub fn get_art(&self, id: &str, joker_key: &str) -> Result<Option<String>> {
         let m = self.load(id)?;
-        let known = m.jokers.iter().any(|j| j.key == joker_key)
-            || m.consumables.iter().any(|c| c.key == joker_key);
-        if !known {
+        if !item_known(&m, joker_key) {
             return Err(Error::msg(format!("no item with key {joker_key}")));
         }
         let path = self.art_dir(id).join(format!("{joker_key}@2x.png"));
@@ -1435,8 +2068,8 @@ fn move_art(dir: &Path, from: &str, to: &str) -> Result<()> {
 
 /// Keys that still exist keep their files. Keys that disappeared are paired in
 /// order with keys that appeared (a rename). Leftover old keys lose their art.
-/// Jokers and consumables are paired separately so a new card doesn't take a
-/// renamed joker's art.
+/// Jokers, consumables, decks, vouchers, and tags are paired separately so a
+/// rename in one kind doesn't take another's art.
 fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Result<()> {
     let old_jokers: Vec<&str> = old
         .map(|m| m.jokers.iter().map(|j| j.key.as_str()).collect())
@@ -1448,11 +2081,35 @@ fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Resul
         .unwrap_or_default();
     let new_cards: Vec<&str> = new.consumables.iter().map(|c| c.key.as_str()).collect();
     sync_key_group(art, &old_cards, &new_cards)?;
+    let old_decks: Vec<&str> = old
+        .map(|m| m.decks.iter().map(|d| d.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_decks: Vec<&str> = new.decks.iter().map(|d| d.key.as_str()).collect();
+    sync_key_group(art, &old_decks, &new_decks)?;
+    let old_vouchers: Vec<&str> = old
+        .map(|m| m.vouchers.iter().map(|v| v.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_vouchers: Vec<&str> = new.vouchers.iter().map(|v| v.key.as_str()).collect();
+    sync_key_group(art, &old_vouchers, &new_vouchers)?;
+    let old_tags: Vec<&str> = old
+        .map(|m| m.tags.iter().map(|t| t.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_tags: Vec<&str> = new.tags.iter().map(|t| t.key.as_str()).collect();
+    sync_key_group(art, &old_tags, &new_tags)?;
     for j in &mut new.jokers {
         j.has_art = art_exists(art, &j.key);
     }
     for c in &mut new.consumables {
         c.has_art = art_exists(art, &c.key);
+    }
+    for d in &mut new.decks {
+        d.has_art = art_exists(art, &d.key);
+    }
+    for v in &mut new.vouchers {
+        v.has_art = art_exists(art, &v.key);
+    }
+    for t in &mut new.tags {
+        t.has_art = art_exists(art, &t.key);
     }
     Ok(())
 }
@@ -1524,7 +2181,41 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
         files.push((format!("assets/1x/c_{}.png", c.key), b1));
         files.push((format!("assets/2x/c_{}.png", c.key), b2));
     }
+    for d in &m.decks {
+        push_art(&mut files, art, &d.key, "b", 71, 95, &d.placeholder)?;
+    }
+    for v in &m.vouchers {
+        push_art(&mut files, art, &v.key, "v", 71, 95, &v.placeholder)?;
+    }
+    for t in &m.tags {
+        push_art(&mut files, art, &t.key, "tag", 34, 34, &t.placeholder)?;
+    }
     Ok(files)
+}
+
+fn push_art(
+    files: &mut Vec<(String, Vec<u8>)>,
+    art: &Path,
+    key: &str,
+    file_prefix: &str,
+    w: u32,
+    h: u32,
+    ph: &Placeholder,
+) -> Result<()> {
+    let (p1, p2) = art_paths(art, key);
+    let b1 = if p1.is_file() {
+        std::fs::read(&p1)?
+    } else {
+        placeholder_png(w, h, ph)?
+    };
+    let b2 = if p2.is_file() {
+        std::fs::read(&p2)?
+    } else {
+        placeholder_png(w * 2, h * 2, ph)?
+    };
+    files.push((format!("assets/1x/{file_prefix}_{key}.png"), b1));
+    files.push((format!("assets/2x/{file_prefix}_{key}.png"), b2));
+    Ok(())
 }
 
 fn read_marker(dir: &Path) -> Option<CreatorMarker> {
@@ -1715,6 +2406,10 @@ mod tests {
             rarities: vec![],
             consumable_types: vec![],
             consumables: vec![],
+            decks: vec![],
+            vouchers: vec![],
+            challenges: vec![],
+            tags: vec![],
             created_at: 10,
             updated_at: 10,
         }
@@ -2505,12 +3200,20 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(m.rarities.is_empty());
         assert!(m.consumable_types.is_empty());
         assert!(m.consumables.is_empty());
+        assert!(m.decks.is_empty());
+        assert!(m.vouchers.is_empty());
+        assert!(m.challenges.is_empty());
+        assert!(m.tags.is_empty());
         assert_eq!(m.jokers[0].rarity, JokerRarity::Vanilla(1));
         assert_eq!(m.jokers[0].stored, Stored::default());
         let lua = build(&m).unwrap().main_lua;
         assert!(lua.contains("rarity = 1,"));
         assert!(!lua.contains("SMODS.Rarity"));
         assert!(!lua.contains("SMODS.Consumable"));
+        assert!(!lua.contains("SMODS.Back"));
+        assert!(!lua.contains("SMODS.Voucher"));
+        assert!(!lua.contains("SMODS.Challenge"));
+        assert!(!lua.contains("SMODS.Tag"));
         assert_eq!(
             serde_json::to_value(JokerRarity::Vanilla(2)).unwrap(),
             serde_json::json!(2)
@@ -3226,6 +3929,568 @@ for _, e in ipairs(events) do e.func() end
         assert!(folder.join("main.lua").is_file());
         let lua = std::fs::read_to_string(folder.join("main.lua")).unwrap();
         assert!(lua.contains("c_wind.png"));
+    }
+
+    fn ph() -> Placeholder {
+        Placeholder {
+            bg: "112233".into(),
+            fg: "FFEEDD".into(),
+            glyph: "*".into(),
+        }
+    }
+
+    fn iref(source: ItemSource, key: &str) -> ItemRef {
+        ItemRef {
+            source,
+            key: key.into(),
+        }
+    }
+
+    fn setup_mod() -> CreatorMod {
+        let mut m = sample("my_jokers");
+        m.consumables = vec![card(
+            "gild",
+            "Tarot",
+            (0, 0),
+            vec![Action::Money { amount: 3.0 }],
+        )];
+        m.decks = vec![Deck {
+            key: "gilded".into(),
+            name: "Gilded Deck".into(),
+            description: vec![],
+            description_auto: true,
+            placeholder: ph(),
+            has_art: false,
+            start: DeckStart {
+                dollars: 5,
+                hands: 1,
+                discards: -1,
+                hand_size: 2,
+                joker_slots: 1,
+                consumable_slots: -1,
+                suits: Some(vec![Suit::Spades, Suit::Hearts]),
+                ranks: Some(vec![14, 10]),
+                enhancement: Some(Enhancement::Gold),
+                jokers: vec![
+                    iref(ItemSource::Vanilla, "j_joker"),
+                    iref(ItemSource::Mod, "lucky_fan"),
+                ],
+                consumables: vec![iref(ItemSource::Mod, "gild")],
+                vouchers: vec![iref(ItemSource::Mod, "clearance")],
+            },
+        }];
+        m.vouchers = vec![
+            Voucher {
+                key: "upgrade".into(),
+                name: "Upgrade".into(),
+                cost: 10,
+                requires: Some(iref(ItemSource::Mod, "clearance")),
+                description: vec![],
+                description_auto: true,
+                placeholder: ph(),
+                has_art: false,
+                effects: vec![VoucherEffect::Hands { amount: 1 }],
+            },
+            Voucher {
+                key: "clearance".into(),
+                name: "Clearance".into(),
+                cost: 10,
+                requires: None,
+                description: vec![],
+                description_auto: true,
+                placeholder: ph(),
+                has_art: false,
+                effects: vec![
+                    VoucherEffect::Dollars { amount: 8 },
+                    VoucherEffect::ShopSlots { amount: 1 },
+                    VoucherEffect::HandSize { amount: -1 },
+                    VoucherEffect::InterestCap { amount: 25 },
+                    VoucherEffect::RerollDiscount { amount: 2 },
+                    VoucherEffect::ShopDiscount { percent: 25 },
+                ],
+            },
+        ];
+        m.challenges = vec![Challenge {
+            key: "lucky_fan".into(),
+            name: "Lucky Run".into(),
+            deck: iref(ItemSource::Vanilla, "b_red"),
+            rules: vec![ChallengeRule {
+                id: "no_interest".into(),
+            }],
+            modifiers: ChallengeModifiers {
+                dollars: Some(4),
+                ..ChallengeModifiers::default()
+            },
+            jokers: vec![ChallengeJoker {
+                item: iref(ItemSource::Vanilla, "j_joker"),
+                eternal: true,
+                edition: Some(ChallengeEdition::Foil),
+            }],
+            consumables: vec![iref(ItemSource::Vanilla, "c_fool")],
+            vouchers: vec![iref(ItemSource::Vanilla, "v_overstock_norm")],
+            banned: ChallengeBanned {
+                jokers: vec![iref(ItemSource::Mod, "lucky_fan")],
+                tags: vec![
+                    iref(ItemSource::Vanilla, "tag_economy"),
+                    iref(ItemSource::Mod, "payday"),
+                ],
+                blinds: vec![iref(ItemSource::Vanilla, "bl_hook")],
+                ..ChallengeBanned::default()
+            },
+            suits: Some(vec![Suit::Spades]),
+            ranks: Some(vec![2, 14, 10]),
+        }];
+        m.tags = vec![
+            Tag {
+                key: "payday".into(),
+                name: "Payday".into(),
+                description: vec![],
+                description_auto: true,
+                placeholder: ph(),
+                has_art: false,
+                min_ante: 3,
+                reward: TagReward::Dollars { amount: 15 },
+            },
+            Tag {
+                key: "pack".into(),
+                name: "Pack".into(),
+                description: vec![],
+                description_auto: true,
+                placeholder: ph(),
+                has_art: false,
+                min_ante: 1,
+                reward: TagReward::Booster {
+                    pack: iref(ItemSource::Vanilla, "p_arcana_normal_1"),
+                },
+            },
+            Tag {
+                key: "spawn".into(),
+                name: "Spawn".into(),
+                description: vec![],
+                description_auto: true,
+                placeholder: ph(),
+                has_art: false,
+                min_ante: 1,
+                reward: TagReward::Create {
+                    item: None,
+                    set: "Joker".into(),
+                    rarity: Some(JokerRarity::Vanilla(2)),
+                },
+            },
+            Tag {
+                key: "redo".into(),
+                name: "Redo".into(),
+                description: vec![],
+                description_auto: true,
+                placeholder: ph(),
+                has_art: false,
+                min_ante: 1,
+                reward: TagReward::FreeReroll { count: 2 },
+            },
+        ];
+        m
+    }
+
+    #[test]
+    fn run_setup_emits_prefixed_refs_and_runs_hooks() {
+        let bare: Voucher = serde_json::from_value(serde_json::json!({
+            "key": "clearance",
+            "name": "Clearance",
+            "description": [],
+            "description_auto": false,
+            "placeholder": {"bg": "112233", "fg": "FFEEDD", "glyph": "*"},
+            "has_art": false,
+            "effects": [{"kind": "dollars", "amount": 8}]
+        }))
+        .unwrap();
+        assert_eq!(bare.cost, 10);
+        assert!(bare.requires.is_none());
+        let bare_deck: Deck = serde_json::from_value(serde_json::json!({
+            "key": "gilded",
+            "name": "Gilded",
+            "description": [],
+            "description_auto": false,
+            "placeholder": {"bg": "112233", "fg": "FFEEDD", "glyph": "*"},
+            "has_art": false
+        }))
+        .unwrap();
+        assert_eq!(bare_deck.start, DeckStart::default());
+        let bare_tag: Tag = serde_json::from_value(serde_json::json!({
+            "key": "payday",
+            "name": "Payday",
+            "description": [],
+            "description_auto": false,
+            "placeholder": {"bg": "112233", "fg": "FFEEDD", "glyph": "*"},
+            "has_art": false,
+            "reward": {"kind": "dollars", "amount": 15}
+        }))
+        .unwrap();
+        assert_eq!(bare_tag.min_ante, 1);
+
+        let m = setup_mod();
+        let g = build(&m).unwrap();
+        let lua = &g.main_lua;
+        for needle in [
+            "SMODS.Back {",
+            "SMODS.Voucher {",
+            "SMODS.Challenge {",
+            "SMODS.Tag {",
+            "name = \"b_myjokers_gilded\"",
+            "j_myjokers_lucky_fan",
+            "c_myjokers_gild",
+            "v_myjokers_clearance",
+            "tag_myjokers_payday",
+            "type = \"Red Deck\"",
+            "\"j_joker\"",
+            "\"c_fool\"",
+            "\"v_overstock_norm\"",
+            "\"tag_economy\"",
+            "\"bl_hook\"",
+            "\"p_arcana_normal_1\"",
+            "edition = \"foil\"",
+            "consumeables = {",
+            "min_ante = 3",
+            "px = 34, py = 34",
+            "[\"T\"] = true",
+            "[\"2\"] = true",
+            "[\"S\"] = true",
+            "\"Ace\"",
+            "\"10\"",
+            "type = \"blind\"",
+            "change_free_rerolls(2)",
+            "change_shop_size(1)",
+            "G.hand:change_size(-1)",
+            "ease_dollars(8)",
+            "ease_dollars(15)",
+        ] {
+            assert!(lua.contains(needle), "missing {needle}");
+        }
+        assert!(g.warnings.iter().any(|w| w.contains("decks[0]: no art")));
+        assert!(g.warnings.iter().any(|w| w.contains("vouchers[0]: no art")));
+        assert!(g.warnings.iter().any(|w| w.contains("tags[0]: no art")));
+        assert!(!g.warnings.iter().any(|w| w.contains("no jokers")));
+        syntax_check(lua);
+        run_setup_in_fake_game(lua);
+    }
+
+    fn run_setup_in_fake_game(source: &str) {
+        let Some(bin) = ["lua", "lua5.4", "lua5.1", "luajit"]
+            .into_iter()
+            .find(|b| tool_on_path(b))
+        else {
+            eprintln!("skipping setup fake game run; lua not on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.lua");
+        std::fs::write(&main, source).unwrap();
+        let harness = dir.path().join("harness.lua");
+        std::fs::write(&harness, SETUP_HARNESS).unwrap();
+        let out = std::process::Command::new(bin)
+            .arg(&harness)
+            .arg(&main)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "setup fake game failed: {}\n{stdout}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.lines().any(|l| l == "setup ok"),
+            "missing setup ok in:\n{stdout}"
+        );
+    }
+
+    const SETUP_HARNESS: &str = r#"
+local backs, vouchers, challenges, tags = {}, {}, {}, {}
+local added = {}
+local used = {}
+local eased = 0
+local rerolls = 0
+SMODS = {
+  Atlas = function() end,
+  Joker = function() end,
+  Consumable = function() end,
+  ConsumableType = function() end,
+  Rarity = function() end,
+  Back = function(t) backs[#backs + 1] = t end,
+  Voucher = function(t) vouchers[#vouchers + 1] = t end,
+  Challenge = function(t) challenges[#challenges + 1] = t end,
+  Tag = function(t) tags[#tags + 1] = t end,
+  add_card = function(t) added[#added + 1] = t return {} end,
+  change_free_rerolls = function(n) rerolls = n end,
+}
+function ease_dollars(n) eased = eased + n end
+function change_shop_size(n) shop_delta = n end
+function Event(t) return t end
+function Card() return {} end
+Card.apply_to_run = function() voucher_applied = true end
+local enhanced = nil
+G = {
+  GAME = {
+    starting_params = { dollars = 4, hands = 4, discards = 3, hand_size = 8, joker_slots = 5, consumable_slots = 2 },
+    round_resets = { hands = 4, discards = 3, ante = 1, reroll_cost = 5 },
+    current_round = { hands_left = 4, discards_left = 3 },
+    interest_cap = 5,
+    discount_percent = 0,
+    used_vouchers = {},
+  },
+  hand = { change_size = function(_, n) hand_delta = n end },
+  jokers = { config = { card_limit = 5 } },
+  consumeables = { config = { card_limit = 2 } },
+  playing_cards = { { set_ability = function(_, c) enhanced = c end } },
+  P_CENTERS = { m_gold = "m_gold" },
+  P_CARDS = { empty = {} },
+  C = { GREEN = "green" },
+  E_MANAGER = { add_event = function(_, e) e.func() end },
+  CARD_W = 1,
+  CARD_H = 1,
+  FUNCS = { use_card = function(e) used[#used + 1] = e.config.ref_table end },
+}
+G.P_CENTERS["v_myjokers_clearance"] = {}
+dofile(arg[1])
+local function find(list, key)
+  for _, o in ipairs(list) do
+    if o.key == key then return o end
+  end
+end
+local back = find(backs, "gilded")
+assert(back.name == "b_myjokers_gilded")
+assert(back.config.jokers[1] == "j_joker")
+assert(back.config.jokers[2] == "j_myjokers_lucky_fan")
+assert(back.initial_deck.ranks[1] == "10")
+assert(back.initial_deck.ranks[2] == "Ace")
+assert(back.initial_deck.suits[1] == "Spades")
+back.apply(back, back)
+local p = G.GAME.starting_params
+assert(p.dollars == 9 and p.hands == 5 and p.discards == 2)
+assert(p.hand_size == 10 and p.joker_slots == 6 and p.consumable_slots == 1)
+assert(G.GAME.used_vouchers["v_myjokers_clearance"] == true)
+assert(voucher_applied == true)
+assert(added[1].key == "c_myjokers_gild" and added[1].set == "Tarot")
+assert(enhanced == "m_gold")
+added = {}
+eased = 0
+local clearance = find(vouchers, "clearance")
+local upgrade = find(vouchers, "upgrade")
+assert(upgrade.requires[1] == "v_myjokers_clearance")
+clearance.redeem(clearance, {})
+assert(eased == 8 and hand_delta == -1 and shop_delta == 1)
+assert(G.GAME.interest_cap == 25 and G.GAME.discount_percent == 25)
+assert(G.GAME.round_resets.reroll_cost == 3)
+upgrade.redeem(upgrade, {})
+assert(G.GAME.round_resets.hands == 5)
+local ch = find(challenges, "lucky_fan")
+assert(ch.unlocked(ch) == true)
+assert(ch.deck.type == "Red Deck")
+assert(ch.jokers[1].id == "j_joker" and ch.jokers[1].edition == "foil" and ch.jokers[1].eternal == true)
+assert(ch.consumeables[1].id == "c_fool")
+assert(ch.vouchers[1].id == "v_overstock_norm")
+assert(ch.restrictions.banned_cards[1].id == "j_myjokers_lucky_fan")
+assert(ch.restrictions.banned_tags[1].id == "tag_economy")
+assert(ch.restrictions.banned_tags[2].id == "tag_myjokers_payday")
+assert(ch.restrictions.banned_other[1].id == "bl_hook")
+assert(ch.restrictions.banned_other[1].type == "blind")
+assert(ch.deck.yes_suits.S == true)
+assert(ch.deck.yes_ranks["2"] == true and ch.deck.yes_ranks.T == true and ch.deck.yes_ranks.A == true)
+assert(ch.rules.custom[1].id == "no_interest")
+assert(ch.rules.modifiers[1].value == 4)
+local payday = find(tags, "payday")
+assert(payday.min_ante == 3)
+assert(payday.in_pool(payday) == false)
+G.GAME.round_resets.ante = 3
+assert(payday.in_pool(payday) == true)
+assert(payday.apply(payday, {}, { type = "eval" }) == nil)
+local function run_tag(t)
+  eased = 0
+  local obj = {
+    yep = function(_, msg, _, fn) yep_msg = msg fn() end,
+    triggered = false,
+  }
+  local res = t.apply(t, obj, { type = "immediate" })
+  return res, obj
+end
+local res, obj = run_tag(payday)
+assert(res == true and obj.triggered == true and yep_msg == "Payday" and eased == 15)
+run_tag(find(tags, "pack"))
+assert(used[1].from_tag == true and used[1].cost == 0)
+run_tag(find(tags, "spawn"))
+assert(added[1].set == "Joker" and added[1].rarity == 2)
+run_tag(find(tags, "redo"))
+assert(rerolls == 2)
+print("setup ok")
+"#;
+
+    #[test]
+    fn run_setup_validation_names_fields() {
+        let mut m = setup_mod();
+        m.decks[0].start.dollars = 101;
+        must_err(&m, "decks[0].start.dollars: must be -10..100");
+        m.decks[0].start.dollars = 5;
+        m.decks[0].start.hands = 6;
+        must_err(&m, "decks[0].start.hands: must be -3..5");
+        m.decks[0].start.hands = 1;
+        m.decks[0].start.suits = Some(vec![]);
+        must_err(&m, "decks[0].start.suits: must not be empty");
+        m.decks[0].start.suits = Some(vec![Suit::Spades]);
+        m.decks[0].key = "lucky_fan".into();
+        must_err(&m, "decks[0].key: duplicate key");
+        m.decks[0].key = "gilded".into();
+
+        m.vouchers[0].cost = 0;
+        must_err(&m, "vouchers[0].cost: must be 1..50");
+        m.vouchers[0].cost = 10;
+        m.vouchers[0].effects.clear();
+        must_err(&m, "vouchers[0].effects: must not be empty");
+        m.vouchers[0].effects = vec![VoucherEffect::ShopDiscount { percent: 91 }];
+        must_err(&m, "vouchers[0].effects[0].percent: must be 1..90");
+        m.vouchers[0].effects = vec![VoucherEffect::Hands { amount: 1 }];
+        m.vouchers[1].requires = Some(iref(ItemSource::Mod, "clearance"));
+        must_err(&m, "vouchers[1].requires: must not require itself");
+        m.vouchers[1].requires = None;
+
+        m.challenges[0].rules[0].id = "discard_cost".into();
+        must_err(
+            &m,
+            "challenges[0].rules[0].id: must be a supported challenge rule",
+        );
+        m.challenges[0].rules[0].id = "set_seed".into();
+        must_err(&m, "challenges[0].rules[0].id:");
+        m.challenges[0].rules[0].id = "daily".into();
+        must_err(&m, "challenges[0].rules[0].id:");
+        m.challenges[0].rules[0].id = "no_interest".into();
+        m.challenges[0].deck = iref(ItemSource::Vanilla, "b_nope");
+        must_err(&m, "challenges[0].deck.key: must be a vanilla deck key");
+        m.challenges[0].deck = iref(ItemSource::Vanilla, "j_joker");
+        must_err(&m, "challenges[0].deck.key: must start with b_");
+        m.challenges[0].deck = iref(ItemSource::Vanilla, "b_red");
+        m.challenges[0].banned.blinds = vec![iref(ItemSource::Mod, "hook")];
+        must_err(
+            &m,
+            "challenges[0].banned.blinds[0].source: this mod has no items of that kind",
+        );
+        m.challenges[0].banned.blinds = vec![iref(ItemSource::Vanilla, "bl_hook")];
+
+        m.tags[0].min_ante = 0;
+        must_err(&m, "tags[0].min_ante: must be 1..8");
+        m.tags[0].min_ante = 9;
+        must_err(&m, "tags[0].min_ante: must be 1..8");
+        m.tags[0].min_ante = 3;
+        m.tags[0].reward = TagReward::Dollars { amount: 0 };
+        must_err(&m, "tags[0].reward.amount: must be 1..50");
+        m.tags[0].reward = TagReward::Dollars { amount: 15 };
+        m.tags[3].reward = TagReward::FreeReroll { count: 6 };
+        must_err(&m, "tags[3].reward.count: must be 1..5");
+        m.tags[3].reward = TagReward::FreeReroll { count: 2 };
+        m.tags[1].reward = TagReward::Booster {
+            pack: iref(ItemSource::Mod, "arcana"),
+        };
+        must_err(
+            &m,
+            "tags[1].reward.pack.source: this mod has no items of that kind",
+        );
+        m.tags[1].reward = TagReward::Booster {
+            pack: iref(ItemSource::Vanilla, "p_arcana_normal_1"),
+        };
+        m.tags[2].reward = TagReward::Create {
+            item: None,
+            set: "Nope".into(),
+            rarity: None,
+        };
+        must_err(&m, "tags[2].reward.set:");
+        m.tags[2].reward = TagReward::Create {
+            item: None,
+            set: "Joker".into(),
+            rarity: Some(JokerRarity::Custom("mythic".into())),
+        };
+        must_err(&m, "tags[2].reward.rarity: must be 1..4 or a rarity key");
+    }
+
+    #[test]
+    fn art_sizes_are_checked_per_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().join("creator"));
+        let mods = tmp.path().join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        store.save(setup_mod()).unwrap();
+        let art = tmp.path().join("creator").join("my_jokers").join("art");
+
+        let small = placeholder_png(34, 34, &ph()).unwrap();
+        let small2 = placeholder_png(68, 68, &ph()).unwrap();
+        let card = placeholder_png(71, 95, &ph()).unwrap();
+        let card2 = placeholder_png(142, 190, &ph()).unwrap();
+        let b_small = BASE64.encode(&small);
+        let b_small2 = BASE64.encode(&small2);
+        let b_card = BASE64.encode(&card);
+        let b_card2 = BASE64.encode(&card2);
+
+        let err = store
+            .set_art("my_jokers", "lucky_fan", &b_small, &b_small2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png1x: must be 71x95"), "{err}");
+        assert!(!art.join("lucky_fan.png").exists());
+
+        store
+            .set_art("my_jokers", "lucky_fan", &b_card, &b_card2)
+            .unwrap();
+        assert!(store.load("my_jokers").unwrap().jokers[0].has_art);
+
+        let err = store
+            .set_art("my_jokers", "payday", &b_card, &b_card2)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png1x: must be 34x34"), "{err}");
+        assert!(!art.join("payday.png").exists());
+
+        store
+            .set_art("my_jokers", "payday", &b_small, &b_small2)
+            .unwrap();
+        assert!(store.load("my_jokers").unwrap().tags[0].has_art);
+
+        let err = store
+            .set_art("my_jokers", "gilded", &b_card, &b_card)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("png2x: must be 142x190"), "{err}");
+        assert!(!art.join("gilded.png").exists());
+
+        store
+            .set_art("my_jokers", "gilded", &b_card, &b_card2)
+            .unwrap();
+
+        let installed = store.install("my_jokers", &mods).unwrap();
+        let folder = mods.join(&installed.folder);
+        assert_png(
+            &std::fs::read(folder.join("assets/1x/tag_payday.png")).unwrap(),
+            34,
+            34,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/2x/tag_payday.png")).unwrap(),
+            68,
+            68,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/1x/b_gilded.png")).unwrap(),
+            71,
+            95,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/2x/b_gilded.png")).unwrap(),
+            142,
+            190,
+        );
+        assert_png(
+            &std::fs::read(folder.join("assets/1x/v_clearance.png")).unwrap(),
+            71,
+            95,
+        );
+        let lua = std::fs::read_to_string(folder.join("main.lua")).unwrap();
+        assert!(lua.contains("SMODS.Back"));
+        assert!(lua.contains("SMODS.Tag"));
     }
 
     fn assert_png(bytes: &[u8], w: u32, h: u32) {

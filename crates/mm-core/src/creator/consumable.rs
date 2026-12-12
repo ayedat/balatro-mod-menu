@@ -15,7 +15,7 @@ fn known_set(set: &str, type_keys: &HashSet<String>) -> bool {
     VANILLA_SETS.contains(&set) || type_keys.contains(set)
 }
 
-fn known_create_set(set: &str, type_keys: &HashSet<String>) -> bool {
+pub(super) fn known_create_set(set: &str, type_keys: &HashSet<String>) -> bool {
     CREATE_SETS.contains(&set) || type_keys.contains(set)
 }
 
