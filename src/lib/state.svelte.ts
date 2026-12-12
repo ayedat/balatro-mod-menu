@@ -12,7 +12,42 @@ import type {
   Status,
 } from "./types";
 
-type Toast = { id: number; text: string; kind: "ok" | "err" };
+export type ToastTone = "info" | "ok" | "warn" | "err";
+
+export interface Toast {
+  id: number;
+  message: string;
+  /** Backwards-compatible alias for `message` */
+  text: string;
+  tone: ToastTone;
+  /** Backwards-compatible alias ("err" for err, "ok" otherwise) */
+  kind: "ok" | "err";
+  detail?: string;
+  duration: number;
+  dismissible: boolean;
+}
+
+export interface ToastOptions {
+  tone?: ToastTone;
+  detail?: string;
+  duration?: number;
+  dismissible?: boolean;
+}
+
+export interface BatchProgress {
+  label: string;
+  /** 1-based index of the item currently running. */
+  current: number;
+  total: number;
+  currentItem?: string;
+}
+
+/** Share of a batch that should fill a progress bar (0–1). */
+export function batchFraction(batch: BatchProgress): number {
+  if (batch.total <= 0) return 0;
+  return Math.min(1, Math.max(0, batch.current / batch.total));
+}
+
 type SortKey = "updated" | "name" | "downloads";
 
 const WEEK_SECS = 7 * 86400;
@@ -28,6 +63,14 @@ const compactFormatter = new Intl.NumberFormat("en", { notation: "compact" });
 const titleCollator = new Intl.Collator();
 const EMPTY_MODS: ModEntry[] = [];
 const EMPTY_FAVS = new Set<string>();
+const MAX_TOASTS = 5;
+
+const DEFAULT_DURATIONS: Record<ToastTone, number> = {
+  ok: 3800,
+  info: 4200,
+  warn: 6000,
+  err: 7500,
+};
 
 export const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -48,6 +91,53 @@ export function timeAgo(unix?: number): string {
 export function compact(n?: number): string {
   if (n == null) return "";
   return compactFormatter.format(n);
+}
+
+/**
+ * Clean up raw Rust/Tauri error strings into a concise human-readable message
+ * and an optional technical detail string.
+ */
+export function formatError(e: unknown): { message: string; detail?: string } {
+  const raw = errText(e).trim();
+  if (!raw) return { message: "Something went wrong." };
+
+  const stripPrefixes = (s: string) =>
+    s
+      .replace(/^["']|["']$/g, "")
+      .replace(/^(?:Error|TauriError|InvokeError|anyhow::Error|io error|IO error):\s*/i, "")
+      .replace(/^failed to invoke\s+`?[\w-]+`?:\s*/i, "")
+      .replace(/^error sending request for url\s*\([^)]*\):\s*/i, "Network request failed: ")
+      .trim();
+
+  const parts = raw
+    .split(/\r?\n+\s*(?:Caused by:\s*)?|\s+Caused by:\s*/i)
+    .map((p) => stripPrefixes(p))
+    .filter(Boolean);
+
+  let message = parts[0] ?? stripPrefixes(raw);
+  let detail = parts.length > 1 ? parts.slice(1).join(" — ") : undefined;
+
+  if (/\(os error 2\)/i.test(message)) {
+    detail = detail ?? message;
+    message = message.replace(/\s*\(os error 2\)/i, "") + " (file or folder not found)";
+  } else if (/\(os error 5\)/i.test(message)) {
+    detail = detail ?? message;
+    message = message.replace(/\s*\(os error 5\)/i, "") + " (access denied — try closing Balatro first)";
+  } else if (/\(os error 32\)/i.test(message)) {
+    detail = detail ?? message;
+    message = message.replace(/\s*\(os error 32\)/i, "") + " (file is in use — close Balatro and try again)";
+  }
+
+  if (message.length > 160) {
+    detail = detail ? `${message}\n${detail}` : message;
+    message = message.slice(0, 157).trimEnd() + "…";
+  }
+
+  if (detail && detail.length > 260) {
+    detail = detail.slice(0, 257).trimEnd() + "…";
+  }
+
+  return detail && detail !== message ? { message, detail } : { message };
 }
 
 interface IndexedMod {
@@ -194,7 +284,6 @@ export function filterIndexedMods(
 
   const bucket = getSortedBucket(cache, effectiveSort);
 
-  // Zero-allocation fast path when no filters are active.
   if (view === "all" && source === "all" && category === "all" && !q) {
     return bucket.mods;
   }
@@ -262,6 +351,10 @@ class App {
   status = $state.raw<Status | null>(null);
   /** mod ids / folders with something running (kept deeply reactive for per-key button updates) */
   busy = $state<Record<string, boolean>>({});
+  /** optional human-readable stage label for each busy key */
+  busyLabel = $state<Record<string, string>>({});
+  /** multi-step batch progress (e.g. Update All) */
+  batch = $state<BatchProgress | null>(null);
   toasts = $state.raw<Toast[]>([]);
   lovelyLatest = $state<string | null>(null);
   settings = $state.raw<Settings | null>(null);
@@ -281,8 +374,9 @@ class App {
   private settingsQueue: Promise<unknown> = Promise.resolve();
 
   #initPromise: Promise<void> | null = null;
+  #toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  #toastSeq = 0;
 
-  // Last filterMods() memoization slot (avoids recomputation on unrelated re-renders).
   #lastFilter: {
     cache: IndexCache;
     favs: Set<string> | null;
@@ -351,6 +445,20 @@ class App {
     return out;
   });
 
+  /** Single concise description of the highest-priority active task, if any. */
+  activeTask = $derived.by((): string | null => {
+    if (this.batch) {
+      const { label, current, total, currentItem } = this.batch;
+      const count = total > 0 ? ` (${Math.min(current, total)}/${total})` : "";
+      return currentItem ? `${label}${count}: ${currentItem}` : `${label}${count}`;
+    }
+    if (this.lovelyBusy) return this.lovely === "update" ? "Updating Lovely..." : "Installing Lovely...";
+    const labels = Object.values(this.busyLabel);
+    if (labels.length) return labels[0];
+    if (this.loadingIndex) return "Refreshing mod list...";
+    return null;
+  });
+
   /** Sub-millisecond pre-indexed, pre-sorted browse filter (memoized). */
   filterMods(opts: BrowseFilterOptions = {}): ModEntry[] {
     const cache = this.#indexCache;
@@ -383,10 +491,97 @@ class App {
     return result;
   }
 
-  toast(text: string, kind: Toast["kind"] = "ok") {
-    const id = Date.now() + Math.random();
-    this.toasts = [...this.toasts, { id, text, kind }];
-    setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), kind === "err" ? 7000 : 3500);
+  toast(text: string, toneOrOptions: ToastTone | ToastOptions = "ok", detail?: string): number {
+    const opts: ToastOptions =
+      typeof toneOrOptions === "string" ? { tone: toneOrOptions, detail } : toneOrOptions;
+    const tone: ToastTone = opts.tone ?? "ok";
+    const dismissible = opts.dismissible ?? true;
+    const duration = opts.duration ?? DEFAULT_DURATIONS[tone];
+
+    let message = text;
+    let resolvedDetail = opts.detail;
+    if (tone === "err" && !resolvedDetail) {
+      const formatted = formatError(text);
+      message = formatted.message;
+      resolvedDetail = formatted.detail;
+    }
+
+    const id = ++this.#toastSeq;
+    const entry: Toast = {
+      id,
+      message,
+      text: message,
+      tone,
+      kind: tone === "err" ? "err" : "ok",
+      detail: resolvedDetail,
+      duration,
+      dismissible,
+    };
+
+    let next = this.toasts;
+    while (next.length >= MAX_TOASTS) {
+      const dropIdx = next.findIndex((t) => t.tone !== "err");
+      const victim = next[dropIdx === -1 ? 0 : dropIdx];
+      if (!victim) break;
+      this.#clearToastTimer(victim.id);
+      next = next.filter((t) => t.id !== victim.id);
+    }
+    this.toasts = [...next, entry];
+    if (duration > 0) this.#scheduleToastDismiss(id, duration);
+    return id;
+  }
+
+  toastError(e: unknown, prefix?: string): number {
+    const { message, detail } = formatError(e);
+    return this.toast(prefix ? `${prefix}: ${message}` : message, { tone: "err", detail });
+  }
+
+  dismissToast(id: number) {
+    this.#clearToastTimer(id);
+    this.toasts = this.toasts.filter((t) => t.id !== id);
+  }
+
+  clearToasts() {
+    for (const timer of this.#toastTimers.values()) clearTimeout(timer);
+    this.#toastTimers.clear();
+    this.toasts = [];
+  }
+
+  pauseToast(id: number) {
+    this.#clearToastTimer(id);
+  }
+
+  resumeToast(id: number) {
+    const t = this.toasts.find((item) => item.id === id);
+    if (!t || t.duration <= 0 || this.#toastTimers.has(id)) return;
+    this.#scheduleToastDismiss(id, Math.min(t.duration, 2500));
+  }
+
+  #clearToastTimer(id: number) {
+    const timer = this.#toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.#toastTimers.delete(id);
+    }
+  }
+
+  #scheduleToastDismiss(id: number, ms: number) {
+    this.#clearToastTimer(id);
+    const timer = setTimeout(() => {
+      this.#toastTimers.delete(id);
+      this.toasts = this.toasts.filter((t) => t.id !== id);
+    }, ms);
+    this.#toastTimers.set(id, timer);
+  }
+
+  #setBusy(key: string, label: string) {
+    this.busy[key] = true;
+    this.busyLabel[key] = label;
+  }
+
+  #clearBusy(key: string) {
+    delete this.busy[key];
+    delete this.busyLabel[key];
   }
 
   dismissLaunchOption() {
@@ -400,7 +595,7 @@ class App {
       const s = await api.status();
       if (req === this.statusReq) this.status = s;
     } catch (e) {
-      if (req === this.statusReq) this.toast(errText(e), "err");
+      if (req === this.statusReq) this.toastError(e);
     }
   }
 
@@ -410,16 +605,17 @@ class App {
       const list = await api.listInstalled();
       if (req === this.installedReq) this.installed = list;
     } catch (e) {
-      if (req === this.installedReq) this.toast(errText(e), "err");
+      if (req === this.installedReq) this.toastError(e);
     }
   }
 
-  async loadIndex(force = false, opts?: { background?: boolean }) {
+  async loadIndex(force = false, opts?: { background?: boolean; toast?: boolean }) {
     if (!force && this.indexInFlight) {
       return this.indexInFlight;
     }
     const req = ++this.indexReq;
     const background = !!opts?.background;
+    const hadIndex = this.index !== null;
     this.loadingIndex = true;
     if (!background) this.indexError = null;
     const task = (async () => {
@@ -430,8 +626,20 @@ class App {
         this.indexError = null;
       } catch (e) {
         if (req !== this.indexReq) return;
-        // A background refresh must not wipe a cached index with an error banner.
-        if (!background || !this.index) this.indexError = errText(e);
+        const { message, detail } = formatError(e);
+        // A background stale-while-revalidate refresh must not cover a good list with an error.
+        // A foreground refresh still records the error so Browse can show its warning banner.
+        const showBanner = !background || !this.index;
+        if (showBanner) this.indexError = message;
+        // Toast only when the caller asks, or by default when the banner is not the surface
+        // the user is looking at (other tabs, Settings saving a new index URL).
+        const wantToast = opts?.toast ?? (!background && (hadIndex || force));
+        if (wantToast) {
+          this.toast(message, {
+            tone: "err",
+            detail: this.index ? (detail ?? "Showing the last loaded mod list.") : detail,
+          });
+        }
       } finally {
         if (req === this.indexReq) {
           this.loadingIndex = false;
@@ -441,6 +649,16 @@ class App {
     })();
     this.indexInFlight = task;
     return task;
+  }
+
+  /** Run work while the header task line shows `label`. */
+  async track<T>(key: string, label: string, work: () => Promise<T>): Promise<T> {
+    this.#setBusy(key, label);
+    try {
+      return await work();
+    } finally {
+      this.#clearBusy(key);
+    }
   }
 
   async init() {
@@ -489,7 +707,6 @@ class App {
       scheduleIdle(() => void this.checkCrash(), 300);
     } else if (!indexFresh) {
       if (this.index) {
-        // Stale-while-revalidate: UI is already painted with cached_index; refresh in background.
         deferredAutoUpdate = true;
         void this.loadIndex(false, { background: true }).then(() => this.#maybeAutoUpdate());
       } else {
@@ -497,7 +714,6 @@ class App {
       }
     }
 
-    // Defer network-bound lovely update check until after first paint / idle.
     scheduleIdle(() => {
       api
         .lovelyLatest()
@@ -512,13 +728,15 @@ class App {
 
   async #maybeAutoUpdate() {
     if (this.settings?.auto_update_mods && this.updates.length) {
-      this.toast(`updating ${this.updates.length} mod${this.updates.length === 1 ? "" : "s"}...`);
+      this.toast(
+        `Updating ${this.updates.length} mod${this.updates.length === 1 ? "" : "s"}...`,
+        "info",
+      );
       await this.updateAll();
     }
   }
 
   #applyCrash(c: Crash | null) {
-    // only bring up crashes they haven't seen yet
     const seen = Number(readStorage("crashSeen") ?? 0);
     this.crash = c && c.time > seen ? c : null;
   }
@@ -563,7 +781,7 @@ class App {
         await api.saveSettings(updated);
         this.settings = updated;
       } catch (e) {
-        this.toast(errText(e), "err");
+        this.toastError(e);
       }
     });
   }
@@ -583,31 +801,32 @@ class App {
 
   async switchProfile(name: string): Promise<boolean> {
     if (this.busy["profile"]) return false;
-    this.busy["profile"] = true;
+    this.#setBusy("profile", `Switching to ${name}...`);
     try {
       const off = await api.profileSwitch(name);
-      this.toast(`switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}. your saves were backed up first.`);
+      this.toast(
+        `Switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}.`,
+        { tone: "ok", detail: "Your saves were backed up automatically first." },
+      );
       return true;
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
       return false;
     } finally {
-      delete this.busy["profile"];
+      this.#clearBusy("profile");
       await Promise.all([this.refreshProfiles(), this.refreshInstalled()]);
     }
   }
 
   async createProfile(name: string): Promise<boolean> {
     if (this.busy["profile"]) return false;
-    this.busy["profile"] = true;
+    this.#setBusy("profile", `Creating ${name}...`);
     let mirrored = false;
     try {
       const created = await api.profileCreate(name);
-      this.toast(`made profile ${name} from your current mods and saves`);
+      this.toast(`Created profile "${name}" from your current mods and saves.`, "ok");
       if (created && created.name) {
         const prevActive = this.activeProfile;
-        // Backend `profile_create` saves the previously active profile's enabled list first,
-        // so mirror that update in-memory alongside inserting the new profile.
         const updated = this.profiles
           .filter((p) => p.name !== created.name)
           .map((p) => (prevActive && p.name === prevActive ? { ...p, enabled: [...created.enabled] } : p));
@@ -617,21 +836,26 @@ class App {
       }
       return true;
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
       return false;
     } finally {
-      delete this.busy["profile"];
+      this.#clearBusy("profile");
       if (!mirrored) await this.refreshProfiles();
     }
   }
 
   packReport(name: string, r: PackReport) {
-    const parts = [`installed ${name}`];
+    const parts = [`Installed ${name}`];
     if (r.installed.length) parts.push(`${r.installed.length} new`);
     if (r.turned_off.length) parts.push(`turned off ${r.turned_off.length} other mod${r.turned_off.length === 1 ? "" : "s"}`);
-    this.toast(parts.join(", "));
+    this.toast(parts.join(", "), "ok");
     const lost = [...r.not_found, ...r.missing];
-    if (lost.length) this.toast(`couldn't find ${lost.join(", ")}. you may need to get ${lost.length === 1 ? "it" : "them"} yourself.`, "err");
+    if (lost.length) {
+      this.toast(`Couldn't find ${lost.join(", ")}.`, {
+        tone: "warn",
+        detail: `You may need to install ${lost.length === 1 ? "it" : "them"} manually.`,
+      });
+    }
   }
 
   async installLovely() {
@@ -641,13 +865,16 @@ class App {
     try {
       const s = await api.installLovely();
       if (this.status) this.status = { ...this.status, lovely: s };
-      this.toast(`lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}. mods will load next time you start the game.`);
+      this.toast(
+        `Lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}.`,
+        { tone: "ok", detail: "Mods will load next time you start Balatro." },
+      );
       if (s.launch_option) {
         writeStorage("lovelyLaunchDone", null);
         this.launchDone = false;
       }
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
     } finally {
       this.lovelyBusy = false;
     }
@@ -659,9 +886,12 @@ class App {
     try {
       const s = await api.uninstallLovely();
       if (this.status) this.status = { ...this.status, lovely: s };
-      this.toast("lovely removed. the game will start without mods.");
+      this.toast("Lovely removed.", {
+        tone: "info",
+        detail: "Balatro will start without mods until you reinstall it.",
+      });
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
     } finally {
       this.lovelyBusy = false;
     }
@@ -673,40 +903,66 @@ class App {
     return i.marker!.version !== m.version ? "update" : "installed";
   }
 
-  async install(id: string, opts?: { skipRefresh?: boolean }): Promise<boolean> {
+  async install(id: string, opts?: { quiet?: boolean; skipRefresh?: boolean }): Promise<boolean> {
     if (this.busy[id]) return false;
-    this.busy[id] = true;
+    const isUpdate = this.installedById.has(id);
+    this.#setBusy(id, isUpdate ? "Updating..." : "Installing...");
     try {
-      this.report(await api.installMod(id));
+      this.report(await api.installMod(id), { quiet: opts?.quiet, updated: isUpdate });
       return true;
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
       return false;
     } finally {
-      delete this.busy[id];
+      this.#clearBusy(id);
       if (!opts?.skipRefresh) await this.refreshInstalled();
     }
   }
 
-  report(r: InstallReport) {
+  report(r: InstallReport, opts?: { quiet?: boolean; updated?: boolean }) {
     const [main, ...extra] = r.installed;
-    if (main) this.toast(extra.length ? `installed ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"} (${extra.join(", ")})` : `installed ${main}`);
-    if (r.replaced?.length) this.toast(`turned off ${r.replaced.join(", ")} so ${r.replaced.length === 1 ? "it doesn't" : "they don't"} clash with the newer copy.`);
-    for (const c of r.conflicts ?? []) this.toast(`heads up: ${c}. you may want to turn one off.`, "err");
-    if (r.missing.length) this.toast(`couldn't find ${r.missing.join(", ")} anywhere. you may need to install ${r.missing.length === 1 ? "it" : "them"} yourself.`, "err");
+    if (main && !opts?.quiet) {
+      const verb = opts?.updated ? "Updated" : "Installed";
+      if (extra.length) {
+        this.toast(`${verb} ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"}`, {
+          tone: "ok",
+          detail: extra.join(", "),
+        });
+      } else {
+        this.toast(`${verb} ${main}`, "ok");
+      }
+    }
+    if (r.replaced?.length) {
+      this.toast(`Turned off ${r.replaced.join(", ")}`, {
+        tone: "info",
+        detail: "Prevents clashes with the newer copy.",
+      });
+    }
+    for (const c of r.conflicts ?? []) {
+      this.toast(`Heads up: ${c}`, {
+        tone: "warn",
+        detail: "You may want to disable one of the conflicting mods.",
+      });
+    }
+    if (r.missing.length) {
+      this.toast(`Missing dependenc${r.missing.length === 1 ? "y" : "ies"}: ${r.missing.join(", ")}`, {
+        tone: "warn",
+        detail: `Not found in the index — you may need to install ${r.missing.length === 1 ? "it" : "them"} manually.`,
+      });
+    }
   }
 
   async installFromUrl(url: string): Promise<boolean> {
     if (this.busy[url]) return false;
-    this.busy[url] = true;
+    this.#setBusy(url, "Installing from link...");
     try {
       this.report(await api.installFromUrl(url));
       return true;
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
       return false;
     } finally {
-      delete this.busy[url];
+      this.#clearBusy(url);
       await this.refreshInstalled();
     }
   }
@@ -736,7 +992,7 @@ class App {
       if (!changed) await this.refreshInstalled();
       return true;
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
       if (changed) this.installed = prev;
       await this.refreshInstalled();
       return false;
@@ -747,38 +1003,70 @@ class App {
 
   async uninstall(folder: string): Promise<boolean> {
     if (this.busy[folder]) return false;
-    this.busy[folder] = true;
+    this.#setBusy(folder, "Removing...");
     try {
       await api.uninstall(folder);
       this.installed = this.installed.filter((m) => m.folder !== folder);
-      this.toast(`removed ${folder}`);
+      this.toast(`Removed ${folder}`, "info");
       return true;
     } catch (e) {
-      this.toast(errText(e), "err");
+      this.toastError(e);
       await this.refreshInstalled();
       return false;
     } finally {
-      delete this.busy[folder];
+      this.#clearBusy(folder);
     }
   }
 
   async updateAll() {
     if (this.updatingAll) return;
-    const pending = [...this.updates];
-    if (!pending.length) return;
+    const queue = this.updates.filter((item) => item.marker && !this.busy[item.marker.id]);
+    if (!queue.length) return;
+    const total = queue.length;
+    let updated = 0;
+    let failed = 0;
+    const first = queue[0];
     this.updatingAll = true;
+    this.batch = {
+      label: "Updating mods",
+      current: 1,
+      total,
+      currentItem: first.marker?.title ?? first.folder,
+    };
     try {
-      for (const i of pending) {
-        const id = i.marker?.id;
-        if (!id) continue;
-        const cur = this.installedById.get(id);
-        const entry = this.byId.get(id);
-        if (!cur || !entry || !cur.marker || cur.marker.version === entry.version) continue;
-        await this.install(id, { skipRefresh: true });
+      for (let idx = 0; idx < queue.length; idx++) {
+        const item = queue[idx];
+        const modId = item.marker?.id;
+        if (!modId) continue;
+        const title = item.marker?.title ?? item.folder;
+        this.batch = {
+          label: "Updating mods",
+          current: idx + 1,
+          total,
+          currentItem: title,
+        };
+        const cur = this.installedById.get(modId);
+        const entry = this.byId.get(modId);
+        if (!cur?.marker || !entry || cur.marker.version === entry.version) continue;
+        if (this.busy[modId]) continue;
+        const ok = await this.install(modId, { quiet: true, skipRefresh: true });
+        if (ok) updated += 1;
+        else failed += 1;
       }
-    } finally {
-      this.updatingAll = false;
       await this.refreshInstalled();
+    } finally {
+      this.batch = null;
+      this.updatingAll = false;
+    }
+    if (updated > 0 && failed === 0) {
+      this.toast(`Updated ${updated} mod${updated === 1 ? "" : "s"}`, "ok");
+    } else if (updated > 0) {
+      this.toast(`Updated ${updated} of ${total} mods`, {
+        tone: "warn",
+        detail: `${failed} could not be updated.`,
+      });
+    } else if (failed > 0) {
+      this.toast(`Couldn't update ${failed} mod${failed === 1 ? "" : "s"}`, "err");
     }
   }
 }

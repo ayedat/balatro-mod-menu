@@ -15,7 +15,7 @@ const ALLOWED_TAGS = [
 const ALLOWED_ATTR = [
   "href", "src", "alt", "title", "align", "width", "height",
   "colspan", "rowspan", "scope", "start", "open",
-  "target", "rel", "loading", "referrerpolicy",
+  "target", "rel", "loading", "decoding", "referrerpolicy",
 ];
 
 const FORBID_TAGS = [
@@ -103,6 +103,7 @@ function ensureHook() {
       if (parsed) {
         node.setAttribute("src", parsed.href);
         node.setAttribute("loading", "lazy");
+        node.setAttribute("decoding", "async");
         node.setAttribute("referrerpolicy", "no-referrer");
       } else {
         node.removeAttribute("src");
@@ -134,11 +135,19 @@ function sanitize(html: string): string {
   });
 }
 
+/** Wrap tables after sanitization so the scroll class is not stripped by the allowlist. */
+function wrapTables(html: string): string {
+  if (!html.includes("<table")) return html;
+  return html
+    .replace(/<table(\s|>)/gi, '<div class="md-table"><table$1')
+    .replace(/<\/table>/gi, "</table></div>");
+}
+
 function renderWithLoaded(md: string): string {
   const cached = cacheGet(md);
   if (cached !== undefined) return cached;
   const html = markedMod!.parse(md, { async: false, gfm: true }) as string;
-  const clean = sanitize(html);
+  const clean = wrapTables(sanitize(html));
   cacheSet(md, clean);
   return clean;
 }
@@ -163,7 +172,7 @@ export function preloadMarkdown(): Promise<void> {
 
 /** Render untrusted mod descriptions safely, lazily loading `marked` and `dompurify`. */
 export async function renderMarkdownAsync(md: string): Promise<string> {
-  if (!md) return "";
+  if (!md.trim()) return "";
   await preloadMarkdown();
   return renderWithLoaded(md);
 }
@@ -174,7 +183,7 @@ export async function renderMarkdownAsync(md: string): Promise<string> {
  * with a safe HTML-escaped fallback if invoked before preload completes.
  */
 export function renderMarkdown(md: string): string {
-  if (!md) return "";
+  if (!md.trim()) return "";
   if (markedMod && purifyMod) return renderWithLoaded(md);
   void preloadMarkdown();
   const escaped = md

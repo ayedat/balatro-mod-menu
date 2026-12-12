@@ -1,12 +1,12 @@
 <script module lang="ts">
   // Shared across all Thumb instances:
-  // - LRU cache of loaded/failed URLs so virtualized remounts & tab switches never flash or retry 404s
+  // - LRU cache of loaded/failed URLs so virtualized remounts never flash or retry 404s
   // - Single shared IntersectionObserver instead of one per card
   // - Bounded concurrency queue prioritizing thumbnails closest to the viewport
   const MAX_CACHE = 2000;
   const MAX_ACTIVE = 6;
   const urlStatus = new Map<string, "ok" | "fail">();
-  const hueCache = new Map<string, number>();
+  const hashCache = new Map<string, number>();
 
   function rememberStatus(url: string, state: "ok" | "fail") {
     urlStatus.delete(url);
@@ -17,16 +17,16 @@
     }
   }
 
-  function titleHue(title: string): number {
-    let h = hueCache.get(title);
+  function seedHash(seed: string): number {
+    let h = hashCache.get(seed);
     if (h !== undefined) return h;
     h = 7;
-    for (const ch of title) h = (h * 31 + ch.charCodeAt(0)) % 360;
-    if (hueCache.size >= MAX_CACHE) {
-      const oldest = hueCache.keys().next().value;
-      if (oldest !== undefined) hueCache.delete(oldest);
+    for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    if (hashCache.size >= MAX_CACHE) {
+      const oldest = hashCache.keys().next().value;
+      if (oldest !== undefined) hashCache.delete(oldest);
     }
-    hueCache.set(title, h);
+    hashCache.set(seed, h);
     return h;
   }
 
@@ -68,13 +68,11 @@
     const slots = MAX_ACTIVE - active;
     if (slots <= 0 || waiting.size === 0) return;
 
-    // Fast path: everything queued fits in available slots — no layout reads needed
     if (waiting.size <= slots) {
       for (const w of [...waiting]) startWatcher(w);
       return;
     }
 
-    // Read geometry once per queued element, then admit those closest to the viewport first
     const vh = window.innerHeight;
     const scored: { w: Watcher; dist: number }[] = [];
     for (const w of waiting) {
@@ -95,17 +93,54 @@
 </script>
 
 <script lang="ts">
-  let { src, title, big = false }: { src?: string; title: string; big?: boolean } = $props();
+  import Icon, { type IconName } from "./Icon.svelte";
+
+  interface Props {
+    src?: string;
+    title: string;
+    big?: boolean;
+    alt?: string;
+    category?: string;
+  }
+
+  let { src, title, big = false, alt = "", category }: Props = $props();
+
   let el = $state<HTMLDivElement>();
   let failedUrl = $state<string | undefined>(undefined);
   let startedUrl = $state<string | undefined>(undefined);
+  let loaded = $state(false);
+  let pixelated = $state(false);
   let holdingUrl: string | null = null;
 
   const cached = $derived(src ? urlStatus.get(src) : undefined);
   const failed = $derived(!!src && (cached === "fail" || failedUrl === src));
   const shouldLoad = $derived(!!src && !failed && (big || cached === "ok" || startedUrl === src));
-  // stable color per mod so the fallback tiles don't all look the same
-  const hue = $derived(titleHue(title));
+  const showImage = $derived(Boolean(src) && !failed);
+
+  const SUITS: IconName[] = ["spade", "heart", "diamond", "club"];
+  const PALETTES = [
+    { a: "#3a1e28", b: "#1c1824", accent: "#fe5f55", ink: "#ffb4ae" },
+    { a: "#1b2c44", b: "#141a29", accent: "#4b9cf5", ink: "#a8d2ff" },
+    { a: "#1b362b", b: "#131d1e", accent: "#3fbf74", ink: "#98e8b8" },
+    { a: "#3b2f19", b: "#1d1a18", accent: "#f2b93b", ink: "#ffe09a" },
+    { a: "#2e2242", b: "#181626", accent: "#a978ff", ink: "#d6beff" },
+    { a: "#1a343b", b: "#131c22", accent: "#3ec6d1", ink: "#a3edf2" },
+  ] as const;
+
+  const hash = $derived(seedHash(category ? `${title}:${category}` : title));
+  const palette = $derived(PALETTES[hash % PALETTES.length]);
+  const suit = $derived(SUITS[(hash >>> 3) % SUITS.length]);
+
+  const monogram = $derived.by(() => {
+    const words = title
+      .replace(/[^\p{L}\p{N}\s]/gu, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    const first = words[0] ?? title.trim();
+    return first.slice(0, 2).toUpperCase() || "?";
+  });
 
   function releaseSlot(url?: string) {
     if (holdingUrl !== null && (url === undefined || holdingUrl === url)) {
@@ -113,6 +148,12 @@
       release();
     }
   }
+
+  $effect(() => {
+    void src;
+    loaded = false;
+    pixelated = false;
+  });
 
   $effect(() => {
     const url = src;
@@ -143,62 +184,165 @@
       releaseSlot(url);
     };
   });
+
+  function onImgLoad(e: Event) {
+    const img = e.currentTarget as HTMLImageElement;
+    const loadedUrl = img.getAttribute("src");
+    if (loadedUrl) {
+      rememberStatus(loadedUrl, "ok");
+      releaseSlot(loadedUrl);
+    }
+    if (img.naturalWidth > 0) {
+      pixelated = img.naturalWidth <= 256 || img.naturalHeight <= 256;
+    }
+    loaded = true;
+  }
+
+  function onImgError(e: Event) {
+    const img = e.currentTarget as HTMLImageElement;
+    const errUrl = img.getAttribute("src");
+    if (errUrl) {
+      rememberStatus(errUrl, "fail");
+      if (errUrl === src) failedUrl = errUrl;
+      releaseSlot(errUrl);
+    }
+    loaded = false;
+    pixelated = false;
+  }
 </script>
 
-<div class="thumb" class:big style="--h: {hue}" bind:this={el}>
-  {#if src && !failed}
+<div
+  class="thumb"
+  class:big
+  bind:this={el}
+  style="--p-a: {palette.a}; --p-b: {palette.b}; --p-accent: {palette.accent}; --p-ink: {palette.ink};"
+>
+  {#if showImage}
+    {#if !loaded}
+      <div class="skeleton placeholder" aria-hidden="true"></div>
+    {/if}
     {#if shouldLoad}
       {#key src}
         <img
           {src}
-          alt=""
+          {alt}
           decoding="async"
           fetchpriority={big ? "high" : "low"}
-          onload={(e) => {
-            const loadedUrl = e.currentTarget.getAttribute("src");
-            if (loadedUrl) {
-              rememberStatus(loadedUrl, "ok");
-              releaseSlot(loadedUrl);
-            }
-          }}
-          onerror={(e) => {
-            const errUrl = e.currentTarget.getAttribute("src");
-            if (errUrl) {
-              rememberStatus(errUrl, "fail");
-              if (errUrl === src) failedUrl = errUrl;
-              releaseSlot(errUrl);
-            }
-          }}
+          class:loaded
+          class:pixelated
+          onload={onImgLoad}
+          onerror={onImgError}
         />
       {/key}
     {/if}
   {:else}
-    <span>{title.slice(0, 1).toUpperCase()}</span>
+    <div class="emblem" aria-hidden="true">
+      <span class="pip tl"><Icon name={suit} size={big ? 16 : 12} /></span>
+      <span class="pip br"><Icon name={suit} size={big ? 16 : 12} /></span>
+      <span class="watermark"><Icon name={suit} size={big ? 96 : 64} /></span>
+      <span class="mono-mark">{monogram}</span>
+    </div>
   {/if}
 </div>
 
 <style>
   .thumb {
+    position: relative;
     aspect-ratio: 16 / 9;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     overflow: hidden;
-    background: linear-gradient(135deg, hsl(var(--h) 45% 32%), hsl(calc(var(--h) + 40) 50% 20%));
+    background: linear-gradient(135deg, var(--p-a), var(--p-b));
+    border: 1px solid var(--line-subtle);
     display: grid;
     place-items: center;
     contain: layout style paint;
   }
+
+  .placeholder {
+    position: absolute;
+    inset: 0;
+    border-radius: 0;
+  }
+
   img {
+    position: relative;
     width: 100%;
     height: 100%;
     object-fit: cover;
+    image-rendering: auto;
+    opacity: 0;
+    transition: opacity var(--dur-med) var(--ease-out);
+  }
+
+  img.pixelated {
     image-rendering: pixelated;
   }
-  span {
-    font-size: 2.6rem;
-    font-weight: 800;
-    color: hsl(var(--h) 60% 80% / 0.8);
+
+  img.loaded {
+    opacity: 1;
   }
-  .big span {
-    font-size: 4rem;
+
+  .emblem {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    background:
+      radial-gradient(circle at 25% 20%, color-mix(in srgb, var(--p-accent) 22%, transparent), transparent 62%),
+      linear-gradient(145deg, var(--p-a) 0%, var(--p-b) 100%);
+    user-select: none;
+  }
+
+  .emblem::after {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--p-accent) 28%, transparent);
+    pointer-events: none;
+  }
+
+  .pip {
+    position: absolute;
+    color: color-mix(in srgb, var(--p-accent) 65%, transparent);
+    line-height: 0;
+  }
+
+  .pip.tl {
+    top: 11px;
+    left: 12px;
+  }
+
+  .pip.br {
+    right: 12px;
+    bottom: 11px;
+    transform: rotate(180deg);
+  }
+
+  .watermark {
+    position: absolute;
+    color: color-mix(in srgb, var(--p-accent) 12%, transparent);
+    line-height: 0;
+    transform: rotate(-10deg);
+  }
+
+  .mono-mark {
+    position: relative;
+    font-size: 2.15rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--p-ink);
+    text-shadow: 0 2px 12px rgb(0 0 0 / 0.45);
+  }
+
+  .big .mono-mark {
+    font-size: 3.4rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    img {
+      transition: none;
+    }
   }
 </style>

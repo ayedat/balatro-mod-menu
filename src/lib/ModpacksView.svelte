@@ -1,29 +1,39 @@
 <script lang="ts">
-  import { api, errText } from "./api";
+  import { tick } from "svelte";
+  import { api } from "./api";
+  import EmptyState from "./EmptyState.svelte";
+  import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
   import type { Modpack, PackMod } from "./types";
 
   let packs = $state<Modpack[]>([]);
   let mode = $state<"list" | "edit" | "import">("list");
+  let isEditingExisting = $state(false);
   let draft = $state<Modpack | null>(null);
   let skipped = $state<string[]>([]);
   let search = $state("");
+  let activeIdx = $state(-1);
   let importText = $state("");
   let preview = $state<Modpack | null>(null);
   let exclusive = $state(true);
   let busy = $state<string | null>(null);
   let saving = $state(false);
+  let deleting = $state<string | null>(null);
+  let confirmingDelete = $state<string | null>(null);
   let copied = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
   let parseReq = 0;
+
+  const hasModsDir = $derived(!!app.status?.paths.mods_dir);
 
   async function refresh() {
     try {
       packs = await api.packsList();
     } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e, "Couldn't load modpacks");
     }
   }
+
   $effect(() => {
     let cancelled = false;
     api
@@ -32,7 +42,7 @@
         if (!cancelled) packs = list;
       })
       .catch((e) => {
-        if (!cancelled) app.toast(errText(e), "err");
+        if (!cancelled) app.toastError(e, "Couldn't load modpacks");
       });
     return () => {
       cancelled = true;
@@ -45,15 +55,29 @@
       const r = await api.packFromInstalled("", true);
       draft = r.pack;
       skipped = r.skipped;
+      search = "";
+      activeIdx = -1;
+      isEditingExisting = false;
       mode = "edit";
     } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e, "Couldn't create modpack");
     }
+  }
+
+  function openImport() {
+    mode = "import";
+    preview = null;
+    importText = "";
+    confirmingDelete = null;
   }
 
   function editPack(p: Modpack) {
     draft = structuredClone($state.snapshot(p));
     skipped = [];
+    search = "";
+    activeIdx = -1;
+    confirmingDelete = null;
+    isEditingExisting = true;
     mode = "edit";
   }
 
@@ -61,26 +85,17 @@
     if (!draft || saving) return;
     saving = true;
     try {
-      await api.packSave($state.snapshot(draft));
-      app.toast(`saved ${draft.name}`);
+      const clean = $state.snapshot(draft);
+      clean.name = clean.name.trim();
+      clean.description = clean.description.trim();
+      clean.author = clean.author.trim();
+      await api.packSave(clean);
+      app.toast(`Saved "${clean.name}"`, "ok");
       mode = "list";
+      draft = null;
       await refresh();
     } catch (e) {
-      app.toast(errText(e), "err");
-    } finally {
-      saving = false;
-    }
-  }
-
-  async function savePreview() {
-    if (!preview || saving) return;
-    saving = true;
-    try {
-      await api.packSave($state.snapshot(preview));
-      await refresh();
-      app.toast("saved to your modpacks");
-    } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e, "Couldn't save modpack");
     } finally {
       saving = false;
     }
@@ -91,13 +106,49 @@
     if (!draft || !m || draft.mods.some((x) => x.id === id)) return;
     draft.mods.push({ id, title: m.title, version: m.version });
     search = "";
+    activeIdx = -1;
   }
 
   const results = $derived.by(() => {
     const q = search.trim().toLowerCase();
     if (!q || !app.index) return [];
-    return app.index.mods.filter((m) => m.title.toLowerCase().includes(q) && !draft?.mods.some((x) => x.id === m.id)).slice(0, 8);
+    return app.index.mods
+      .filter(
+        (m) =>
+          (m.title.toLowerCase().includes(q) || m.author.toLowerCase().includes(q)) &&
+          !draft?.mods.some((x) => x.id === m.id),
+      )
+      .slice(0, 8);
   });
+
+  $effect(() => {
+    void results.length;
+    if (results.length === 0) activeIdx = -1;
+    else if (activeIdx >= results.length) activeIdx = 0;
+  });
+
+  function onSearchKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      if (search) {
+        e.preventDefault();
+        search = "";
+        activeIdx = -1;
+      }
+      return;
+    }
+    if (!results.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      activeIdx = activeIdx < results.length - 1 ? activeIdx + 1 : 0;
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      activeIdx = activeIdx > 0 ? activeIdx - 1 : results.length - 1;
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = results[activeIdx >= 0 ? activeIdx : 0];
+      if (target) addMod(target.id);
+    }
+  }
 
   async function share(p: Modpack) {
     try {
@@ -109,30 +160,53 @@
         copied = null;
         copiedTimer = null;
       }, 2500);
-      app.toast(`copied the share code for ${p.name}. paste it anywhere (discord, etc)`);
+      app.toast(`Copied BMM1- share code for "${p.name}"`, {
+        tone: "ok",
+        detail: "Paste it in Discord or anywhere to share this modpack.",
+      });
     } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e, "Couldn't copy share code");
     }
   }
 
   async function exportFile(p: Modpack) {
     try {
       const path = await api.packExportFile($state.snapshot(p));
-      app.toast(`saved ${path}`);
+      app.toast(`Exported "${p.name}"`, { tone: "ok", detail: path });
     } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e, "Couldn't export modpack");
     }
   }
 
+  function confirmFocus(node: HTMLElement) {
+    const root = node.closest("article");
+    node.focus();
+    return {
+      destroy() {
+        tick().then(() => root?.querySelector<HTMLElement>("[data-confirm-return]")?.focus());
+      },
+    };
+  }
+
+  function onConfirmKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    confirmingDelete = null;
+  }
+
   async function install(p: Modpack) {
-    if (busy !== null) return;
+    if (busy) return;
     busy = p.name;
     try {
-      app.packReport(p.name, await api.packInstall($state.snapshot(p), exclusive));
+      const report = await app.track(`pack:${p.name}`, `Installing ${p.name}...`, () =>
+        api.packInstall($state.snapshot(p), exclusive),
+      );
+      app.packReport(p.name, report);
       mode = "list";
       preview = null;
     } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e, `Couldn't install "${p.name}"`);
     } finally {
       busy = null;
       await app.refreshInstalled();
@@ -140,164 +214,895 @@
   }
 
   async function remove(p: Modpack) {
-    await api.packDelete(p.name).catch((e) => app.toast(errText(e), "err"));
-    await refresh();
+    deleting = p.name;
+    confirmingDelete = null;
+    try {
+      await api.packDelete(p.name);
+      app.toast(`Deleted modpack "${p.name}"`, "info");
+      await refresh();
+    } catch (e) {
+      app.toastError(e, "Couldn't delete modpack");
+    } finally {
+      deleting = null;
+    }
   }
 
   async function readImport(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
     const req = ++parseReq;
     try {
-      const parsed = await api.packParse(text);
+      const parsed = await api.packParse(trimmed);
       if (req === parseReq) preview = parsed;
     } catch (e) {
       if (req === parseReq) {
         preview = null;
-        app.toast(errText(e), "err");
+        app.toastError(e, "Couldn't read modpack");
       }
+    }
+  }
+
+  async function savePreview() {
+    if (!preview || saving) return;
+    saving = true;
+    try {
+      const snap = $state.snapshot(preview);
+      await api.packSave(snap);
+      await refresh();
+      app.toast(`Saved "${snap.name}" to your modpacks`, "ok");
+      preview = null;
+      importText = "";
+      mode = "list";
+    } catch (e) {
+      app.toastError(e, "Couldn't save modpack");
+    } finally {
+      saving = false;
     }
   }
 
   async function onFile(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const f = input.files?.[0];
-    input.value = "";
-    if (!f) return;
-    try {
-      await readImport(await f.text());
-    } catch (err) {
-      app.toast(errText(err), "err");
+    if (f) {
+      try {
+        await readImport(await f.text());
+      } catch (err) {
+        app.toastError(err, "Couldn't read modpack");
+      } finally {
+        input.value = "";
+      }
     }
   }
 
   const known = (m: PackMod) => app.byId.has(m.id) || m.id.startsWith("url:");
   const isInstalled = (m: PackMod) => app.installedById.has(m.id);
+  const installedCount = (p: Modpack) => p.mods.filter(isInstalled).length;
 </script>
 
 {#if mode === "list"}
-  <div class="bar">
-    <p class="muted">modpacks are a list of mods you can install in one go, or share with friends.</p>
+  <header class="bar">
+    <div class="bar-copy">
+      <h2>Modpacks</h2>
+      <p class="muted">Bundle mods to install in one step or share as a <span class="mono">BMM1-</span> code.</p>
+    </div>
     <div class="actions">
-      <button class="btn ghost" onclick={() => { mode = "import"; preview = null; importText = ""; }}>import</button>
-      <button class="btn red" disabled={!app.status?.paths.mods_dir} onclick={newPack}>+ new modpack</button>
+      <button class="btn ghost" onclick={openImport}>
+        <Icon name="upload" size={15} />Import pack
+      </button>
+      <button class="btn red" disabled={!hasModsDir} onclick={newPack}>
+        <Icon name="plus" size={15} />New modpack
+      </button>
     </div>
-  </div>
+  </header>
+
   {#if packs.length === 0}
-    <div class="empty">
-      <p>no modpacks yet.</p>
-      <p class="muted">make one from the mods you have on right now, or import one someone shared.</p>
-    </div>
+    <EmptyState
+      icon="layers"
+      title="No modpacks yet"
+      description="Create a pack from your currently enabled mods, or import a BMM1- share code or .bmmpack file from a friend."
+    >
+      <button class="btn red" disabled={!hasModsDir} onclick={newPack}>
+        <Icon name="plus" size={15} />New modpack
+      </button>
+      <button class="btn ghost" onclick={openImport}>
+        <Icon name="upload" size={15} />Import pack
+      </button>
+    </EmptyState>
   {:else}
     <div class="grid">
       {#each packs as p (p.name)}
-        <div class="pack">
-          <h3>{p.name}</h3>
-          {#if p.description}<p class="desc">{p.description}</p>{/if}
-          <p class="muted small">{p.mods.length} mods · {p.mods.slice(0, 4).map((m) => m.title).join(", ")}{p.mods.length > 4 ? "…" : ""}</p>
-          <div class="row">
-            <button class="btn red sm" disabled={busy !== null || !app.status?.paths.mods_dir} onclick={() => install(p)}>
-              {busy === p.name ? "installing..." : "install"}
-            </button>
-            <button class="btn blue sm" onclick={() => share(p)}>{copied === p.name ? "copied ✓" : "share code"}</button>
-            <button class="btn ghost sm" onclick={() => exportFile(p)}>save file</button>
-            <button class="btn ghost sm" onclick={() => editPack(p)}>edit</button>
-            <button class="btn ghost sm" onclick={() => remove(p)}>delete</button>
+        {@const have = installedCount(p)}
+        {@const total = p.mods.length}
+        {@const pct = total > 0 ? Math.round((have / total) * 100) : 0}
+        {@const allIn = total > 0 && have === total}
+        {@const isInstalling = busy === p.name}
+        {@const isDeleting = deleting === p.name}
+        <article class="pack card-surface" class:all-installed={allIn}>
+          <div class="pack-head">
+            <div class="pack-title-block">
+              <div class="pack-title-row">
+                <h3>{p.name}</h3>
+                <span class="pill" class:ok={allIn}>
+                  {#if allIn}<Icon name="check" size={11} />{/if}
+                  {total} {total === 1 ? "mod" : "mods"}
+                </span>
+              </div>
+              {#if p.author}
+                <span class="author">
+                  <Icon name="user" size={12} />by {p.author}
+                </span>
+              {/if}
+            </div>
           </div>
-        </div>
+
+          {#if p.description}
+            <p class="desc">{p.description}</p>
+          {/if}
+
+          <div class="progress-block">
+            <div class="progress-meta">
+              <span class="muted">Installed</span>
+              <span class="mono count" class:ok={allIn}>{have} / {total}</span>
+            </div>
+            <div
+              class="progress-track"
+              role="progressbar"
+              aria-valuemin="0"
+              aria-valuemax={total}
+              aria-valuenow={have}
+              aria-label="{have} of {total} mods installed"
+            >
+              <div class="progress-fill" class:green={allIn} style="width: {pct}%"></div>
+            </div>
+          </div>
+
+          {#if p.mods.length > 0}
+            <div class="mod-tags" aria-label="Included mods">
+              {#each p.mods.slice(0, 4) as m (m.id)}
+                <span class="mod-tag" class:have={isInstalled(m)}>
+                  {#if isInstalled(m)}<Icon name="check" size={11} />{/if}
+                  {m.title}
+                </span>
+              {/each}
+              {#if p.mods.length > 4}
+                <span class="mod-tag more">+{p.mods.length - 4} more</span>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="pack-footer">
+            {#if confirmingDelete === p.name}
+              <div class="confirm-bar" role="alertdialog" aria-label="Confirm deleting {p.name}" tabindex="-1" onkeydown={onConfirmKeydown}>
+                <span class="confirm-q">
+                  <Icon name="alert-triangle" size={14} />Delete this modpack?
+                </span>
+                <div class="confirm-btns">
+                  <button type="button" class="btn danger sm" disabled={isDeleting} onclick={() => remove(p)}>
+                    {#if isDeleting}<span class="spinner" aria-hidden="true"></span>Deleting…{:else}<Icon name="trash" size={13} />Confirm delete{/if}
+                  </button>
+                  <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirmingDelete = null)}>Cancel</button>
+                </div>
+              </div>
+            {:else}
+              <div class="row primary-row">
+                <button
+                  class="btn red sm"
+                  disabled={busy !== null || isDeleting || !hasModsDir}
+                  aria-busy={isInstalling}
+                  onclick={() => install(p)}
+                >
+                  {#if isInstalling}
+                    <span class="spinner" aria-hidden="true"></span>Installing…
+                  {:else}
+                    <Icon name="download" size={14} />{allIn ? "Reinstall" : "Install"}
+                  {/if}
+                </button>
+                <button class="btn blue sm" disabled={isDeleting} onclick={() => share(p)}>
+                  {#if copied === p.name}
+                    <Icon name="check" size={14} />Copied code
+                  {:else}
+                    <Icon name="copy" size={14} />Share code
+                  {/if}
+                </button>
+                <div class="row secondary-row">
+                  <button class="btn ghost sm" title="Export .bmmpack file" disabled={isDeleting} onclick={() => exportFile(p)}>
+                    <Icon name="save" size={14} />Export
+                  </button>
+                  <button class="btn ghost sm" disabled={isDeleting} onclick={() => editPack(p)}>
+                    <Icon name="sliders" size={14} />Edit
+                  </button>
+                  <button
+                    type="button"
+                    class="btn ghost sm"
+                    data-confirm-return
+                    disabled={isDeleting || isInstalling}
+                    aria-label="Delete {p.name}"
+                    onclick={() => (confirmingDelete = p.name)}
+                  >
+                    <Icon name="trash" size={14} />Delete
+                  </button>
+                </div>
+              </div>
+            {/if}
+          </div>
+        </article>
       {/each}
     </div>
-    <label class="check"><input type="checkbox" bind:checked={exclusive} /> when installing a pack, turn off mods that aren't in it (nothing gets deleted)</label>
+
+    <div class="exclusive-bar">
+      <label class="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-checked={exclusive}
+          bind:checked={exclusive}
+        />
+        <span></span>
+      </label>
+      <div class="exclusive-copy">
+        <strong>Exclusive install mode</strong>
+        <span class="muted">When installing a modpack, turn off other mods that aren't in it (nothing is deleted).</span>
+      </div>
+    </div>
   {/if}
 {:else if mode === "edit" && draft}
-  <div class="editor">
-    <label>name <input bind:value={draft.name} placeholder="my cryptid run" /></label>
-    <label>description <input bind:value={draft.description} placeholder="optional" /></label>
-    <label>made by <input bind:value={draft.author} placeholder="optional" /></label>
-    <h4>mods ({draft.mods.length})</h4>
-    <ul>
-      {#each draft.mods as m, i (m.id)}
-        <li>
-          <span>{m.title}</span>
-          {#if !known(m)}<span class="pill warn">not in the mod list</span>{/if}
-          <button class="btn ghost sm" onclick={() => draft!.mods.splice(i, 1)}>remove</button>
-        </li>
-      {/each}
-    </ul>
-    {#if skipped.length}
-      <p class="muted small">left out (added by hand, so there's no download for them): {skipped.join(", ")}</p>
-    {/if}
-    <div class="add">
-      <input placeholder="add a mod: search the mod list..." bind:value={search} />
-      {#if results.length}
-        <div class="results">
-          {#each results as r (r.id)}
-            <button onclick={() => addMod(r.id)}>{r.title} <small>by {r.author}</small></button>
-          {/each}
-        </div>
-      {/if}
+  <div class="editor-shell">
+    <div class="sub-header">
+      <button class="btn ghost sm" onclick={() => (mode = "list")}>
+        <Icon name="chevron-left" size={15} />Back
+      </button>
+      <h2>{isEditingExisting ? "Edit modpack" : "New modpack"}</h2>
     </div>
-    <div class="row end">
-      <button class="btn ghost" onclick={() => (mode = "list")}>cancel</button>
-      <button class="btn red" disabled={saving || !draft.name.trim() || !draft.mods.length} onclick={save}>{saving ? "saving..." : "save modpack"}</button>
-    </div>
-  </div>
-{:else if mode === "import"}
-  <div class="editor">
-    <h4>import a modpack</h4>
-    <textarea rows="3" placeholder="paste a share code (starts with BMM1-)" bind:value={importText}></textarea>
-    <div class="row">
-      <button class="btn blue" disabled={!importText.trim()} onclick={() => readImport(importText)}>read code</button>
-      <span class="muted">or</span>
-      <label class="file btn ghost">open a .bmmpack file<input type="file" accept=".bmmpack,.json" onchange={onFile} /></label>
-    </div>
-    {#if preview}
-      <div class="pack">
-        <h3>{preview.name}</h3>
-        {#if preview.author}<p class="muted small">by {preview.author}</p>{/if}
-        {#if preview.description}<p class="desc">{preview.description}</p>{/if}
-        <ul>
-          {#each preview.mods as m (m.id)}
+
+    <div class="editor card-surface">
+      <div class="field-grid">
+        <label class="field">
+          <span class="field-label">Name <span class="req">*</span></span>
+          <input bind:value={draft.name} placeholder="My Cryptid run" />
+        </label>
+        <label class="field">
+          <span class="field-label">Author</span>
+          <input bind:value={draft.author} placeholder="Optional" />
+        </label>
+      </div>
+      <label class="field">
+        <span class="field-label">Description</span>
+        <input bind:value={draft.description} placeholder="Optional summary of what this pack is for" />
+      </label>
+
+      <div class="section-head">
+        <h3 class="section-title">Included mods ({draft.mods.length})</h3>
+      </div>
+
+      {#if draft.mods.length === 0}
+        <EmptyState
+          compact
+          icon="package"
+          title="No mods in this pack yet"
+          description="Use the search box below to add mods from the index."
+        />
+      {:else}
+        <ul class="mod-list">
+          {#each draft.mods as m, i (m.id)}
             <li>
-              <span>{m.title}</span>
-              {#if isInstalled(m)}<span class="pill">have it</span>{:else if !known(m)}<span class="pill warn">can't find</span>{/if}
+              <div class="mod-row-info">
+                <span class="mod-row-title">{m.title}</span>
+                {#if m.version}<span class="mono muted small">{m.version}</span>{/if}
+                {#if !known(m)}
+                  <span class="pill warn"><Icon name="alert-triangle" size={11} />Not in index</span>
+                {/if}
+              </div>
+              <button
+                class="btn ghost sm"
+                aria-label="Remove {m.title} from modpack"
+                onclick={() => draft!.mods.splice(i, 1)}
+              >
+                <Icon name="x" size={13} />Remove
+              </button>
             </li>
           {/each}
         </ul>
-        <label class="check"><input type="checkbox" bind:checked={exclusive} /> turn off mods that aren't in this pack</label>
-        <div class="row end">
-          <button class="btn ghost" disabled={saving} onclick={savePreview}>{saving ? "saving..." : "just save it"}</button>
-          <button class="btn red" disabled={busy !== null || !app.status?.paths.mods_dir} onclick={() => install(preview!)}>
-            {busy ? "installing..." : `install ${preview.mods.length} mods`}
-          </button>
+      {/if}
+
+      {#if skipped.length}
+        <div class="banner info skipped-note">
+          <Icon name="info" size={16} />
+          <span>Skipped manually added mods (no download URL): {skipped.join(", ")}</span>
         </div>
+      {/if}
+
+      <div class="add">
+        <label class="field-label" for="pack-mod-search">Add a mod</label>
+        <div class="search-wrap">
+          <Icon name="search" size={15} class="s-ico" />
+          <input
+            id="pack-mod-search"
+            type="text"
+            role="combobox"
+            autocomplete="off"
+            aria-autocomplete="list"
+            aria-expanded={results.length > 0}
+            aria-controls="pack-mod-results"
+            aria-activedescendant={activeIdx >= 0 && results[activeIdx] ? `pack-opt-${results[activeIdx].id}` : undefined}
+            placeholder="Search the mod index by name or author…"
+            bind:value={search}
+            onkeydown={onSearchKeydown}
+          />
+          {#if search}
+            <button
+              type="button"
+              class="clear-btn"
+              aria-label="Clear mod search"
+              onclick={() => {
+                search = "";
+                activeIdx = -1;
+              }}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          {/if}
+        </div>
+        {#if results.length}
+          <div id="pack-mod-results" class="results" role="listbox" aria-label="Matching mods">
+            {#each results as r, idx (r.id)}
+              <button
+                type="button"
+                id="pack-opt-{r.id}"
+                role="option"
+                aria-selected={idx === activeIdx}
+                class:active={idx === activeIdx}
+                onmouseenter={() => (activeIdx = idx)}
+                onclick={() => addMod(r.id)}
+              >
+                <span class="res-title">{r.title}</span>
+                <small class="res-meta">by {r.author} · {r.version}</small>
+              </button>
+            {/each}
+          </div>
+        {:else if search.trim()}
+          <p class="muted small search-hint">No matching mods found in the index (or already in this pack).</p>
+        {/if}
       </div>
-    {/if}
-    <button class="btn ghost" onclick={() => (mode = "list")}>back</button>
+
+      <div class="row end editor-actions">
+        <button class="btn ghost" disabled={saving} onclick={() => (mode = "list")}>Cancel</button>
+        <button
+          class="btn red"
+          disabled={saving || !draft.name.trim() || !draft.mods.length}
+          aria-busy={saving}
+          onclick={save}
+        >
+          {#if saving}
+            <span class="spinner" aria-hidden="true"></span>Saving…
+          {:else}
+            <Icon name="save" size={15} />Save modpack
+          {/if}
+        </button>
+      </div>
+    </div>
+  </div>
+{:else if mode === "import"}
+  <div class="editor-shell">
+    <div class="sub-header">
+      <button class="btn ghost sm" onclick={() => (mode = "list")}>
+        <Icon name="chevron-left" size={15} />Back
+      </button>
+      <h2>Import a modpack</h2>
+    </div>
+
+    <div class="editor card-surface">
+      <label class="field">
+        <span class="field-label">Share code</span>
+        <textarea
+          rows="3"
+          placeholder="Paste a share code (starts with BMM1-…)"
+          bind:value={importText}
+        ></textarea>
+      </label>
+
+      <div class="row import-controls">
+        <button class="btn blue" disabled={!importText.trim()} onclick={() => readImport(importText)}>
+          <Icon name="sparkles" size={15} />Read code
+        </button>
+        <span class="muted small">or</span>
+        <label class="file btn ghost">
+          <Icon name="folder-open" size={15} />Open .bmmpack file
+          <input class="sr-only" type="file" accept=".bmmpack,.json" onchange={onFile} />
+        </label>
+      </div>
+
+      {#if preview}
+        {@const prevHave = installedCount(preview)}
+        {@const prevTotal = preview.mods.length}
+        {@const prevPct = prevTotal > 0 ? Math.round((prevHave / prevTotal) * 100) : 0}
+        <div class="preview-card">
+          <div class="pack-title-row">
+            <h3>{preview.name}</h3>
+            <span class="pill">{prevTotal} {prevTotal === 1 ? "mod" : "mods"}</span>
+          </div>
+          {#if preview.author}
+            <span class="author"><Icon name="user" size={12} />by {preview.author}</span>
+          {/if}
+          {#if preview.description}
+            <p class="desc">{preview.description}</p>
+          {/if}
+
+          <div class="progress-block">
+            <div class="progress-meta">
+              <span class="muted">Already installed</span>
+              <span class="mono count">{prevHave} / {prevTotal}</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" class:green={prevTotal > 0 && prevHave === prevTotal} style="width: {prevPct}%"></div>
+            </div>
+          </div>
+
+          <ul class="mod-list">
+            {#each preview.mods as m (m.id)}
+              <li>
+                <span class="mod-row-title">{m.title}</span>
+                {#if isInstalled(m)}
+                  <span class="pill ok"><Icon name="check" size={11} />Installed</span>
+                {:else if !known(m)}
+                  <span class="pill warn"><Icon name="alert-triangle" size={11} />Can't find</span>
+                {:else if m.version}
+                  <span class="mono muted small">{m.version}</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+
+          <div class="exclusive-inline">
+            <label class="switch">
+              <input type="checkbox" role="switch" aria-checked={exclusive} bind:checked={exclusive} />
+              <span></span>
+            </label>
+            <span class="muted small">Turn off mods that aren't in this pack (nothing is deleted)</span>
+          </div>
+
+          <div class="row end">
+            <button class="btn ghost" disabled={saving || busy !== null} aria-busy={saving} onclick={savePreview}>
+              {#if saving}
+                <span class="spinner" aria-hidden="true"></span>Saving…
+              {:else}
+                <Icon name="save" size={14} />Just save it
+              {/if}
+            </button>
+            <button
+              class="btn red"
+              disabled={busy !== null || saving || !hasModsDir}
+              aria-busy={busy !== null}
+              onclick={() => install(preview!)}
+            >
+              {#if busy}
+                <span class="spinner" aria-hidden="true"></span>Installing…
+              {:else}
+                <Icon name="download" size={15} />Install {preview.mods.length} {preview.mods.length === 1 ? "mod" : "mods"}
+              {/if}
+            </button>
+          </div>
+        </div>
+      {/if}
+    </div>
   </div>
 {/if}
 
 <style>
-  .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
-  .bar p { margin: 0; }
-  .actions, .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .row.end { justify-content: flex-end; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-bottom: 14px; }
-  .pack, .editor { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
-  .editor { max-width: 720px; }
-  h3, h4 { margin: 0; }
-  .desc { margin: 0; color: var(--text-2); }
-  .small { font-size: 0.82rem; margin: 0; }
-  ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow: auto; }
-  li { display: flex; gap: 8px; align-items: center; background: var(--bg-2); border-radius: 8px; padding: 6px 10px; }
-  li span:first-child { flex: 1; }
-  label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; }
-  label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text-2); }
-  .add { position: relative; display: flex; flex-direction: column; }
-  .results { position: absolute; top: 100%; left: 0; right: 0; background: var(--bg-2); border: 1px solid var(--line-hi); border-radius: 10px; z-index: 5; overflow: hidden; }
-  .results button { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--text); padding: 8px 12px; font: inherit; cursor: pointer; }
-  .results button:hover { background: var(--panel); }
-  .results small { color: var(--muted); }
-  textarea { background: var(--bg-2); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: 0.6rem; font: inherit; font-family: monospace; resize: vertical; }
-  .file { flex-direction: row; display: inline-flex; }
-  .file input { display: none; }
-  .empty { text-align: center; padding: 50px 0; }
+  .bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    margin-bottom: var(--space-4);
+  }
+  .bar-copy h2 {
+    margin: 0 0 2px;
+    font-size: 1.2rem;
+    font-weight: 800;
+  }
+  .bar-copy p {
+    margin: 0;
+    font-size: 0.88rem;
+  }
+  .actions,
+  .row {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .row.end {
+    justify-content: flex-end;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+    gap: var(--space-4);
+    margin-bottom: var(--space-4);
+  }
+
+  .pack {
+    padding: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+  .pack:hover {
+    border-color: var(--line-hi);
+    box-shadow: var(--shadow-card-hover);
+  }
+  .pack.all-installed {
+    border-color: var(--green-border);
+  }
+
+  .pack-title-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .pack-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 800;
+    overflow-wrap: anywhere;
+  }
+  .author {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  .desc {
+    margin: 0;
+    color: var(--text-2);
+    font-size: 0.88rem;
+    line-height: 1.45;
+  }
+
+  .progress-block {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.78rem;
+  }
+  .progress-meta .count {
+    font-weight: 700;
+    color: var(--text-2);
+  }
+  .progress-meta .count.ok {
+    color: var(--green-text);
+  }
+
+  .mod-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .mod-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.74rem;
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    color: var(--text-2);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mod-tag.have {
+    border-color: var(--green-border);
+    color: var(--green-text);
+    background: var(--green-soft);
+  }
+  .mod-tag.more {
+    color: var(--muted);
+    border-style: dashed;
+  }
+
+  .pack-footer {
+    margin-top: auto;
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--line-subtle);
+  }
+  .primary-row {
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .secondary-row {
+    gap: 6px;
+  }
+
+  .confirm-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--red-soft);
+    border: 1px solid var(--red-border);
+    animation: bmm-fade-in var(--dur-fast) var(--ease-out) both;
+  }
+  .confirm-q {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--red-text);
+  }
+  .confirm-btns {
+    display: flex;
+    gap: 6px;
+  }
+
+  .exclusive-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  .exclusive-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.88rem;
+  }
+  .exclusive-copy strong {
+    font-size: 0.9rem;
+  }
+
+  /* Editor & Import views */
+  .editor-shell {
+    max-width: 780px;
+    margin-inline: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .sub-header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .sub-header h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 800;
+  }
+  .editor {
+    padding: var(--space-5);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .field-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .field-label {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-2);
+  }
+  .req {
+    color: var(--red-text);
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .mod-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 300px;
+    overflow: auto;
+  }
+  .mod-list li {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+  }
+  .mod-row-info {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .mod-row-title {
+    font-weight: 600;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+  .skipped-note {
+    font-size: 0.84rem;
+  }
+
+  .add {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .search-wrap {
+    position: relative;
+  }
+  .search-wrap input {
+    width: 100%;
+    padding-left: 2.2rem;
+    padding-right: 2.2rem;
+  }
+  .search-wrap :global(.s-ico) {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .clear-btn {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .clear-btn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .results {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    background: var(--surface-elevated);
+    border: 1px solid var(--line-hi);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    z-index: var(--z-popover);
+    overflow: hidden;
+  }
+  .results button {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    border-bottom: 1px solid var(--line-subtle);
+    color: var(--text);
+    padding: 9px 12px;
+    font: inherit;
+    cursor: pointer;
+  }
+  .results button:last-child {
+    border-bottom: none;
+  }
+  .results button:hover,
+  .results button.active {
+    background: var(--blue-soft);
+    color: var(--text);
+  }
+  .res-title {
+    font-weight: 600;
+  }
+  .res-meta {
+    color: var(--muted);
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
+  .search-hint {
+    margin: 2px 0 0;
+  }
+
+  .editor-actions {
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--line-subtle);
+  }
+
+  textarea {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    resize: vertical;
+  }
+
+  /* Keyboard-accessible file input label */
+  .file {
+    position: relative;
+    cursor: pointer;
+  }
+  .file:focus-within {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  .preview-card {
+    background: var(--bg-subtle);
+    border: 1px solid var(--line-hi);
+    border-radius: var(--radius-md);
+    padding: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .exclusive-inline {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .small {
+    font-size: 0.82rem;
+    margin: 0;
+  }
+
+  @media (max-width: 760px) {
+    .field-grid {
+      grid-template-columns: 1fr;
+    }
+    .editor {
+      padding: var(--space-4);
+    }
+    .primary-row {
+      justify-content: flex-start;
+    }
+    .results button {
+      flex-direction: column;
+      gap: 2px;
+    }
+  }
 </style>
