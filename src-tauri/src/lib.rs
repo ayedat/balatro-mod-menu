@@ -17,6 +17,7 @@ use mm_core::lovely::{self, LovelyStatus};
 use mm_core::luatable::Lua;
 use mm_core::model::{ModEntry, ModIndex, now_unix};
 use mm_core::modpack::{self, Modpack};
+use mm_core::perf::{self, PerfStatus};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
 use mm_core::snapshot::{
     self, RestoreOptions, RestoreReport, SnapshotDirs, SnapshotExportResult, SnapshotPreview,
@@ -1804,6 +1805,76 @@ async fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) 
         .await
 }
 
+// ----- performance -----
+
+fn perf_with<F>(mods_dir: &Path, op: F) -> Result<PerfStatus>
+where
+    F: FnOnce(&Path, &Path) -> Result<PerfStatus>,
+{
+    let root = saves::save_root(mods_dir)?;
+    let mut st = op(&root, mods_dir)?;
+    st.game_running = perf::game_running();
+    Ok(st)
+}
+
+fn refuse_if_running() -> Result<()> {
+    if perf::game_running() {
+        return Err(Error::msg(
+            "close Balatro first. it saves its settings when it quits, which would undo this.",
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn perf_status(state: State<'_, AppState>) -> Result<PerfStatus> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let mods_dir = st.mods_dir()?;
+        perf_with(&mods_dir, |root, mods| {
+            Ok(perf::status_in(root, Some(mods), &perf::state_dir()))
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn perf_apply(state: State<'_, AppState>, ids: Vec<String>) -> Result<PerfStatus> {
+    state
+        .run_mods_blocking(move |mods_dir| {
+            refuse_if_running()?;
+            perf_with(&mods_dir, |root, mods| {
+                perf::apply_in(root, Some(mods), &perf::state_dir(), &ids)
+            })
+        })
+        .await
+}
+
+#[tauri::command]
+async fn perf_undo(state: State<'_, AppState>) -> Result<PerfStatus> {
+    state
+        .run_mods_blocking(move |mods_dir| {
+            refuse_if_running()?;
+            perf_with(&mods_dir, |root, mods| {
+                perf::undo_in(root, Some(mods), &perf::state_dir())
+            })
+        })
+        .await
+}
+
+#[tauri::command]
+async fn perf_set_amulet_anims(state: State<'_, AppState>, skip: bool) -> Result<PerfStatus> {
+    state
+        .run_mods_blocking(move |mods_dir| {
+            refuse_if_running()?;
+            perf_with(&mods_dir, |root, mods| {
+                perf::set_amulet_skip_anims(root, skip)?;
+                Ok(perf::status_in(root, Some(mods), &perf::state_dir()))
+            })
+        })
+        .await
+}
+
 /// Release notes (or recent commits) between the installed version and what's
 /// on GitHub. Talks only to api.github.com.
 #[tauri::command]
@@ -2090,6 +2161,10 @@ pub fn run() {
             take_pending_deep_links,
             run_diagnostics,
             clean_duplicate_lovely,
+            perf_status,
+            perf_apply,
+            perf_undo,
+            perf_set_amulet_anims,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

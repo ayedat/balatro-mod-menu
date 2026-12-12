@@ -299,3 +299,24 @@ export interface BrowseFilterOptions {
   view?: "all" | "favorites" | "fresh" | "popular";
   nowSec?: number;
 }
+
+export interface TweakState {
+  id: string;
+  label: string;
+  detail: string;
+  recommended: boolean;
+  /** The setting exists in this game's settings file. */
+  available: boolean;
+  /** Already set to the fast value. */
+  done: boolean;
+}
+
+export interface PerfStatus {
+  settings_found: boolean;
+  error?: string | null;
+  tweaks: TweakState[];
+  can_undo: boolean;
+  /** null when Amulet isn't installed. */
+  amulet_skip_anims?: boolean | null;
+  game_running: boolean;
+}

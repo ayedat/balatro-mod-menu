@@ -3,6 +3,7 @@
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import LovelyCard from "./LovelyCard.svelte";
+  import PerformanceSection from "./PerformanceSection.svelte";
   import SetupBackupSection from "./SetupBackupSection.svelte";
   import { app, timeAgo } from "./state.svelte";
   import type { Backup, Settings } from "./types";
@@ -273,6 +274,8 @@
       </div>
     </div>
   </section>
+
+  <PerformanceSection />
 
   {#if loaded}
     <form class="section-card prefs-form" onsubmit={save} aria-labelledby="sec-prefs">

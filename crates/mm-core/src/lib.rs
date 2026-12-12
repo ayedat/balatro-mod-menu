@@ -15,6 +15,7 @@ pub mod luatable;
 pub mod manifest;
 pub mod model;
 pub mod modpack;
+pub mod perf;
 pub mod saves;
 pub mod snapshot;
 

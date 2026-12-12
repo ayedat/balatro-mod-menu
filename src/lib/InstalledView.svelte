@@ -6,13 +6,29 @@
   import HealthCheckDialog from "./HealthCheckDialog.svelte";
   import Icon from "./Icon.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
+  import { heavyEnabled } from "./perf";
   import QuickFoldersMenu from "./QuickFoldersMenu.svelte";
   import { app, batchFraction } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { InstalledMod, ModEntry } from "./types";
   import WhatsNew from "./WhatsNew.svelte";
 
-  let { onopen }: { onopen: (m: ModEntry) => void } = $props();
+  let { onopen, onperformance }: { onopen: (m: ModEntry) => void; onperformance?: () => void } = $props();
+
+  const HEAVY_TIP_KEY = "bmm.heavyTipDismissed";
+  let heavyTipDismissed = $state(
+    typeof localStorage !== "undefined" && localStorage.getItem(HEAVY_TIP_KEY) === "1",
+  );
+  const heavyOn = $derived(heavyEnabled(app.installed, app.byId));
+
+  function dismissHeavyTip() {
+    heavyTipDismissed = true;
+    try {
+      localStorage.setItem(HEAVY_TIP_KEY, "1");
+    } catch {
+      // private mode etc.; it just comes back next time
+    }
+  }
 
   type Filter = "all" | "enabled" | "disabled" | "updates" | "manual";
   const SOURCE_LABEL: Record<string, string> = {
@@ -297,6 +313,22 @@
   </div>
 {/if}
 
+{#if heavyOn.length && !heavyTipDismissed}
+  <div class="banner warn heavy-tip">
+    <Icon name="flame" size={16} />
+    <span class="heavy-text">
+      {heavyOn.slice(0, 3).join(", ")}{heavyOn.length > 3 ? ` +${heavyOn.length - 3} more` : ""}
+      {heavyOn.length === 1 ? "is a heavy mod" : "are heavy mods"} that can make late runs lag.
+    </span>
+    {#if onperformance}
+      <button type="button" class="btn ghost sm" onclick={onperformance}>Speed it up</button>
+    {/if}
+    <button type="button" class="btn ghost sm icon-only" aria-label="Hide this tip" onclick={dismissHeavyTip}>
+      <Icon name="x" size={14} />
+    </button>
+  </div>
+{/if}
+
 <form class="addlink" onsubmit={addLink}>
   <label class="addlink-label" for="install-link">
     <Icon name="link" size={15} />Install from link
@@ -530,6 +562,14 @@
 {/if}
 
 <style>
+  .heavy-tip {
+    margin-bottom: var(--space-3);
+    font-size: 0.88rem;
+  }
+  .heavy-text {
+    flex: 1;
+    min-width: 0;
+  }
   .summary {
     display: flex;
     justify-content: space-between;

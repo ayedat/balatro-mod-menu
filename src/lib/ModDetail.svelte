@@ -38,6 +38,7 @@
   import { api } from "./api";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
+  import { heavyReason, isHeavy } from "./perf";
   import { isSafeHttpsUrl, renderMarkdownAsync } from "./markdown";
   import { backdropClose, modal } from "./modal";
   import ModButton from "./ModButton.svelte";
@@ -241,6 +242,10 @@
           {#each mod.categories as c}
             <span class="pill">{c}</span>
           {/each}
+
+          {#if isHeavy(mod)}
+            <span class="pill warn" title={heavyReason(mod)}><Icon name="flame" size={11} /> Heavy</span>
+          {/if}
 
           {#if installedEntry && !installedEntry.enabled}
             <span class="pill warn">Disabled</span>

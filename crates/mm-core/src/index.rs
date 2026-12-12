@@ -807,6 +807,18 @@ const EXTRAS: &[Extra] = &[
         mod_id: "nopeus",
         requires: &[STEAMODDED_ID],
     },
+    Extra {
+        id: "builtin:stopgap",
+        title: "Stopgap",
+        author: "TaiAurori",
+        summary: "Makes Cryptid save files much smaller, so huge late-game runs stop \
+                  crashing when the game saves.",
+        categories: &["Quality of Life", "Technical"],
+        repo: "TaiAurori/Stopgap",
+        branch: "main",
+        mod_id: "stopgap",
+        requires: &[STEAMODDED_ID, "builtin:cryptid"],
+    },
 ];
 
 fn extra_mods() -> Vec<ModEntry> {
