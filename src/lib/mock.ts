@@ -1,5 +1,21 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import type { Backup, BootstrapData, InstalledMod, ModIndex, Modpack, Profile, Settings, Status } from "./types";
+import type {
+  Backup,
+  BootstrapData,
+  DiagnosticIssue,
+  DiagnosticReport,
+  FolderTarget,
+  InstalledMod,
+  ModIndex,
+  Modpack,
+  Profile,
+  RestoreOptions,
+  RestoreReport,
+  Settings,
+  SnapshotExportResult,
+  SnapshotPreview,
+  Status,
+} from "./types";
 
 let installed: InstalledMod[] = [];
 let settings: Settings = {
@@ -99,6 +115,42 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     case "uninstall":
       installed = installed.filter((i) => i.folder !== args.folder);
       return r(undefined);
+    case "bulk_set_enabled": {
+      const folders = [...new Set((args.folders as string[]) ?? [])];
+      const enabled = args.enabled as boolean;
+      const succeeded: string[] = [];
+      const failed: { folder: string; error: string }[] = [];
+      for (const folder of folders) {
+        if (installed.some((i) => i.folder === folder)) {
+          installed = installed.map((i) => (i.folder === folder ? { ...i, enabled } : i));
+          succeeded.push(folder);
+        } else {
+          failed.push({ folder, error: `${folder} isn't a mod folder` });
+        }
+      }
+      return r({ succeeded, failed });
+    }
+    case "bulk_uninstall": {
+      const folders = [...new Set((args.folders as string[]) ?? [])];
+      const succeeded: string[] = [];
+      const failed: { folder: string; error: string }[] = [];
+      for (const folder of folders) {
+        if (installed.some((i) => i.folder === folder)) {
+          installed = installed.filter((i) => i.folder !== folder);
+          succeeded.push(folder);
+        } else {
+          failed.push({ folder, error: `${folder} isn't a mod folder` });
+        }
+      }
+      return r({ succeeded, failed });
+    }
+    case "open_folder": {
+      const target = args.target as FolderTarget | undefined;
+      if (target?.kind === "mod" && !installed.some((i) => i.folder === target.folder)) {
+        throw `${target.folder} isn't an installed mod folder`;
+      }
+      return r(undefined);
+    }
     case "install_lovely":
       await wait(700);
       lovely = { installed: true, version: "v0.9.0", ...(location.hash === "#linux" ? { launch_option: 'WINEDLLOVERRIDES="winmm=n,b" %command%' } : {}) };
@@ -133,6 +185,22 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         skipped: list.filter((i) => !i.marker).map((i) => i.folder),
       });
     }
+    case "pack_from_folders": {
+      const wanted = new Set((args.folders as string[]) ?? []);
+      const picked = installed.filter((i) => wanted.has(i.folder));
+      return r({
+        pack: {
+          name: String(args.name ?? ""),
+          description: "",
+          author: "",
+          created_at: Math.floor(Date.now() / 1000),
+          mods: picked
+            .filter((i) => i.marker)
+            .map((i) => ({ id: i.marker!.id, title: i.marker!.title, version: i.marker!.version })),
+        },
+        skipped: picked.filter((i) => !i.marker).map((i) => i.folder),
+      });
+    }
     case "pack_code":
       return r("BMM1-" + btoa(JSON.stringify(args.pack)).slice(0, 60));
     case "pack_parse":
@@ -155,6 +223,60 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       };
       backups = [b, ...backups];
       return r(structuredClone(b));
+    }
+    case "setup_backup_export": {
+      const includeSaves = Boolean(args.includeSaves);
+      const now = Math.floor(Date.now() / 1000);
+      const filename = "balatro-setup-dev.bmmbackup";
+      return r({
+        path: `C:/Users/you/Downloads/${filename}`,
+        filename,
+        created_at: now,
+        size_bytes: includeSaves ? 184320 : 12288,
+        mod_count: installed.length,
+        config_count: 2,
+        modpack_count: packs.length,
+        profile_count: profiles.length,
+        includes_saves: includeSaves,
+      } satisfies SnapshotExportResult);
+    }
+    case "setup_backup_inspect": {
+      const dataB64 = String(args.dataB64 ?? "");
+      if (!dataB64) throw "backup file is empty";
+      const approxBytes = Math.floor((dataB64.length * 3) / 4);
+      return r({
+        created_at: Math.floor(Date.now() / 1000) - 7200,
+        active_profile: active,
+        total_mods: Math.max(3, installed.length + 2),
+        enabled_mods: Math.max(2, installed.filter((m) => m.enabled).length + 1),
+        already_installed_mods: installed.length,
+        missing_installable_mods: ["Cryptid", "Handy"],
+        unlisted_mods: ["CustomLocalMod"],
+        config_count: 2,
+        modpack_count: Math.max(1, packs.length),
+        profile_count: profiles.length,
+        favorites_count: Math.max(2, settings.favorites.length),
+        has_saves: true,
+        archive_bytes: approxBytes,
+      } satisfies SnapshotPreview);
+    }
+    case "setup_backup_restore": {
+      await wait(400);
+      const opts = (args.options ?? {}) as RestoreOptions;
+      return r({
+        mods_installed: opts.install_missing_mods ? ["Cryptid", "Handy"] : [],
+        mods_failed: [],
+        states_applied: opts.restore_enabled_states ? Math.max(2, installed.length) : 0,
+        configs_restored: opts.restore_configs ? 2 : 0,
+        modpacks_restored: opts.restore_modpacks ? 1 : 0,
+        profiles_restored: opts.restore_profiles ? profiles.length : 0,
+        saves_restored: Boolean(opts.restore_saves),
+        settings_restored: Boolean(opts.restore_settings),
+        safety_backup_created: Boolean(opts.restore_saves),
+        warnings: opts.install_missing_mods
+          ? ["skipped unlisted mod 'CustomLocalMod' (not in mod index; install manually)"]
+          : [],
+      } satisfies RestoreReport);
     }
     case "profiles_list":
       return r({ profiles: structuredClone(profiles), active });
@@ -182,6 +304,69 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(makeCrash());
     case "take_pending_deep_links":
       return r([]);
+    case "mod_changelog":
+      return r({
+        repo: "MathIsFun0/Cryptid",
+        source: "release_notes",
+        installed_version: "0.5.0",
+        latest_version: "0.5.2",
+        url: "https://github.com/MathIsFun0/Cryptid/releases",
+        notes: [
+          {
+            title: "Cryptid 0.5.2",
+            body: "- new **jokers**\n- fixed a crash when selling a negative joker",
+            published_at: Math.floor(Date.now() / 1000) - 86400,
+            url: "https://github.com/MathIsFun0/Cryptid/releases/tag/v0.5.2",
+            version: "v0.5.2",
+          },
+          {
+            title: "Cryptid 0.5.1",
+            body: "balance tweaks for the earlier jokers",
+            published_at: Math.floor(Date.now() / 1000) - 86400 * 9,
+            url: "https://github.com/MathIsFun0/Cryptid/releases/tag/v0.5.1",
+            version: "v0.5.1",
+          },
+        ],
+      });
+    case "clean_duplicate_lovely":
+      return r({ ...lovely });
+    case "run_diagnostics": {
+      const issues: DiagnosticIssue[] = [];
+      const latest = typeof args.lovelyLatest === "string" ? args.lovelyLatest : null;
+      if (!lovely.installed) {
+        issues.push({
+          id: "lovely:missing",
+          severity: "error",
+          kind: "lovely_missing",
+          title: "Lovely injector is not installed",
+          detail: "Mods won't load without Lovely. Install it into your Balatro folder to enable modding.",
+          fix: { kind: "install_lovely" },
+        });
+      } else if (lovely.version && latest && lovely.version !== latest) {
+        issues.push({
+          id: "lovely:outdated",
+          severity: "warning",
+          kind: "lovely_outdated",
+          title: `Lovely is outdated (${lovely.version} → ${latest})`,
+          detail: `Lovely ${latest} is available (you have ${lovely.version}).`,
+          fix: { kind: "install_lovely" },
+        });
+      }
+      const rank = { error: 0, warning: 1, info: 2 } as const;
+      issues.sort((a, b) => rank[a.severity] - rank[b.severity]);
+      const enabledMods = installed.filter((m) => m.enabled);
+      return r({
+        checked_at: Math.floor(Date.now() / 1000),
+        summary: {
+          errors: issues.filter((i) => i.severity === "error").length,
+          warnings: issues.filter((i) => i.severity === "warning").length,
+          info: issues.filter((i) => i.severity === "info").length,
+          mods_checked: installed.length,
+          enabled_count: enabledMods.length,
+        },
+        issues,
+      } satisfies DiagnosticReport);
+    }
     case "mod_config_get":
       return r({ mod_id: "x", is_default: false, config: { type: "table", value: [
         { key: "enabled_jokers", value: { type: "bool", value: true } },

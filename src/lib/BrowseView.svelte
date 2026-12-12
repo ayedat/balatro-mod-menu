@@ -22,7 +22,9 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
+  import BrowseFilterBar from "./BrowseFilterBar.svelte";
   import EmptyState from "./EmptyState.svelte";
+  import { isCompatibleWithEnabled, MONTH_SECS, type InstallFilter } from "./filters";
   import Icon from "./Icon.svelte";
   import ModCard from "./ModCard.svelte";
   import Skeleton from "./Skeleton.svelte";
@@ -32,22 +34,33 @@
 
   type SourceFilter = "all" | "bmi" | "thunderstore" | "github";
   type SortBy = "updated" | "name" | "downloads";
-  type QuickView = "all" | "favorites" | "fresh" | "popular";
+  type QuickView = "all" | "favorites" | "fresh" | "recent" | "popular";
 
   let query = $state("");
-  let category = $state("all");
   let source = $state<SourceFilter>("all");
   let sort = $state<SortBy>("updated");
-  let savedSortBeforePopular = $state<SortBy | null>(null);
+  let savedSort = $state<SortBy | null>(null);
   let view = $state<QuickView>("all");
+  let installFilter = $state<InstallFilter>("all");
+  let compatibleOnly = $state(false);
+  let selectedTags = $state<string[]>([]);
   let searchEl = $state<HTMLInputElement | null>(null);
   const WEEK = 7 * 86400;
 
   const mods = $derived(app.browseMods);
-  const categories = $derived(app.topCategories);
+  const allCategories = $derived(
+    [...app.categoryCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([name]) => name),
+  );
 
   const hasActiveFilters = $derived(
-    query.trim().length > 0 || category !== "all" || source !== "all" || view !== "all",
+    query.trim().length > 0 ||
+      source !== "all" ||
+      view !== "all" ||
+      installFilter !== "all" ||
+      compatibleOnly ||
+      selectedTags.length > 0,
   );
 
   const sortedMods = $derived.by(() => {
@@ -64,19 +77,41 @@
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    if (view === "all" && source === "all" && category === "all" && !q) {
+    const tags = selectedTags.map((t) => t.toLowerCase());
+    if (
+      view === "all" &&
+      source === "all" &&
+      installFilter === "all" &&
+      !compatibleOnly &&
+      tags.length === 0 &&
+      !q
+    ) {
       return sortedMods;
     }
     const favs = view === "favorites" ? app.favorites : null;
-    const cutoff = view === "fresh" ? Date.now() / 1000 - WEEK : 0;
+    const now = Date.now() / 1000;
+    const freshCutoff = view === "fresh" ? now - WEEK : 0;
+    const recentCutoff = view === "recent" ? now - MONTH_SECS : 0;
+    const enabledMods = compatibleOnly ? app.installed.filter((m) => m.enabled) : [];
     const out: ModEntry[] = [];
     for (const m of sortedMods) {
       if (favs && !favs.has(m.id)) continue;
-      if (view === "fresh" && (m.updated_at ?? 0) <= cutoff) continue;
+      if (view === "fresh" && (m.updated_at ?? 0) <= freshCutoff) continue;
+      if (view === "recent" && (m.updated_at ?? 0) <= recentCutoff) continue;
       if (view === "popular" && (m.downloads ?? 0) <= 0) continue;
       if (source !== "all" && m.source !== source) continue;
-      if (category !== "all" && !m.categories.includes(category)) continue;
-      if (q && !searchText(m).includes(q)) continue;
+      if (installFilter !== "all") {
+        const inst = app.installedById.get(m.id);
+        if (installFilter === "installed" && !inst) continue;
+        if (installFilter === "not_installed" && inst) continue;
+        if (installFilter === "needs_update" && (!inst?.marker || inst.marker.version === m.version)) continue;
+      }
+      if (compatibleOnly && !isCompatibleWithEnabled(m, enabledMods, app.byId)) continue;
+      if (tags.length > 0) {
+        const cats = m.categories.map((c) => c.toLowerCase());
+        if (!tags.every((tag) => cats.includes(tag))) continue;
+      }
+      if (q && !searchText(m).includes(q) && !m.categories.some((c) => c.toLowerCase().includes(q))) continue;
       out.push(m);
     }
     return out;
@@ -144,7 +179,7 @@
 
   let prevFilterKey: string | null = null;
   $effect(() => {
-    const key = `${query}\0${category}\0${source}\0${sort}\0${view}`;
+    const key = `${query}\0${source}\0${sort}\0${view}\0${installFilter}\0${compatibleOnly ? 1 : 0}\0${selectedTags.join("\0")}`;
     if (prevFilterKey !== null && prevFilterKey !== key) {
       rowHeights.clear();
       measureTick++;
@@ -280,19 +315,21 @@
   });
 
   function selectView(next: QuickView) {
-    if (next === "popular" && view !== "popular") {
-      savedSortBeforePopular = sort;
-      sort = "downloads";
-    } else if (next !== "popular" && view === "popular" && savedSortBeforePopular) {
-      sort = savedSortBeforePopular;
-      savedSortBeforePopular = null;
+    const forces = next === "popular" || next === "recent";
+    const currentForces = view === "popular" || view === "recent";
+    if (forces && !currentForces) savedSort = sort;
+    if (!forces && currentForces && savedSort) {
+      sort = savedSort;
+      savedSort = null;
     }
+    if (next === "popular") sort = "downloads";
+    if (next === "recent") sort = "updated";
     view = next;
   }
 
   function onSortChange(e: Event) {
     sort = (e.currentTarget as HTMLSelectElement).value as SortBy;
-    savedSortBeforePopular = null;
+    savedSort = null;
   }
 
   function clearSearch() {
@@ -302,12 +339,14 @@
 
   function clearFilters() {
     query = "";
-    category = "all";
     source = "all";
     view = "all";
-    if (savedSortBeforePopular) {
-      sort = savedSortBeforePopular;
-      savedSortBeforePopular = null;
+    installFilter = "all";
+    compatibleOnly = false;
+    selectedTags = [];
+    if (savedSort) {
+      sort = savedSort;
+      savedSort = null;
     }
   }
 
@@ -433,6 +472,16 @@
       <button
         type="button"
         class="chip"
+        class:on={view === "recent"}
+        aria-pressed={view === "recent"}
+        onclick={() => selectView("recent")}
+      >
+        <Icon name="clock" size={14} />
+        <span>Recently updated</span>
+      </button>
+      <button
+        type="button"
+        class="chip"
         class:on={view === "popular"}
         aria-pressed={view === "popular"}
         onclick={() => selectView("popular")}
@@ -442,30 +491,14 @@
       </button>
     </div>
 
-    {#if categories.length}
-      <div class="chips" role="group" aria-label="Categories">
-        <button
-          type="button"
-          class="chip cat"
-          class:on={category === "all"}
-          aria-pressed={category === "all"}
-          onclick={() => (category = "all")}
-        >
-          All categories
-        </button>
-        {#each categories as c (c)}
-          <button
-            type="button"
-            class="chip cat"
-            class:on={category === c}
-            aria-pressed={category === c}
-            onclick={() => (category = c)}
-          >
-            {c}
-          </button>
-        {/each}
-      </div>
-    {/if}
+    <BrowseFilterBar
+      bind:installFilter
+      bind:compatibleOnly
+      bind:selectedTags
+      {allCategories}
+      hasActive={hasActiveFilters}
+      onclear={clearFilters}
+    />
   </div>
 </div>
 
@@ -497,7 +530,7 @@
     onaction={() => app.loadIndex(true, { toast: false })}
   />
 {:else if filtered.length === 0}
-  {#if view === "favorites" && !app.favorites.size && !query.trim() && category === "all" && source === "all"}
+  {#if view === "favorites" && !app.favorites.size && !query.trim() && source === "all" && installFilter === "all" && !compatibleOnly && selectedTags.length === 0}
     <EmptyState
       icon="star"
       title="No favorites yet"
@@ -684,8 +717,7 @@
     gap: 8px;
   }
 
-  .views,
-  .chips {
+  .views {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
@@ -702,11 +734,6 @@
     background: rgb(255 255 255 / 0.14);
     font-size: 0.72rem;
     font-weight: 800;
-  }
-
-  .chip.cat {
-    font-size: 0.8rem;
-    padding: 0.28rem 0.72rem;
   }
 
   .results-bar {

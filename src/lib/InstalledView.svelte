@@ -1,16 +1,20 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { api } from "./api";
+  import BulkActionBar from "./BulkActionBar.svelte";
   import EmptyState from "./EmptyState.svelte";
+  import HealthCheckDialog from "./HealthCheckDialog.svelte";
   import Icon from "./Icon.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
+  import QuickFoldersMenu from "./QuickFoldersMenu.svelte";
   import { app, batchFraction } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { InstalledMod, ModEntry } from "./types";
+  import WhatsNew from "./WhatsNew.svelte";
 
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
 
-  type Filter = "all" | "enabled" | "disabled" | "updates";
+  type Filter = "all" | "enabled" | "disabled" | "updates" | "manual";
   const SOURCE_LABEL: Record<string, string> = {
     bmi: "Mod index",
     thunderstore: "Thunderstore",
@@ -21,9 +25,11 @@
 
   let confirming = $state<string | null>(null);
   let configFor = $state<{ folder: string; title: string } | null>(null);
+  let healthOpen = $state(false);
   let link = $state("");
   let query = $state("");
   let filter = $state<Filter>("all");
+  let selected = $state<string[]>([]);
   let linkInput = $state<HTMLInputElement | null>(null);
 
   const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
@@ -37,6 +43,14 @@
     const url = linkTrimmed;
     if (!url || linkBusy) return;
     if (await app.installFromUrl(url)) link = "";
+  }
+
+  async function openModFolder(folder: string) {
+    try {
+      await api.openFolder({ kind: "mod", folder });
+    } catch (e) {
+      app.toastError(e);
+    }
   }
 
   const rows = $derived(
@@ -57,6 +71,7 @@
     enabled: rows.filter((r) => r.i.enabled).length,
     disabled: rows.filter((r) => !r.i.enabled).length,
     updates: rows.filter((r) => r.update).length,
+    manual: rows.filter((r) => !r.i.marker).length,
   });
 
   const visible = $derived.by(() => {
@@ -65,14 +80,47 @@
       if (filter === "enabled" && !r.i.enabled) return false;
       if (filter === "disabled" && r.i.enabled) return false;
       if (filter === "updates" && !r.update) return false;
+      if (filter === "manual" && r.i.marker) return false;
       if (!q) return true;
       return (
         r.title.toLowerCase().includes(q) ||
         r.i.folder.toLowerCase().includes(q) ||
+        (r.i.marker?.id.toLowerCase().includes(q) ?? false) ||
         (r.entry?.author ?? "").toLowerCase().includes(q)
       );
     });
   });
+
+  const installedFolderSet = $derived(new Set(app.installed.map((m) => m.folder)));
+  const activeSelected = $derived(selected.filter((f) => installedFolderSet.has(f)));
+  const selectedSet = $derived(new Set(activeSelected));
+  const visibleFolders = $derived(visible.map((r) => r.i.folder));
+  const allVisibleSelected = $derived(
+    visibleFolders.length > 0 && visibleFolders.every((f) => selectedSet.has(f)),
+  );
+  const updatableSelectedIds = $derived(
+    rows.filter((r) => selectedSet.has(r.i.folder) && r.update && r.entry).map((r) => r.entry!.id),
+  );
+
+  function toggleSelect(folder: string) {
+    if (selectedSet.has(folder)) selected = activeSelected.filter((f) => f !== folder);
+    else selected = [...activeSelected, folder];
+  }
+
+  function selectAllVisible() {
+    const next = new Set(activeSelected);
+    for (const f of visibleFolders) next.add(f);
+    selected = [...next];
+  }
+
+  function toggleSelectVisible() {
+    if (allVisibleSelected) {
+      const vis = new Set(visibleFolders);
+      selected = activeSelected.filter((f) => !vis.has(f));
+    } else {
+      selectAllVisible();
+    }
+  }
 
   const filtered = $derived(query.trim() !== "" || filter !== "all");
   const chips = $derived<{ id: Filter; label: string; n: number }[]>([
@@ -80,6 +128,7 @@
     { id: "enabled", label: "Enabled", n: counts.enabled },
     { id: "disabled", label: "Disabled", n: counts.disabled },
     { id: "updates", label: "Updates", n: counts.updates },
+    { id: "manual", label: "Hand-installed", n: counts.manual },
   ]);
 
   function clearFilters() {
@@ -216,6 +265,10 @@
         {#if app.updatingAll}<span class="spinner" aria-hidden="true"></span>Updating…{:else}<Icon name="download" size={15} />Update all ({app.updates.length}){/if}
       </button>
     {/if}
+    <button type="button" class="btn ghost" onclick={() => (healthOpen = true)}>
+      <Icon name="check-circle" size={15} />Check health
+    </button>
+    <QuickFoldersMenu />
     <button type="button" class="btn ghost" onclick={() => api.openModsFolder().catch((e) => app.toastError(e))}>
       <Icon name="folder-open" size={15} />Open mods folder
     </button>
@@ -315,7 +368,22 @@
         </button>
       {/each}
     </div>
+    {#if visible.length > 0}
+      <button type="button" class="btn ghost sm" onclick={toggleSelectVisible}>
+        {allVisibleSelected ? "Deselect" : "Select all"}
+      </button>
+    {/if}
   </div>
+
+  {#if activeSelected.length > 0}
+    <BulkActionBar
+      selectedFolders={activeSelected}
+      {visibleFolders}
+      updatableIds={updatableSelectedIds}
+      onselectall={selectAllVisible}
+      onclear={() => (selected = [])}
+    />
+  {/if}
 
   {#if visible.length === 0}
     <EmptyState
@@ -337,8 +405,15 @@
         {@const busyUpdate = !!r.entry && !!app.busy[r.entry.id]}
         {@const busyRemove = !!app.busy[r.i.folder]}
         {@const rowBusy = busyUpdate || busyRemove}
-        <li class:off={!r.i.enabled} class:busy={rowBusy} aria-busy={rowBusy}>
+        <li class:off={!r.i.enabled} class:busy={rowBusy} class:selected={selectedSet.has(r.i.folder)} aria-busy={rowBusy}>
           <div class="row-main" inert={confirming === r.i.folder}>
+          <input
+            type="checkbox"
+            class="sel"
+            checked={selectedSet.has(r.i.folder)}
+            onchange={() => toggleSelect(r.i.folder)}
+            aria-label="Select {r.title}"
+          />
           <label class="switch" title={r.i.enabled ? "Turn off" : "Turn on"}>
             <input
               type="checkbox"
@@ -381,6 +456,14 @@
           </div>
 
           <div class="acts">
+            {#if r.update && r.entry}
+              <WhatsNew
+                compact
+                modId={r.entry.id}
+                installedVersion={r.i.marker?.version ?? null}
+                latestVersion={r.entry.version}
+              />
+            {/if}
             {#if r.update}
               <button type="button" class="btn gold sm" disabled={busyUpdate || app.updatingAll} aria-busy={busyUpdate} onclick={() => app.install(r.entry!.id)}>
                 {#if busyUpdate}
@@ -392,6 +475,16 @@
                 {/if}
               </button>
             {/if}
+            <button
+              type="button"
+              class="btn ghost sm icon-only"
+              title="Open mod folder"
+              aria-label="Open {r.title} folder"
+              disabled={rowBusy}
+              onclick={() => openModFolder(r.i.folder)}
+            >
+              <Icon name="folder" size={15} />
+            </button>
             <button
               type="button"
               class="btn ghost sm icon-only"
@@ -430,6 +523,10 @@
 
 {#if configFor}
   <ModConfigDialog folder={configFor.folder} title={configFor.title} onclose={() => (configFor = null)} />
+{/if}
+
+{#if healthOpen}
+  <HealthCheckDialog onclose={() => (healthOpen = false)} />
 {/if}
 
 <style>
@@ -642,6 +739,21 @@
   }
   li.busy {
     border-color: var(--gold-border);
+  }
+  li.selected {
+    border-color: var(--blue-border);
+    background: var(--blue-soft);
+  }
+  li:has(:global(.whatsnew.open)) {
+    z-index: 4;
+  }
+  .sel {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--blue);
+    cursor: pointer;
+    flex: none;
   }
   .row-main {
     display: flex;

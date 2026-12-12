@@ -41,6 +41,7 @@
   import { isSafeHttpsUrl, renderMarkdownAsync } from "./markdown";
   import { backdropClose, modal } from "./modal";
   import ModButton from "./ModButton.svelte";
+  import WhatsNew from "./WhatsNew.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
   import Skeleton from "./Skeleton.svelte";
   import { app, compact, depAlternatives, formatError, norm, timeAgo } from "./state.svelte";
@@ -274,6 +275,12 @@
             </div>
           {/if}
         </dl>
+
+        <WhatsNew
+          modId={mod.id}
+          installedVersion={installedEntry?.marker?.version ?? null}
+          latestVersion={mod.version}
+        />
 
         <div class="action-bar">
           <div class="primary-action">

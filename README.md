@@ -23,7 +23,7 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 
 ### Finding and installing mods
 
-- **Browse** every mod from the community [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) and [Thunderstore](https://thunderstore.io/c/balatro/), with search, categories, sorting, favorites, and "fresh this week" and "most downloaded" views.
+- **Browse** every mod from the community [Balatro Mod Index](https://github.com/skyline69/balatro-mod-index) and [Thunderstore](https://thunderstore.io/c/balatro/), with search, categories, sorting, favorites, and "fresh this week", "recently updated", and "most downloaded" views. Filters also cover installed, not installed, needs update, "compatible with what you have on", and any combination of tags.
 - **Wider coverage.** A scheduled job also discovers Balatro mods on GitHub that are not listed in the index. It looks for repositories tagged `balatro-mod`, `steamodded` and similar that contain a Steamodded manifest or Lovely patches.
 - **One-click installs with dependencies.** Dependencies are resolved from each mod's Steamodded manifest and from Thunderstore metadata. After download, the mod's own manifest is checked again for anything the index missed.
 - **Conflict warnings** appear before you install mods that are known to be incompatible.
@@ -32,19 +32,23 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 
 ### Managing your setup
 
-- **Installed mods** can be toggled on and off, configured, updated individually or all at once, or removed. Toggling uses Steamodded's own `.lovelyignore` convention, so it stays in sync with the in-game menu.
+- **Installed mods** can be toggled on and off, configured, updated individually or all at once, or removed. Select several at once to enable, disable, update, remove, or save them as a modpack. Toggling uses Steamodded's own `.lovelyignore` convention, so it stays in sync with the in-game menu.
+- **Open folders.** From Installed, open the Mods folder, a single mod's folder, Lovely's logs, the game folder, or the save folder.
 - **Mod settings editor** for Steamodded mod configuration files.
 - **Modpacks.** Build a pack from your installed mods or by hand, install it in one step, and share it as a short `BMM1-…` code or a `.bmmpack` file.
 - **Profiles.** Keep separate mod setups, each with its own save slots.
 - **Save backups** are created automatically before installs and can also be made on demand. The 30 most recent backups are kept and can be restored at any time.
+- **Setup backup.** Settings can export the whole setup as a `.bmmbackup` file: the mod list and which mods are on, mod configs, modpacks, profiles, favorites, and optionally Balatro saves. Restoring is selective, and overwriting saves makes a safety backup first. Game and Mods folder paths stay on the machine they belong to.
 - **Play vanilla** launches the game without mods, leaving your setup untouched.
 - **Crash helper.** After a crash, the app reads Lovely's log and points to the mod most likely responsible.
+- **Mod health check.** From Installed, **check health** scans for a missing or outdated Lovely injector, duplicate Lovely DLLs, missing or disabled dependencies (including Steamodded), conflicts, duplicate mod ids, broken manifests, nested or empty folders, and outdated mods. Each issue has a one-click fix where one is safe.
 
 ### Setup and updates
 
 - **Automatic game detection** through Steam on Windows, macOS and Linux (Proton).
 - **One-click Lovely install.** Lovely is the injector that loads mods into the game, and it can be removed at any time.
 - **Up-to-date mod versions.** The original index stopped updating in September 2026, so a scheduled job re-checks each mod's GitHub repository for its latest release or commit.
+- **What's new.** An update can show that mod's GitHub release notes, or the recent commits when the mod is tracked by branch, both on the mod's page and next to the update button.
 - **Optional automatic mod updates** on launch.
 - **Self-updating app.** New releases are signed and installed from within the app.
 - **No servers.** The mod list is a static `index.json`, rebuilt every 6 hours by a GitHub Actions workflow and published to the `index` branch, with a direct fallback to the index repository.

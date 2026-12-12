@@ -1,7 +1,10 @@
 //! Core logic for the mod manager. Nothing in here depends on Tauri, so it can
 //! be tested on its own and reused by the index builder.
 
+pub mod bulk;
+pub mod changelog;
 pub mod config;
+pub mod diagnostics;
 pub mod error;
 pub mod game;
 pub mod github;
@@ -13,6 +16,7 @@ pub mod manifest;
 pub mod model;
 pub mod modpack;
 pub mod saves;
+pub mod snapshot;
 
 pub use error::{Error, Result};
 

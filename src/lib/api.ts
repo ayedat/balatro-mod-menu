@@ -1,7 +1,11 @@
 import type {
   Backup,
   BootstrapData,
+  BulkReport,
   Crash,
+  ModChangelog,
+  FolderTarget,
+  DiagnosticReport,
   InstalledMod,
   InstallReport,
   LovelyStatus,
@@ -9,10 +13,15 @@ import type {
   ModConfig,
   ModIndex,
   Modpack,
+  PackFromFoldersResult,
   PackReport,
   Profile,
   ProfilesInfo,
+  RestoreOptions,
+  RestoreReport,
   Settings,
+  SnapshotExportResult,
+  SnapshotPreview,
   Status,
 } from "./types";
 
@@ -135,10 +144,14 @@ export const api = {
   installFromUrl: (url: string) => call<InstallReport>("install_from_url", { url }),
   setEnabled: (folder: string, enabled: boolean) => call<void>("set_enabled", { folder, enabled }),
   uninstall: (folder: string) => call<void>("uninstall", { folder }),
+  bulkSetEnabled: (folders: string[], enabled: boolean) =>
+    call<BulkReport>("bulk_set_enabled", { folders, enabled }),
+  bulkUninstall: (folders: string[]) => call<BulkReport>("bulk_uninstall", { folders }),
   installLovely: () => call<LovelyStatus>("install_lovely"),
   uninstallLovely: () => call<LovelyStatus>("uninstall_lovely"),
   lovelyLatest: () => dedup("lovely_latest", () => call<string | null>("lovely_latest")),
   openModsFolder: () => call<void>("open_mods_folder"),
+  openFolder: (target: FolderTarget) => call<void>("open_folder", { target }),
   openUrl: (url: string) => call<void>("open_url", { url }),
   launchGame: (vanilla = false) => call<void>("launch_game", { vanilla }),
   packsList: () => dedup("packs_list", () => call<Modpack[]>("packs_list")),
@@ -146,6 +159,8 @@ export const api = {
   packDelete: (name: string) => call<void>("pack_delete", { name }),
   packFromInstalled: (name: string, onlyEnabled: boolean) =>
     call<{ pack: Modpack; skipped: string[] }>("pack_from_installed", { name, onlyEnabled }),
+  packFromFolders: (name: string, folders: string[]) =>
+    call<PackFromFoldersResult>("pack_from_folders", { name, folders }),
   packCode: (pack: Modpack) => call<string>("pack_code", { pack }),
   packParse: (text: string) => call<Modpack>("pack_parse", { text }),
   packInstall: (pack: Modpack, exclusive: boolean) => call<PackReport>("pack_install", { pack, exclusive }),
@@ -153,6 +168,14 @@ export const api = {
   backupsList: () => dedup("backups_list", () => call<Backup[]>("backups_list")),
   backupNow: () => call<Backup>("backup_now"),
   backupRestore: (file: string) => call<void>("backup_restore", { file }),
+  setupBackupExport: (includeSaves: boolean) =>
+    call<SnapshotExportResult>("setup_backup_export", { includeSaves }),
+  setupBackupInspect: (dataB64: string) => call<SnapshotPreview>("setup_backup_inspect", { dataB64 }),
+  setupBackupRestore: async (dataB64: string, options: RestoreOptions) => {
+    const report = await call<RestoreReport>("setup_backup_restore", { dataB64, options });
+    settingsCache = null;
+    return report;
+  },
   profilesList: () => dedup("profiles_list", () => call<ProfilesInfo>("profiles_list")),
   profileCreate: (name: string) => call<Profile>("profile_create", { name }),
   profileSwitch: (name: string) => call<string[]>("profile_switch", { name }),
@@ -161,6 +184,10 @@ export const api = {
   modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
   lastCrash: () => dedup("last_crash", () => call<Crash | null>("last_crash")),
   takePendingDeepLinks: () => call<string[]>("take_pending_deep_links"),
+  modChangelog: (id: string) => call<ModChangelog>("mod_changelog", { id }),
+  runDiagnostics: (lovelyLatest?: string | null) =>
+    call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),
+  cleanDuplicateLovely: () => call<LovelyStatus>("clean_duplicate_lovely"),
 };
 
 export function errText(e: unknown): string {

@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mm_core::bulk::{self, BulkReport, FolderTarget};
+use mm_core::changelog::{self, ModChangelog};
 use mm_core::config::Settings;
+use mm_core::diagnostics::{self, DiagnosticReport};
 use mm_core::game::{self, GamePaths};
 use mm_core::install::{self, InstallReport, InstalledMod, PackReport};
 use mm_core::lovely::{self, LovelyStatus};
@@ -15,6 +18,9 @@ use mm_core::luatable::Lua;
 use mm_core::model::{ModEntry, ModIndex, now_unix};
 use mm_core::modpack::{self, Modpack};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
+use mm_core::snapshot::{
+    self, RestoreOptions, RestoreReport, SnapshotDirs, SnapshotExportResult, SnapshotPreview,
+};
 use mm_core::{Error, Result, index};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1365,6 +1371,24 @@ async fn uninstall(state: State<'_, AppState>, folder: String) -> Result<()> {
 }
 
 #[tauri::command]
+async fn bulk_set_enabled(
+    state: State<'_, AppState>,
+    folders: Vec<String>,
+    enabled: bool,
+) -> Result<BulkReport> {
+    state
+        .run_mods_blocking(move |mods_dir| Ok(bulk::bulk_set_enabled(&mods_dir, &folders, enabled)))
+        .await
+}
+
+#[tauri::command]
+async fn bulk_uninstall(state: State<'_, AppState>, folders: Vec<String>) -> Result<BulkReport> {
+    state
+        .run_mods_blocking(move |mods_dir| Ok(bulk::bulk_uninstall(&mods_dir, &folders)))
+        .await
+}
+
+#[tauri::command]
 async fn install_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
     let st = state.inner().clone();
     let _guard = st.inner.lovely_lock.lock().await;
@@ -1412,6 +1436,27 @@ async fn open_mods_folder(app: AppHandle, state: State<'_, AppState>) -> Result<
     run_blocking_result(move || {
         let dir = st_bg.mods_dir()?;
         std::fs::create_dir_all(&dir)?;
+        app.opener()
+            .open_path(dir.to_string_lossy(), None::<&str>)
+            .map_err(|e| Error::msg(e.to_string()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_folder(app: AppHandle, state: State<'_, AppState>, target: FolderTarget) -> Result<()> {
+    let st = state.inner().clone();
+    let _guard = st.inner.fs_lock.lock().await;
+    let st_bg = st.clone();
+    run_blocking_result(move || {
+        let paths = st_bg.paths();
+        if let FolderTarget::Mod { ref folder } = target {
+            let mods_dir = paths.mods_dir.as_deref().ok_or_else(|| {
+                Error::msg("can't find your Mods folder. set it in settings.")
+            })?;
+            validate_mod_folder(mods_dir, folder)?;
+        }
+        let dir = bulk::resolve_folder(&paths, &target)?;
         app.opener()
             .open_path(dir.to_string_lossy(), None::<&str>)
             .map_err(|e| Error::msg(e.to_string()))
@@ -1483,6 +1528,21 @@ async fn pack_from_installed(
     run_blocking_result(move || {
         let installed = install::list_installed(&st.mods_dir()?)?;
         let (pack, skipped) = modpack::from_installed(&name, &installed, only_enabled);
+        Ok(DraftPack { pack, skipped })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pack_from_folders(
+    state: State<'_, AppState>,
+    name: String,
+    folders: Vec<String>,
+) -> Result<DraftPack> {
+    validate_pack_name(&name)?;
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let (pack, skipped) = bulk::pack_from_folders(&st.mods_dir()?, &name, &folders)?;
         Ok(DraftPack { pack, skipped })
     })
     .await
@@ -1569,6 +1629,105 @@ async fn backup_restore(state: State<'_, AppState>, file: String) -> Result<()> 
     .await
 }
 
+// ----- full setup backups (.bmmbackup) -----
+
+#[tauri::command]
+async fn setup_backup_export(
+    include_saves: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SnapshotExportResult> {
+    let st = state.inner().clone();
+    // Hold the mutation lock so a concurrent install cannot tear the snapshot.
+    let _guard = st.inner.fs_lock.lock().await;
+    let st_bg = st.clone();
+    run_blocking_result(move || {
+        let dirs = SnapshotDirs::for_app(st_bg.mods_dir()?);
+        let settings = st_bg.settings();
+        let idx = st_bg
+            .cached_index()
+            .unwrap_or_else(|| Arc::new(ModIndex::default()));
+        let dest = snapshot::default_export_dir()?;
+        let res = snapshot::export_snapshot_to_file(&dirs, &settings, &idx, include_saves, &dest)?;
+        let _ = app
+            .opener()
+            .reveal_item_in_dir(std::path::Path::new(&res.path));
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn setup_backup_inspect(
+    data_b64: String,
+    state: State<'_, AppState>,
+) -> Result<SnapshotPreview> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let bytes = snapshot::decode_base64(&data_b64)?;
+        let idx = st
+            .load_disk_cache_blocking()
+            .map(|c| c.index.clone())
+            .unwrap_or_else(|| Arc::new(ModIndex::default()));
+        let installed = match st.paths().mods_dir {
+            Some(d) => install::list_installed(&d)?,
+            None => vec![],
+        };
+        snapshot::inspect_snapshot(&bytes, &idx, &installed)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn setup_backup_restore(
+    data_b64: String,
+    options: RestoreOptions,
+    state: State<'_, AppState>,
+) -> Result<RestoreReport> {
+    let st = state.inner().clone();
+    let _guard = st.inner.fs_lock.lock().await;
+    let st_prep = st.clone();
+    let (bytes, dirs, idx, current_settings) = run_blocking_result(move || {
+        let bytes = snapshot::decode_base64(&data_b64)?;
+        let dirs = SnapshotDirs::for_app(st_prep.mods_dir()?);
+        let idx = st_prep
+            .load_disk_cache_blocking()
+            .map(|c| c.index.clone())
+            .unwrap_or_else(|| Arc::new(ModIndex::default()));
+        let current_settings = (*st_prep.settings()).clone();
+        Ok((bytes, dirs, idx, current_settings))
+    })
+    .await?;
+    let (report, updated_settings) = snapshot::restore_snapshot(
+        &st.inner.client,
+        &bytes,
+        &dirs,
+        &idx,
+        &current_settings,
+        &options,
+    )
+    .await?;
+    if report.settings_restored {
+        let st_save = st.clone();
+        run_blocking_result(move || {
+            let settings = normalize_and_validate_settings(updated_settings)?;
+            let _save_guard = st_save
+                .inner
+                .settings_save_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            settings.save()?;
+            st_save.apply_saved_settings(settings);
+            Ok(())
+        })
+        .await?;
+    }
+    if report.safety_backup_created {
+        st.record_backup_at(now_unix());
+    }
+    Ok(report)
+}
+
 // ----- profiles -----
 
 #[derive(Serialize)]
@@ -1643,6 +1802,35 @@ async fn mod_config_set(state: State<'_, AppState>, mod_id: String, value: Lua) 
     state
         .run_mods_blocking(move |mods_dir| saves::write_config(&mods_dir, &mod_id, &value))
         .await
+}
+
+/// Release notes (or recent commits) between the installed version and what's
+/// on GitHub. Talks only to api.github.com.
+#[tauri::command]
+async fn mod_changelog(state: State<'_, AppState>, id: String) -> Result<ModChangelog> {
+    let st = state.inner().clone();
+    let st_bg = st.clone();
+    let (entry, installed_version) = run_blocking_result(move || {
+        let cached = st_bg
+            .cached_index_entry()
+            .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
+        let entry = cached
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::msg("unknown mod"))?;
+        let installed_version = match st_bg.paths().mods_dir {
+            Some(dir) => install::list_installed(&dir).ok().and_then(|mods| {
+                mods.into_iter().find_map(|m| {
+                    let marker = m.marker?;
+                    (marker.id == id).then_some(marker.version)
+                })
+            }),
+            None => None,
+        };
+        Ok((entry, installed_version))
+    })
+    .await?;
+    changelog::fetch_changelog(&st.inner.client, &entry, installed_version.as_deref()).await
 }
 
 #[tauri::command]
@@ -1753,6 +1941,44 @@ async fn load_cached_index(state: State<'_, AppState>) -> Result<Option<Arc<ModI
     run_blocking(move || st.load_disk_cache_blocking().map(|c| c.index.clone())).await
 }
 
+/// Scan the current setup for missing deps, conflicts, broken folders, and an
+/// outdated or duplicate Lovely install. `lovely_latest` is the version the UI
+/// already fetched, so this stays offline.
+#[tauri::command]
+async fn run_diagnostics(
+    lovely_latest: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DiagnosticReport> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let paths = st.paths();
+        let idx = st
+            .load_disk_cache_blocking()
+            .map(|c| c.index.clone())
+            .unwrap_or_else(|| Arc::new(ModIndex::default()));
+        let installed = match paths.mods_dir.as_deref() {
+            Some(d) => install::list_installed(d)?,
+            None => vec![],
+        };
+        Ok(diagnostics::diagnose(
+            &paths,
+            &idx,
+            &installed,
+            lovely_latest.as_deref(),
+        ))
+    })
+    .await
+}
+
+/// Drop the extra Lovely DLL when both `winmm.dll` and `version.dll` are present.
+#[tauri::command]
+async fn clean_duplicate_lovely(state: State<'_, AppState>) -> Result<LovelyStatus> {
+    let st = state.inner().clone();
+    let _guard = st.inner.lovely_lock.lock().await;
+    let st_bg = st.clone();
+    run_blocking_result(move || diagnostics::clean_duplicate_lovely(&st_bg.paths())).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new(Settings::load());
@@ -1829,16 +2055,20 @@ pub fn run() {
             install_from_url,
             set_enabled,
             uninstall,
+            bulk_set_enabled,
+            bulk_uninstall,
             install_lovely,
             lovely_latest,
             uninstall_lovely,
             open_mods_folder,
+            open_folder,
             open_url,
             launch_game,
             packs_list,
             pack_save,
             pack_delete,
             pack_from_installed,
+            pack_from_folders,
             pack_code,
             pack_parse,
             pack_install,
@@ -1846,14 +2076,20 @@ pub fn run() {
             backups_list,
             backup_now,
             backup_restore,
+            setup_backup_export,
+            setup_backup_inspect,
+            setup_backup_restore,
             profiles_list,
             profile_create,
             profile_switch,
             profile_delete,
             mod_config_get,
             mod_config_set,
+            mod_changelog,
             last_crash,
             take_pending_deep_links,
+            run_diagnostics,
+            clean_duplicate_lovely,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

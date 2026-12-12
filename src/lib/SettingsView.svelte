@@ -3,6 +3,7 @@
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import LovelyCard from "./LovelyCard.svelte";
+  import SetupBackupSection from "./SetupBackupSection.svelte";
   import { app, timeAgo } from "./state.svelte";
   import type { Backup, Settings } from "./types";
   import { updater } from "./updater.svelte";
@@ -42,6 +43,15 @@
       .backupsList()
       .then((b) => (backups = b))
       .catch(() => {});
+
+  async function onSetupRestored() {
+    await loadBackups();
+    try {
+      syncForm(await api.getSettings());
+    } catch (e) {
+      app.toastError(e, "Couldn't reload settings");
+    }
+  }
 
   $effect(() => {
     let cancelled = false;
@@ -566,6 +576,8 @@
       {/if}
     {/if}
   </section>
+
+  <SetupBackupSection onrestored={onSetupRestored} />
 
   <p class="muted foot">
     Balatro Mod Menu {st?.version ? `v${st.version}` : ""} · Mod list from the community Balatro Mod Index and Thunderstore
