@@ -5,26 +5,50 @@
   import { app } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import CardTypeEditor from "./CardTypeEditor.svelte";
+  import ChallengeCard from "./ChallengeCard.svelte";
+  import ChallengeEditor from "./ChallengeEditor.svelte";
   import ConsumableCard from "./ConsumableCard.svelte";
   import ConsumableEditor from "./ConsumableEditor.svelte";
+  import DeckCard from "./DeckCard.svelte";
+  import DeckEditor from "./DeckEditor.svelte";
   import JokerCard from "./JokerCard.svelte";
   import JokerEditor from "./JokerEditor.svelte";
   import RarityEditor from "./RarityEditor.svelte";
+  import TagCard from "./TagCard.svelte";
+  import TagEditor from "./TagEditor.svelte";
+  import VoucherCard from "./VoucherCard.svelte";
+  import VoucherEditor from "./VoucherEditor.svelte";
   import {
+    blankChallenge,
     blankConsumable,
     blankConsumableType,
+    blankDeck,
     blankJoker,
     blankRarity,
+    blankTag,
+    blankVoucher,
     cardTemplateChoices,
+    challengeTemplateChoices,
     consumableFromTemplate,
     cssHex,
+    deckTemplateChoices,
     describeConsumable,
+    describeDeck,
     describeJoker,
+    describeTag,
+    describeVoucher,
     jokerCountLabel,
     jokerFromTemplate,
+    newChallengeFromTemplate,
+    newDeckFromTemplate,
+    newTagFromTemplate,
+    newVoucherFromTemplate,
     parseSaveError,
+    tagTemplateChoices,
+    takenChallengeKeys,
     takenItemKeys,
     templateChoices,
+    voucherTemplateChoices,
     withCreatorDefaults,
     type FieldError,
   } from "./creator";
@@ -42,17 +66,25 @@
   let { mod, status, onback, onsaved, onstatus, ondeleted }: Props = $props();
 
   let draft = $state(untrack(() => withCreatorDefaults(structuredClone($state.snapshot(mod)) as CreatorMod)));
-  let section = $state<"jokers" | "cards" | "types" | "rarities">("jokers");
+  let section = $state<"jokers" | "cards" | "types" | "rarities" | "decks" | "vouchers" | "challenges" | "tags">("jokers");
   let jokerIndex = $state<number | null>(null);
   let cardIndex = $state<number | null>(null);
   let typeIndex = $state<number | null>(null);
   let rarityIndex = $state<number | null>(null);
+  let deckIndex = $state<number | null>(null);
+  let voucherIndex = $state<number | null>(null);
+  let challengeIndex = $state<number | null>(null);
+  let tagIndex = $state<number | null>(null);
   let fieldError = $state<FieldError | null>(null);
   let saveState = $state<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   let busy = $state<string | null>(null);
   let confirmingDelete = $state(false);
   let picking = $state(false);
   let pickingCards = $state(false);
+  let pickingDecks = $state(false);
+  let pickingVouchers = $state(false);
+  let pickingChallenges = $state(false);
+  let pickingTags = $state(false);
   let codeOpen = $state(false);
   let codeBusy = $state(false);
   let code = $state<CreatorBuild | null>(null);
@@ -62,11 +94,19 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   const templates = templateChoices();
   const cardTemplates = cardTemplateChoices();
+  const deckTemplates = deckTemplateChoices();
+  const voucherTemplates = voucherTemplateChoices();
+  const challengeTemplates = challengeTemplateChoices();
+  const tagTemplates = tagTemplateChoices();
 
   const editing = $derived(jokerIndex !== null ? draft.jokers[jokerIndex] : null);
   const editingCard = $derived(cardIndex !== null ? draft.consumables[cardIndex] : null);
   const editingType = $derived(typeIndex !== null ? draft.consumable_types[typeIndex] : null);
   const editingRarity = $derived(rarityIndex !== null ? draft.rarities[rarityIndex] : null);
+  const editingDeck = $derived(deckIndex !== null ? draft.decks[deckIndex] : null);
+  const editingVoucher = $derived(voucherIndex !== null ? draft.vouchers[voucherIndex] : null);
+  const editingChallenge = $derived(challengeIndex !== null ? draft.challenges[challengeIndex] : null);
+  const editingTag = $derived(tagIndex !== null ? draft.tags[tagIndex] : null);
   const installed = $derived(!!status?.installed);
   const outdated = $derived(!!status?.installed && !!status?.outdated);
 
@@ -77,6 +117,15 @@
     }
     for (const card of payload.consumables ?? []) {
       if (card.description_auto) card.description = describeConsumable(card);
+    }
+    for (const deck of payload.decks ?? []) {
+      if (deck.description_auto) deck.description = describeDeck(deck, payload);
+    }
+    for (const voucher of payload.vouchers ?? []) {
+      if (voucher.description_auto) voucher.description = describeVoucher(voucher, payload);
+    }
+    for (const tag of payload.tags ?? []) {
+      if (tag.description_auto) tag.description = describeTag(tag, payload);
     }
     return payload;
   }
@@ -133,6 +182,27 @@
         local.secondary_colour = remote.secondary_colour;
         local.shop_rate = remote.shop_rate;
       });
+      saved.decks?.forEach((remote, i) => {
+        const local = draft.decks[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.vouchers?.forEach((remote, i) => {
+        const local = draft.vouchers[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.tags?.forEach((remote, i) => {
+        const local = draft.tags[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
       fieldError = null;
       saveState = "saved";
       onsaved(structuredClone($state.snapshot(draft)) as CreatorMod);
@@ -178,6 +248,9 @@
     const wanted = [
       ...draft.jokers.map((joker) => ({ key: joker.key, has: joker.has_art })),
       ...(draft.consumables ?? []).map((card) => ({ key: card.key, has: card.has_art })),
+      ...(draft.decks ?? []).map((deck) => ({ key: deck.key, has: deck.has_art })),
+      ...(draft.vouchers ?? []).map((voucher) => ({ key: voucher.key, has: voucher.has_art })),
+      ...(draft.tags ?? []).map((tag) => ({ key: tag.key, has: tag.has_art })),
     ];
     const signature = wanted.map((item) => `${item.key}:${item.has ? 1 : 0}`).join("|");
     void signature;
@@ -218,15 +291,19 @@
     if (!fieldError?.message) return null;
     if (!fieldError.field) return fieldError.message;
     if (["name", "author", "description", "version", "prefix", "badge_colour"].includes(fieldError.field)) return null;
-    if (/^(jokers|consumables|rarities|consumable_types)\[\d+\]/.test(fieldError.field)) return null;
+    if (/^(jokers|consumables|rarities|consumable_types|decks|vouchers|challenges|tags)\[\d+\]/.test(fieldError.field)) return null;
     return fieldError.message;
   });
 
-  function focusItem(kind: "joker" | "card" | "type" | "rarity", index: number | null) {
+  function focusItem(kind: "joker" | "card" | "type" | "rarity" | "deck" | "voucher" | "challenge" | "tag", index: number | null) {
     jokerIndex = kind === "joker" ? index : null;
     cardIndex = kind === "card" ? index : null;
     typeIndex = kind === "type" ? index : null;
     rarityIndex = kind === "rarity" ? index : null;
+    deckIndex = kind === "deck" ? index : null;
+    voucherIndex = kind === "voucher" ? index : null;
+    challengeIndex = kind === "challenge" ? index : null;
+    tagIndex = kind === "tag" ? index : null;
   }
 
   function addJoker(templateId: string | null) {
@@ -282,6 +359,66 @@
   function removeJoker(index: number) {
     draft.jokers = draft.jokers.filter((_, i) => i !== index);
     jokerIndex = null;
+    markDirty();
+  }
+
+  function addDeck(templateId: string | null) {
+    const deck = templateId ? newDeckFromTemplate(templateId, takenItemKeys(draft)) : blankDeck(takenItemKeys(draft));
+    if (!deck) return;
+    draft.decks = [...(draft.decks ?? []), deck];
+    focusItem("deck", draft.decks.length - 1);
+    pickingDecks = false;
+    markDirty();
+  }
+
+  function addVoucher(templateId: string | null) {
+    const voucher = templateId ? newVoucherFromTemplate(templateId, takenItemKeys(draft)) : blankVoucher(takenItemKeys(draft));
+    if (!voucher) return;
+    draft.vouchers = [...(draft.vouchers ?? []), voucher];
+    focusItem("voucher", draft.vouchers.length - 1);
+    pickingVouchers = false;
+    markDirty();
+  }
+
+  function addChallenge(templateId: string | null) {
+    const challenge = templateId ? newChallengeFromTemplate(templateId, takenChallengeKeys(draft)) : blankChallenge(takenChallengeKeys(draft));
+    if (!challenge) return;
+    draft.challenges = [...(draft.challenges ?? []), challenge];
+    focusItem("challenge", draft.challenges.length - 1);
+    pickingChallenges = false;
+    markDirty();
+  }
+
+  function addTag(templateId: string | null) {
+    const tag = templateId ? newTagFromTemplate(templateId, takenItemKeys(draft)) : blankTag(takenItemKeys(draft));
+    if (!tag) return;
+    draft.tags = [...(draft.tags ?? []), tag];
+    focusItem("tag", draft.tags.length - 1);
+    pickingTags = false;
+    markDirty();
+  }
+
+  function removeDeck(index: number) {
+    draft.decks = draft.decks.filter((_, i) => i !== index);
+    deckIndex = null;
+    markDirty();
+  }
+
+  function removeVoucher(index: number) {
+    draft.vouchers = draft.vouchers.filter((_, i) => i !== index);
+    voucherIndex = null;
+    markDirty();
+  }
+
+  function removeChallenge(index: number) {
+    draft.challenges = draft.challenges.filter((_, i) => i !== index);
+    challengeIndex = null;
+    markDirty();
+  }
+
+  function removeTag(index: number) {
+    draft.tags = draft.tags.filter((_, i) => i !== index);
+    tagIndex = null;
     markDirty();
   }
 
@@ -485,6 +622,58 @@
       onremove={() => removeRarity(rarityIndex ?? 0)}
       onback={() => (rarityIndex = null)}
     />
+  {:else if editingDeck && deckIndex !== null}
+    <DeckEditor
+      mod={draft}
+      modId={draft.id}
+      index={deckIndex}
+      deck={editingDeck}
+      artUrl={art[editingDeck.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingDeck.key, url)}
+      onrename={renameArt}
+      onremove={() => removeDeck(deckIndex ?? 0)}
+      onback={() => (deckIndex = null)}
+    />
+  {:else if editingVoucher && voucherIndex !== null}
+    <VoucherEditor
+      mod={draft}
+      modId={draft.id}
+      index={voucherIndex}
+      voucher={editingVoucher}
+      artUrl={art[editingVoucher.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingVoucher.key, url)}
+      onrename={renameArt}
+      onremove={() => removeVoucher(voucherIndex ?? 0)}
+      onback={() => (voucherIndex = null)}
+    />
+  {:else if editingChallenge && challengeIndex !== null}
+    <ChallengeEditor
+      mod={draft}
+      index={challengeIndex}
+      challenge={editingChallenge}
+      {fieldError}
+      ondirty={markDirty}
+      onremove={() => removeChallenge(challengeIndex ?? 0)}
+      onback={() => (challengeIndex = null)}
+    />
+  {:else if editingTag && tagIndex !== null}
+    <TagEditor
+      mod={draft}
+      modId={draft.id}
+      index={tagIndex}
+      tag={editingTag}
+      artUrl={art[editingTag.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingTag.key, url)}
+      onrename={renameArt}
+      onremove={() => removeTag(tagIndex ?? 0)}
+      onback={() => (tagIndex = null)}
+    />
   {:else}
     <section class="section-card" aria-labelledby="mod-fields">
       <h3 id="mod-fields" class="section-title">Mod</h3>
@@ -602,6 +791,18 @@
       <button type="button" class="segment" role="tab" aria-selected={section === "rarities"} onclick={() => (section = "rarities")}>
         Rarities <span class="count">{draft.rarities.length}</span>
       </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "decks"} onclick={() => (section = "decks")}>
+        Decks <span class="count">{draft.decks.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "vouchers"} onclick={() => (section = "vouchers")}>
+        Vouchers <span class="count">{draft.vouchers.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "challenges"} onclick={() => (section = "challenges")}>
+        Challenges <span class="count">{draft.challenges.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "tags"} onclick={() => (section = "tags")}>
+        Tags <span class="count">{draft.tags.length}</span>
+      </button>
     </div>
 
     {#if section === "jokers"}
@@ -680,7 +881,7 @@
           </ul>
         {/if}
       </section>
-    {:else}
+    {:else if section === "rarities"}
       <section aria-labelledby="rarity-list">
         <div class="section-head">
           <h3 id="rarity-list" class="section-title">Rarities</h3>
@@ -699,6 +900,110 @@
                   <span class="row-meta">{rarity.weight.toFixed(2)}</span>
                 </button>
                 {#if itemError("rarities", i)}<p class="field-error" role="alert">{itemError("rarities", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "decks"}
+      <section aria-labelledby="deck-grid">
+        <div class="section-head">
+          <h3 id="deck-grid" class="section-title">{draft.decks.length} deck{draft.decks.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingDecks = true)}>
+            <Icon name="plus" size={16} /> New deck
+          </button>
+        </div>
+        {#if draft.decks.length === 0}
+          <p class="empty">No decks yet. A deck changes how a run starts.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.decks as deck, i (deck.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {deck.name}" onclick={() => focusItem("deck", i)}></button>
+                  <div aria-hidden="true">
+                    <DeckCard {deck} mod={draft} artUrl={art[deck.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("decks", i)}<p class="field-error" role="alert">{itemError("decks", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "vouchers"}
+      <section aria-labelledby="voucher-grid">
+        <div class="section-head">
+          <h3 id="voucher-grid" class="section-title">{draft.vouchers.length} voucher{draft.vouchers.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingVouchers = true)}>
+            <Icon name="plus" size={16} /> New voucher
+          </button>
+        </div>
+        {#if draft.vouchers.length === 0}
+          <p class="empty">No vouchers yet. A voucher is bought once and changes the run.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.vouchers as voucher, i (voucher.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {voucher.name}" onclick={() => focusItem("voucher", i)}></button>
+                  <div aria-hidden="true">
+                    <VoucherCard {voucher} mod={draft} artUrl={art[voucher.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("vouchers", i)}<p class="field-error" role="alert">{itemError("vouchers", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "challenges"}
+      <section aria-labelledby="challenge-grid">
+        <div class="section-head">
+          <h3 id="challenge-grid" class="section-title">{draft.challenges.length} challenge{draft.challenges.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingChallenges = true)}>
+            <Icon name="plus" size={16} /> New challenge
+          </button>
+        </div>
+        {#if draft.challenges.length === 0}
+          <p class="empty">No challenges yet. A challenge is a run with its own rules.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.challenges as challenge, i (challenge.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {challenge.name}" onclick={() => focusItem("challenge", i)}></button>
+                  <div aria-hidden="true">
+                    <ChallengeCard {challenge} mod={draft} compact />
+                  </div>
+                </div>
+                {#if itemError("challenges", i)}<p class="field-error" role="alert">{itemError("challenges", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "tags"}
+      <section aria-labelledby="tag-grid">
+        <div class="section-head">
+          <h3 id="tag-grid" class="section-title">{draft.tags.length} tag{draft.tags.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingTags = true)}>
+            <Icon name="plus" size={16} /> New tag
+          </button>
+        </div>
+        {#if draft.tags.length === 0}
+          <p class="empty">No tags yet. A tag pays out as soon as you take it.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.tags as tag, i (tag.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {tag.name}" onclick={() => focusItem("tag", i)}></button>
+                  <div aria-hidden="true">
+                    <TagCard {tag} mod={draft} artUrl={art[tag.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("tags", i)}<p class="field-error" role="alert">{itemError("tags", i)}</p>{/if}
               </li>
             {/each}
           </ul>
@@ -730,6 +1035,106 @@
         </button>
         {#each templates as template (template.id)}
           <button type="button" class="choice" onclick={() => addJoker(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingDecks}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingDecks = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-deck-title" use:modal={{ onclose: () => (pickingDecks = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-deck-title">New deck</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingDecks = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addDeck(null)}>
+          <strong>Blank</strong>
+          <span>An empty deck you fill in yourself</span>
+        </button>
+        {#each deckTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addDeck(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingVouchers}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingVouchers = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-voucher-title" use:modal={{ onclose: () => (pickingVouchers = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-voucher-title">New voucher</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingVouchers = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addVoucher(null)}>
+          <strong>Blank</strong>
+          <span>An empty voucher you fill in yourself</span>
+        </button>
+        {#each voucherTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addVoucher(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingChallenges}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingChallenges = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-challenge-title" use:modal={{ onclose: () => (pickingChallenges = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-challenge-title">New challenge</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingChallenges = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addChallenge(null)}>
+          <strong>Blank</strong>
+          <span>An empty challenge you fill in yourself</span>
+        </button>
+        {#each challengeTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addChallenge(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingTags}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingTags = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-tag-title" use:modal={{ onclose: () => (pickingTags = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-tag-title">New tag</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingTags = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addTag(null)}>
+          <strong>Blank</strong>
+          <span>An empty tag you fill in yourself</span>
+        </button>
+        {#each tagTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addTag(template.id)}>
             <strong>{template.name}</strong>
             <span>{template.blurb}</span>
           </button>

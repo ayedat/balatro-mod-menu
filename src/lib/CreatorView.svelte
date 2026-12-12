@@ -152,7 +152,7 @@
     <header class="bar">
       <div>
         <h2>Your mods</h2>
-        <p>Jokers, cards, card types, and rarities, saved as a Steamodded mod.</p>
+        <p>Jokers, cards, decks, vouchers, challenges, and tags, saved as a Steamodded mod.</p>
       </div>
       <button
         type="button"

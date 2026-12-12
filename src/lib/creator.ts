@@ -1,8 +1,15 @@
 // Helpers for the joker creator. The Rust core owns real builds; this file
 // covers ids, the effects table, auto descriptions, safe tag parsing, and the
 // in-browser mock's preview of main.lua.
+//
+// v3 round 1 (decks, vouchers, challenges, tags) emits SMODS names from
+// `src/lib/runSetup.ts`. That file notes what was checked in Steamodded
+// `main` on 2026-12-12 (`src/game_object.lua`, `src/utils.lua`,
+// `src/game_objects/blind.lua`, `lovely/back.toml`, `lovely/playing_card.toml`,
+// `lovely/center.toml`).
 import type {
   Action,
+  Challenge,
   Condition,
   CreatorBuild,
   CreatorMod,
@@ -10,6 +17,7 @@ import type {
   CustomConsumableType,
   CustomJoker,
   CustomRarity,
+  Deck,
   Effect,
   Enhancement,
   InstalledMod,
@@ -17,8 +25,47 @@ import type {
   Rule,
   Stat,
   StoredCounters,
+  Tag,
   Trigger,
+  Voucher,
 } from "./types";
+import {
+  challengeFromTemplate,
+  checkRunSetup,
+  deckFromTemplate,
+  emitRunSetup,
+  fillRunSetup,
+  finishDeck,
+  finishTag,
+  finishVoucher,
+  makeChallenge,
+  makeDeck,
+  makeTag,
+  makeVoucher,
+  runWarnings,
+  tagFromTemplate,
+  voucherFromTemplate,
+} from "./runSetup";
+
+export {
+  CHALLENGE_RULES,
+  CREATE_SETS,
+  TAG_REWARD_KINDS,
+  VOUCHER_EFFECT_KINDS,
+  artKind,
+  challengeTemplateChoices,
+  deckTemplateChoices,
+  defaultTagReward,
+  defaultVoucherEffect,
+  describeDeck,
+  describeTag,
+  describeVoucher,
+  itemLabel,
+  runtimeKey,
+  tagTemplateChoices,
+  voucherTemplateChoices,
+} from "./runSetup";
+export { CLASS_PREFIX, artSize, pickerRows, vanillaName, type ItemKind, type PickerRow } from "./vanillaItems";
 
 export const ID_RE = /^[a-z0-9_]{1,32}$/;
 export const PREFIX_RE = /^[a-z][a-z0-9]{1,9}$/;
@@ -276,11 +323,21 @@ export function jokerCountLabel(n: number): string {
   return `${n} joker${n === 1 ? "" : "s"}`;
 }
 
-export function contentCountLabel(mod: Pick<CreatorMod, "jokers" | "consumables">): string {
-  const jokers = mod.jokers?.length ?? 0;
+export function contentCountLabel(
+  mod: Pick<CreatorMod, "jokers" | "consumables"> & Partial<Pick<CreatorMod, "decks" | "vouchers" | "challenges" | "tags">>,
+): string {
+  const parts = [jokerCountLabel(mod.jokers?.length ?? 0)];
   const cards = mod.consumables?.length ?? 0;
-  if (!cards) return jokerCountLabel(jokers);
-  return `${jokerCountLabel(jokers)}, ${cards} card${cards === 1 ? "" : "s"}`;
+  if (cards) parts.push(`${cards} card${cards === 1 ? "" : "s"}`);
+  const decks = mod.decks?.length ?? 0;
+  if (decks) parts.push(`${decks} deck${decks === 1 ? "" : "s"}`);
+  const vouchers = mod.vouchers?.length ?? 0;
+  if (vouchers) parts.push(`${vouchers} voucher${vouchers === 1 ? "" : "s"}`);
+  const challenges = mod.challenges?.length ?? 0;
+  if (challenges) parts.push(`${challenges} challenge${challenges === 1 ? "" : "s"}`);
+  const tags = mod.tags?.length ?? 0;
+  if (tags) parts.push(`${tags} tag${tags === 1 ? "" : "s"}`);
+  return parts.join(", ");
 }
 
 export function emptyStored(): StoredCounters {
@@ -359,8 +416,24 @@ export function setAppearance(
   return { name: custom?.name ?? set, colour, secondary, ink: readableInk(colour) };
 }
 
-export function takenItemKeys(mod: { jokers?: { key: string }[]; consumables?: { key: string }[] }): Set<string> {
-  return new Set([...(mod.jokers ?? []).map((item) => item.key), ...(mod.consumables ?? []).map((item) => item.key)]);
+export function takenItemKeys(mod: {
+  jokers?: { key: string }[];
+  consumables?: { key: string }[];
+  decks?: { key: string }[];
+  vouchers?: { key: string }[];
+  tags?: { key: string }[];
+}): Set<string> {
+  return new Set([
+    ...(mod.jokers ?? []).map((item) => item.key),
+    ...(mod.consumables ?? []).map((item) => item.key),
+    ...(mod.decks ?? []).map((item) => item.key),
+    ...(mod.vouchers ?? []).map((item) => item.key),
+    ...(mod.tags ?? []).map((item) => item.key),
+  ]);
+}
+
+export function takenChallengeKeys(mod: { challenges?: { key: string }[] }): Set<string> {
+  return new Set((mod.challenges ?? []).map((item) => item.key));
 }
 
 export function actionNeedsSelection(action: Action): boolean {
@@ -470,9 +543,57 @@ export function createMod(name: string, existing: readonly CreatorMod[]): Creato
     rarities: [],
     consumable_types: [],
     consumables: [],
+    decks: [],
+    vouchers: [],
+    challenges: [],
+    tags: [],
     created_at: now,
     updated_at: now,
   };
+}
+
+export function blankDeck(taken: ReadonlySet<string>): Deck {
+  const name = "New Deck";
+  return finishDeck(makeDeck(uniqueToken(name, taken, "deck"), name));
+}
+
+export function newDeckFromTemplate(id: string, taken: ReadonlySet<string>): Deck | null {
+  const sample = deckFromTemplate(id, "deck");
+  if (!sample) return null;
+  return finishDeck(deckFromTemplate(id, uniqueToken(sample.name, taken, "deck")) ?? sample);
+}
+
+export function blankVoucher(taken: ReadonlySet<string>): Voucher {
+  const name = "New Voucher";
+  return finishVoucher(makeVoucher(uniqueToken(name, taken, "voucher"), name, [{ kind: "hand_size", amount: 1 }]));
+}
+
+export function newVoucherFromTemplate(id: string, taken: ReadonlySet<string>): Voucher | null {
+  const sample = voucherFromTemplate(id, "voucher");
+  if (!sample) return null;
+  return finishVoucher(voucherFromTemplate(id, uniqueToken(sample.name, taken, "voucher")) ?? sample);
+}
+
+export function blankTag(taken: ReadonlySet<string>): Tag {
+  const name = "New Tag";
+  return finishTag(makeTag(uniqueToken(name, taken, "tag"), name, { kind: "dollars", amount: 5 }));
+}
+
+export function newTagFromTemplate(id: string, taken: ReadonlySet<string>): Tag | null {
+  const sample = tagFromTemplate(id, "tag");
+  if (!sample) return null;
+  return finishTag(tagFromTemplate(id, uniqueToken(sample.name, taken, "tag")) ?? sample);
+}
+
+export function blankChallenge(taken: ReadonlySet<string>): Challenge {
+  const name = "New Challenge";
+  return makeChallenge(uniqueToken(name, taken, "challenge"), name, []);
+}
+
+export function newChallengeFromTemplate(id: string, taken: ReadonlySet<string>): Challenge | null {
+  const sample = challengeFromTemplate(id, "challenge");
+  if (!sample) return null;
+  return challengeFromTemplate(id, uniqueToken(sample.name, taken, "challenge"));
 }
 
 export function defaultCondition(kind: ConditionKind): Condition {
@@ -1519,6 +1640,7 @@ export function withCreatorDefaults(input: CreatorMod): CreatorMod {
   if (!Array.isArray(mod.rarities)) mod.rarities = [];
   if (!Array.isArray(mod.consumable_types)) mod.consumable_types = [];
   if (!Array.isArray(mod.consumables)) mod.consumables = [];
+  fillRunSetup(mod);
   if (Array.isArray(mod.jokers)) {
     for (const joker of mod.jokers) {
       if (!joker || typeof joker !== "object") continue;
@@ -1632,6 +1754,7 @@ export function normaliseCreatorMod(input: CreatorMod, others: readonly CreatorM
     joker.has_art = Boolean(joker.has_art);
   });
   mod.consumables.forEach((card, index) => checkConsumable(card, index, keys, typeKeys));
+  checkRunSetup(mod, normHex);
   if (typeof mod.created_at !== "number" || !Number.isFinite(mod.created_at)) {
     mod.created_at = Math.floor(Date.now() / 1000);
   }
@@ -2169,7 +2292,14 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
   const types = Array.isArray(safe.consumable_types) ? safe.consumable_types : [];
   const consumables = Array.isArray(safe.consumables) ? safe.consumables : [];
   const warnings: string[] = [];
-  if (jokers.length === 0 && consumables.length === 0) warnings.push("This mod has no jokers or cards.");
+  const decks = Array.isArray(safe.decks) ? safe.decks : [];
+  const vouchers = Array.isArray(safe.vouchers) ? safe.vouchers : [];
+  const challenges = Array.isArray(safe.challenges) ? safe.challenges : [];
+  const tags = Array.isArray(safe.tags) ? safe.tags : [];
+  if (jokers.length === 0 && consumables.length === 0 && decks.length === 0 && vouchers.length === 0 && challenges.length === 0 && tags.length === 0) {
+    warnings.push("This mod has no jokers or cards.");
+  }
+  warnings.push(...runWarnings(safe));
   for (const joker of jokers) {
     const label = joker?.name || joker?.key || "A joker";
     if (!joker?.rules?.length) warnings.push(`${label} has no effects.`);
@@ -2207,6 +2337,7 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
     body.push(...consumableLua(safe, card));
     body.push("");
   }
+  body.push(...emitRunSetup(safe));
   return {
     main_lua: body.join("\n").replace(/\n$/, "") + "\n",
     manifest_json: JSON.stringify(manifest, null, 2),
