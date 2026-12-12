@@ -4,27 +4,97 @@
   import { backdropClose, modal } from "./modal";
   import { app } from "./state.svelte";
   import Icon from "./Icon.svelte";
+  import BlindCard from "./BlindCard.svelte";
+  import BlindEditor from "./BlindEditor.svelte";
+  import BoosterCard from "./BoosterCard.svelte";
+  import BoosterEditor from "./BoosterEditor.svelte";
   import CardTypeEditor from "./CardTypeEditor.svelte";
+  import ChallengeCard from "./ChallengeCard.svelte";
+  import ChallengeEditor from "./ChallengeEditor.svelte";
   import ConsumableCard from "./ConsumableCard.svelte";
   import ConsumableEditor from "./ConsumableEditor.svelte";
+  import DeckCard from "./DeckCard.svelte";
+  import DeckEditor from "./DeckEditor.svelte";
+  import EditionCard from "./EditionCard.svelte";
+  import EditionEditor from "./EditionEditor.svelte";
+  import RankCard from "./RankCard.svelte";
+  import RankEditor from "./RankEditor.svelte";
+  import SoundCard from "./SoundCard.svelte";
+  import SoundEditor from "./SoundEditor.svelte";
+  import SuitCard from "./SuitCard.svelte";
+  import SuitEditor from "./SuitEditor.svelte";
+  import TextureCard from "./TextureCard.svelte";
+  import TextureEditor from "./TextureEditor.svelte";
+  import EnhancementCard from "./EnhancementCard.svelte";
+  import EnhancementEditor from "./EnhancementEditor.svelte";
   import JokerCard from "./JokerCard.svelte";
   import JokerEditor from "./JokerEditor.svelte";
   import RarityEditor from "./RarityEditor.svelte";
+  import SealCard from "./SealCard.svelte";
+  import SealEditor from "./SealEditor.svelte";
+  import TagCard from "./TagCard.svelte";
+  import TagEditor from "./TagEditor.svelte";
+  import VoucherCard from "./VoucherCard.svelte";
+  import VoucherEditor from "./VoucherEditor.svelte";
   import {
+    blankBlind,
+    blankBooster,
+    blankChallenge,
     blankConsumable,
     blankConsumableType,
+    blankDeck,
+    blankEdition,
+    blankEnhancement,
     blankJoker,
     blankRarity,
+    blankRank,
+    blankSeal,
+    blankSound,
+    blankSuit,
+    blankTag,
+    blankTexture,
+    blankVoucher,
+    blindTemplateChoices,
+    boosterTemplateChoices,
     cardTemplateChoices,
+    challengeTemplateChoices,
     consumableFromTemplate,
     cssHex,
+    deckTemplateChoices,
+    describeBlind,
+    describeBooster,
     describeConsumable,
+    describeDeck,
+    describeEdition,
+    describeEnhancement,
     describeJoker,
+    describeSeal,
+    describeTag,
+    describeVoucher,
+    editionTemplateChoices,
+    enhancementTemplateChoices,
     jokerCountLabel,
     jokerFromTemplate,
+    newBlindFromTemplate,
+    newBoosterFromTemplate,
+    newChallengeFromTemplate,
+    newDeckFromTemplate,
+    newEditionFromTemplate,
+    newEnhancementFromTemplate,
+    newRankFromTemplate,
+    newSealFromTemplate,
+    newSuitFromTemplate,
+    newTagFromTemplate,
+    newVoucherFromTemplate,
     parseSaveError,
+    rankTemplateChoices,
+    sealTemplateChoices,
+    suitTemplateChoices,
+    tagTemplateChoices,
+    takenChallengeKeys,
     takenItemKeys,
     templateChoices,
+    voucherTemplateChoices,
     withCreatorDefaults,
     type FieldError,
   } from "./creator";
@@ -42,17 +112,41 @@
   let { mod, status, onback, onsaved, onstatus, ondeleted }: Props = $props();
 
   let draft = $state(untrack(() => withCreatorDefaults(structuredClone($state.snapshot(mod)) as CreatorMod)));
-  let section = $state<"jokers" | "cards" | "types" | "rarities">("jokers");
+  let section = $state<"jokers" | "cards" | "types" | "rarities" | "decks" | "vouchers" | "challenges" | "tags" | "blinds" | "boosters" | "enhancements" | "seals" | "editions" | "suits" | "sounds" | "textures">("jokers");
   let jokerIndex = $state<number | null>(null);
   let cardIndex = $state<number | null>(null);
   let typeIndex = $state<number | null>(null);
   let rarityIndex = $state<number | null>(null);
+  let deckIndex = $state<number | null>(null);
+  let voucherIndex = $state<number | null>(null);
+  let challengeIndex = $state<number | null>(null);
+  let tagIndex = $state<number | null>(null);
+  let blindIndex = $state<number | null>(null);
+  let boosterIndex = $state<number | null>(null);
+  let enhancementIndex = $state<number | null>(null);
+  let sealIndex = $state<number | null>(null);
+  let editionIndex = $state<number | null>(null);
+  let suitIndex = $state<number | null>(null);
+  let rankIndex = $state<number | null>(null);
+  let soundIndex = $state<number | null>(null);
+  let textureIndex = $state<number | null>(null);
   let fieldError = $state<FieldError | null>(null);
   let saveState = $state<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   let busy = $state<string | null>(null);
   let confirmingDelete = $state(false);
   let picking = $state(false);
   let pickingCards = $state(false);
+  let pickingDecks = $state(false);
+  let pickingVouchers = $state(false);
+  let pickingChallenges = $state(false);
+  let pickingTags = $state(false);
+  let pickingBlinds = $state(false);
+  let pickingBoosters = $state(false);
+  let pickingEnhancements = $state(false);
+  let pickingSeals = $state(false);
+  let pickingEditions = $state(false);
+  let pickingSuits = $state(false);
+  let pickingRanks = $state(false);
   let codeOpen = $state(false);
   let codeBusy = $state(false);
   let code = $state<CreatorBuild | null>(null);
@@ -62,11 +156,35 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   const templates = templateChoices();
   const cardTemplates = cardTemplateChoices();
+  const deckTemplates = deckTemplateChoices();
+  const voucherTemplates = voucherTemplateChoices();
+  const challengeTemplates = challengeTemplateChoices();
+  const tagTemplates = tagTemplateChoices();
+  const blindTemplates = blindTemplateChoices();
+  const boosterTemplates = boosterTemplateChoices();
+  const enhancementTemplates = enhancementTemplateChoices();
+  const sealTemplates = sealTemplateChoices();
+  const editionTemplates = editionTemplateChoices();
+  const suitTemplates = suitTemplateChoices();
+  const rankTemplates = rankTemplateChoices();
 
   const editing = $derived(jokerIndex !== null ? draft.jokers[jokerIndex] : null);
   const editingCard = $derived(cardIndex !== null ? draft.consumables[cardIndex] : null);
   const editingType = $derived(typeIndex !== null ? draft.consumable_types[typeIndex] : null);
   const editingRarity = $derived(rarityIndex !== null ? draft.rarities[rarityIndex] : null);
+  const editingDeck = $derived(deckIndex !== null ? draft.decks[deckIndex] : null);
+  const editingVoucher = $derived(voucherIndex !== null ? draft.vouchers[voucherIndex] : null);
+  const editingChallenge = $derived(challengeIndex !== null ? draft.challenges[challengeIndex] : null);
+  const editingTag = $derived(tagIndex !== null ? draft.tags[tagIndex] : null);
+  const editingBlind = $derived(blindIndex !== null ? draft.blinds[blindIndex] : null);
+  const editingBooster = $derived(boosterIndex !== null ? draft.boosters[boosterIndex] : null);
+  const editingEnhancement = $derived(enhancementIndex !== null ? draft.enhancements[enhancementIndex] : null);
+  const editingSeal = $derived(sealIndex !== null ? draft.seals[sealIndex] : null);
+  const editingEdition = $derived(editionIndex !== null ? draft.editions[editionIndex] : null);
+  const editingSuit = $derived(suitIndex !== null ? draft.suits[suitIndex] : null);
+  const editingRank = $derived(rankIndex !== null ? draft.ranks[rankIndex] : null);
+  const editingSound = $derived(soundIndex !== null ? draft.sounds[soundIndex] : null);
+  const editingTexture = $derived(textureIndex !== null ? draft.textures[textureIndex] : null);
   const installed = $derived(!!status?.installed);
   const outdated = $derived(!!status?.installed && !!status?.outdated);
 
@@ -76,7 +194,31 @@
       if (joker.description_auto) joker.description = describeJoker(joker);
     }
     for (const card of payload.consumables ?? []) {
-      if (card.description_auto) card.description = describeConsumable(card);
+      if (card.description_auto) card.description = describeConsumable(card, payload);
+    }
+    for (const deck of payload.decks ?? []) {
+      if (deck.description_auto) deck.description = describeDeck(deck, payload);
+    }
+    for (const voucher of payload.vouchers ?? []) {
+      if (voucher.description_auto) voucher.description = describeVoucher(voucher, payload);
+    }
+    for (const tag of payload.tags ?? []) {
+      if (tag.description_auto) tag.description = describeTag(tag, payload);
+    }
+    for (const blind of payload.blinds ?? []) {
+      if (blind.description_auto) blind.description = describeBlind(blind);
+    }
+    for (const booster of payload.boosters ?? []) {
+      if (booster.description_auto) booster.description = describeBooster(booster, payload);
+    }
+    for (const card of payload.enhancements ?? []) {
+      if (card.description_auto) card.description = describeEnhancement(card);
+    }
+    for (const seal of payload.seals ?? []) {
+      if (seal.description_auto) seal.description = describeSeal(seal);
+    }
+    for (const edition of payload.editions ?? []) {
+      if (edition.description_auto) edition.description = describeEdition(edition);
     }
     return payload;
   }
@@ -133,6 +275,87 @@
         local.secondary_colour = remote.secondary_colour;
         local.shop_rate = remote.shop_rate;
       });
+      saved.decks?.forEach((remote, i) => {
+        const local = draft.decks[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.vouchers?.forEach((remote, i) => {
+        const local = draft.vouchers[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.tags?.forEach((remote, i) => {
+        const local = draft.tags[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.blinds?.forEach((remote, i) => {
+        const local = draft.blinds[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.boosters?.forEach((remote, i) => {
+        const local = draft.boosters[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.enhancements?.forEach((remote, i) => {
+        const local = draft.enhancements[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.seals?.forEach((remote, i) => {
+        const local = draft.seals[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.placeholder = remote.placeholder;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.editions?.forEach((remote, i) => {
+        const local = draft.editions[i];
+        if (!local || local.key !== remote.key) return;
+        if (local.description_auto) local.description = remote.description;
+      });
+      saved.suits?.forEach((remote, i) => {
+        const local = draft.suits[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_icon = remote.has_icon;
+        local.lc_colour = remote.lc_colour;
+        local.hc_colour = remote.hc_colour;
+      });
+      saved.ranks?.forEach((remote, i) => {
+        const local = draft.ranks[i];
+        if (!local || local.key !== remote.key) return;
+        local.after = remote.after;
+        local.nominal = remote.nominal;
+      });
+      saved.sounds?.forEach((remote, i) => {
+        const local = draft.sounds[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_file = remote.has_file;
+        local.volume = remote.volume;
+        local.pitch = remote.pitch;
+      });
+      saved.textures?.forEach((remote, i) => {
+        const local = draft.textures[i];
+        if (!local || local.key !== remote.key) return;
+        local.has_art = remote.has_art;
+        local.x = remote.x;
+        local.y = remote.y;
+      });
       fieldError = null;
       saveState = "saved";
       onsaved(structuredClone($state.snapshot(draft)) as CreatorMod);
@@ -178,6 +401,15 @@
     const wanted = [
       ...draft.jokers.map((joker) => ({ key: joker.key, has: joker.has_art })),
       ...(draft.consumables ?? []).map((card) => ({ key: card.key, has: card.has_art })),
+      ...(draft.decks ?? []).map((deck) => ({ key: deck.key, has: deck.has_art })),
+      ...(draft.vouchers ?? []).map((voucher) => ({ key: voucher.key, has: voucher.has_art })),
+      ...(draft.tags ?? []).map((tag) => ({ key: tag.key, has: tag.has_art })),
+      ...(draft.blinds ?? []).map((blind) => ({ key: blind.key, has: blind.has_art })),
+      ...(draft.boosters ?? []).map((booster) => ({ key: booster.key, has: booster.has_art })),
+      ...(draft.enhancements ?? []).map((card) => ({ key: card.key, has: card.has_art })),
+      ...(draft.seals ?? []).map((seal) => ({ key: seal.key, has: seal.has_art })),
+      ...(draft.suits ?? []).map((suit) => ({ key: suit.key, has: suit.has_icon })),
+      ...(draft.textures ?? []).map((patch) => ({ key: patch.key, has: patch.has_art })),
     ];
     const signature = wanted.map((item) => `${item.key}:${item.has ? 1 : 0}`).join("|");
     void signature;
@@ -218,15 +450,31 @@
     if (!fieldError?.message) return null;
     if (!fieldError.field) return fieldError.message;
     if (["name", "author", "description", "version", "prefix", "badge_colour"].includes(fieldError.field)) return null;
-    if (/^(jokers|consumables|rarities|consumable_types)\[\d+\]/.test(fieldError.field)) return null;
+    if (/^(jokers|consumables|rarities|consumable_types|decks|vouchers|challenges|tags|blinds|boosters|enhancements|seals|editions|suits|ranks|sounds|textures)\[\d+\]/.test(fieldError.field)) return null;
     return fieldError.message;
   });
 
-  function focusItem(kind: "joker" | "card" | "type" | "rarity", index: number | null) {
+  function focusItem(
+    kind: "joker" | "card" | "type" | "rarity" | "deck" | "voucher" | "challenge" | "tag" | "blind" | "booster" | "enhancement" | "seal" | "edition" | "suit" | "rank" | "sound" | "texture",
+    index: number | null,
+  ) {
     jokerIndex = kind === "joker" ? index : null;
     cardIndex = kind === "card" ? index : null;
     typeIndex = kind === "type" ? index : null;
     rarityIndex = kind === "rarity" ? index : null;
+    deckIndex = kind === "deck" ? index : null;
+    voucherIndex = kind === "voucher" ? index : null;
+    challengeIndex = kind === "challenge" ? index : null;
+    tagIndex = kind === "tag" ? index : null;
+    blindIndex = kind === "blind" ? index : null;
+    boosterIndex = kind === "booster" ? index : null;
+    enhancementIndex = kind === "enhancement" ? index : null;
+    sealIndex = kind === "seal" ? index : null;
+    editionIndex = kind === "edition" ? index : null;
+    suitIndex = kind === "suit" ? index : null;
+    rankIndex = kind === "rank" ? index : null;
+    soundIndex = kind === "sound" ? index : null;
+    textureIndex = kind === "texture" ? index : null;
   }
 
   function addJoker(templateId: string | null) {
@@ -282,6 +530,201 @@
   function removeJoker(index: number) {
     draft.jokers = draft.jokers.filter((_, i) => i !== index);
     jokerIndex = null;
+    markDirty();
+  }
+
+  function addDeck(templateId: string | null) {
+    const deck = templateId ? newDeckFromTemplate(templateId, takenItemKeys(draft)) : blankDeck(takenItemKeys(draft));
+    if (!deck) return;
+    draft.decks = [...(draft.decks ?? []), deck];
+    focusItem("deck", draft.decks.length - 1);
+    pickingDecks = false;
+    markDirty();
+  }
+
+  function addVoucher(templateId: string | null) {
+    const voucher = templateId ? newVoucherFromTemplate(templateId, takenItemKeys(draft)) : blankVoucher(takenItemKeys(draft));
+    if (!voucher) return;
+    draft.vouchers = [...(draft.vouchers ?? []), voucher];
+    focusItem("voucher", draft.vouchers.length - 1);
+    pickingVouchers = false;
+    markDirty();
+  }
+
+  function addChallenge(templateId: string | null) {
+    const challenge = templateId ? newChallengeFromTemplate(templateId, takenChallengeKeys(draft)) : blankChallenge(takenChallengeKeys(draft));
+    if (!challenge) return;
+    draft.challenges = [...(draft.challenges ?? []), challenge];
+    focusItem("challenge", draft.challenges.length - 1);
+    pickingChallenges = false;
+    markDirty();
+  }
+
+  function addTag(templateId: string | null) {
+    const tag = templateId ? newTagFromTemplate(templateId, takenItemKeys(draft)) : blankTag(takenItemKeys(draft));
+    if (!tag) return;
+    draft.tags = [...(draft.tags ?? []), tag];
+    focusItem("tag", draft.tags.length - 1);
+    pickingTags = false;
+    markDirty();
+  }
+
+  function removeDeck(index: number) {
+    draft.decks = draft.decks.filter((_, i) => i !== index);
+    deckIndex = null;
+    markDirty();
+  }
+
+  function removeVoucher(index: number) {
+    draft.vouchers = draft.vouchers.filter((_, i) => i !== index);
+    voucherIndex = null;
+    markDirty();
+  }
+
+  function removeChallenge(index: number) {
+    draft.challenges = draft.challenges.filter((_, i) => i !== index);
+    challengeIndex = null;
+    markDirty();
+  }
+
+  function removeTag(index: number) {
+    draft.tags = draft.tags.filter((_, i) => i !== index);
+    tagIndex = null;
+    markDirty();
+  }
+
+  function addBlind(templateId: string | null) {
+    const blind = templateId ? newBlindFromTemplate(templateId, takenItemKeys(draft)) : blankBlind(takenItemKeys(draft));
+    if (!blind) return;
+    draft.blinds = [...(draft.blinds ?? []), blind];
+    focusItem("blind", draft.blinds.length - 1);
+    pickingBlinds = false;
+    markDirty();
+  }
+
+  function addBooster(templateId: string | null) {
+    const booster = templateId ? newBoosterFromTemplate(templateId, takenItemKeys(draft)) : blankBooster(takenItemKeys(draft));
+    if (!booster) return;
+    draft.boosters = [...(draft.boosters ?? []), booster];
+    focusItem("booster", draft.boosters.length - 1);
+    pickingBoosters = false;
+    markDirty();
+  }
+
+  function addEnhancement(templateId: string | null) {
+    const card = templateId ? newEnhancementFromTemplate(templateId, takenItemKeys(draft)) : blankEnhancement(takenItemKeys(draft));
+    if (!card) return;
+    draft.enhancements = [...(draft.enhancements ?? []), card];
+    focusItem("enhancement", draft.enhancements.length - 1);
+    pickingEnhancements = false;
+    markDirty();
+  }
+
+  function addSeal(templateId: string | null) {
+    const seal = templateId ? newSealFromTemplate(templateId, takenItemKeys(draft)) : blankSeal(takenItemKeys(draft));
+    if (!seal) return;
+    draft.seals = [...(draft.seals ?? []), seal];
+    focusItem("seal", draft.seals.length - 1);
+    pickingSeals = false;
+    markDirty();
+  }
+
+  function addSuit(templateId: string | null) {
+    const suit = templateId ? newSuitFromTemplate(templateId, takenItemKeys(draft)) : blankSuit(takenItemKeys(draft));
+    if (!suit) return;
+    draft.suits = [...(draft.suits ?? []), suit];
+    section = "suits";
+    focusItem("suit", draft.suits.length - 1);
+    pickingSuits = false;
+    markDirty();
+  }
+
+  function addRank(templateId: string | null) {
+    const rank = templateId ? newRankFromTemplate(templateId, takenItemKeys(draft)) : blankRank(takenItemKeys(draft));
+    if (!rank) return;
+    draft.ranks = [...(draft.ranks ?? []), rank];
+    section = "suits";
+    focusItem("rank", draft.ranks.length - 1);
+    pickingRanks = false;
+    markDirty();
+  }
+
+  function addSound() {
+    const sound = blankSound(takenItemKeys(draft));
+    draft.sounds = [...(draft.sounds ?? []), sound];
+    section = "sounds";
+    focusItem("sound", draft.sounds.length - 1);
+    markDirty();
+  }
+
+  function addTexture() {
+    const patch = blankTexture(takenItemKeys(draft));
+    draft.textures = [...(draft.textures ?? []), patch];
+    section = "textures";
+    focusItem("texture", draft.textures.length - 1);
+    markDirty();
+  }
+
+  function addEdition(templateId: string | null) {
+    const edition = templateId ? newEditionFromTemplate(templateId, takenItemKeys(draft)) : blankEdition(takenItemKeys(draft));
+    if (!edition) return;
+    draft.editions = [...(draft.editions ?? []), edition];
+    focusItem("edition", draft.editions.length - 1);
+    pickingEditions = false;
+    markDirty();
+  }
+
+  function removeBlind(index: number) {
+    draft.blinds = draft.blinds.filter((_, i) => i !== index);
+    blindIndex = null;
+    markDirty();
+  }
+
+  function removeBooster(index: number) {
+    draft.boosters = draft.boosters.filter((_, i) => i !== index);
+    boosterIndex = null;
+    markDirty();
+  }
+
+  function removeEnhancement(index: number) {
+    draft.enhancements = draft.enhancements.filter((_, i) => i !== index);
+    enhancementIndex = null;
+    markDirty();
+  }
+
+  function removeSeal(index: number) {
+    draft.seals = draft.seals.filter((_, i) => i !== index);
+    sealIndex = null;
+    markDirty();
+  }
+
+  function removeEdition(index: number) {
+    draft.editions = draft.editions.filter((_, i) => i !== index);
+    editionIndex = null;
+    markDirty();
+  }
+
+  function removeSuit(index: number) {
+    draft.suits = draft.suits.filter((_, i) => i !== index);
+    suitIndex = null;
+    markDirty();
+  }
+
+  function removeRank(index: number) {
+    draft.ranks = draft.ranks.filter((_, i) => i !== index);
+    rankIndex = null;
+    markDirty();
+  }
+
+  function removeSound(index: number) {
+    draft.sounds = draft.sounds.filter((_, i) => i !== index);
+    soundIndex = null;
+    markDirty();
+  }
+
+  function removeTexture(index: number) {
+    draft.textures = draft.textures.filter((_, i) => i !== index);
+    textureIndex = null;
     markDirty();
   }
 
@@ -447,12 +890,14 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editing.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeJoker(jokerIndex ?? 0)}
       onback={() => (jokerIndex = null)}
     />
   {:else if editingCard && cardIndex !== null}
     <ConsumableEditor
+      mod={draft}
       modId={draft.id}
       index={cardIndex}
       card={editingCard}
@@ -461,6 +906,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editingCard.key, url)}
+      onsave={flush}
       onrename={renameArt}
       onremove={() => removeCard(cardIndex ?? 0)}
       onback={() => (cardIndex = null)}
@@ -484,6 +930,179 @@
       ondirty={markDirty}
       onremove={() => removeRarity(rarityIndex ?? 0)}
       onback={() => (rarityIndex = null)}
+    />
+  {:else if editingDeck && deckIndex !== null}
+    <DeckEditor
+      mod={draft}
+      modId={draft.id}
+      index={deckIndex}
+      deck={editingDeck}
+      artUrl={art[editingDeck.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingDeck.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeDeck(deckIndex ?? 0)}
+      onback={() => (deckIndex = null)}
+    />
+  {:else if editingVoucher && voucherIndex !== null}
+    <VoucherEditor
+      mod={draft}
+      modId={draft.id}
+      index={voucherIndex}
+      voucher={editingVoucher}
+      artUrl={art[editingVoucher.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingVoucher.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeVoucher(voucherIndex ?? 0)}
+      onback={() => (voucherIndex = null)}
+    />
+  {:else if editingChallenge && challengeIndex !== null}
+    <ChallengeEditor
+      mod={draft}
+      index={challengeIndex}
+      challenge={editingChallenge}
+      {fieldError}
+      ondirty={markDirty}
+      onremove={() => removeChallenge(challengeIndex ?? 0)}
+      onback={() => (challengeIndex = null)}
+    />
+  {:else if editingTag && tagIndex !== null}
+    <TagEditor
+      mod={draft}
+      modId={draft.id}
+      index={tagIndex}
+      tag={editingTag}
+      artUrl={art[editingTag.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingTag.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeTag(tagIndex ?? 0)}
+      onback={() => (tagIndex = null)}
+    />
+  {:else if editingBlind && blindIndex !== null}
+    <BlindEditor
+      modId={draft.id}
+      index={blindIndex}
+      blind={editingBlind}
+      artUrl={art[editingBlind.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingBlind.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeBlind(blindIndex ?? 0)}
+      onback={() => (blindIndex = null)}
+    />
+  {:else if editingBooster && boosterIndex !== null}
+    <BoosterEditor
+      mod={draft}
+      modId={draft.id}
+      index={boosterIndex}
+      booster={editingBooster}
+      artUrl={art[editingBooster.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingBooster.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeBooster(boosterIndex ?? 0)}
+      onback={() => (boosterIndex = null)}
+    />
+  {:else if editingEnhancement && enhancementIndex !== null}
+    <EnhancementEditor
+      modId={draft.id}
+      index={enhancementIndex}
+      card={editingEnhancement}
+      artUrl={art[editingEnhancement.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingEnhancement.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeEnhancement(enhancementIndex ?? 0)}
+      onback={() => (enhancementIndex = null)}
+    />
+  {:else if editingSeal && sealIndex !== null}
+    <SealEditor
+      modId={draft.id}
+      index={sealIndex}
+      seal={editingSeal}
+      artUrl={art[editingSeal.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingSeal.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeSeal(sealIndex ?? 0)}
+      onback={() => (sealIndex = null)}
+    />
+  {:else if editingEdition && editionIndex !== null}
+    <EditionEditor
+      index={editionIndex}
+      edition={editingEdition}
+      {fieldError}
+      ondirty={markDirty}
+      onrename={renameArt}
+      onremove={() => removeEdition(editionIndex ?? 0)}
+      onback={() => (editionIndex = null)}
+    />
+  {:else if editingSuit && suitIndex !== null}
+    <SuitEditor
+      modId={draft.id}
+      index={suitIndex}
+      suit={editingSuit}
+      artUrl={art[editingSuit.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingSuit.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeSuit(suitIndex ?? 0)}
+      onback={() => (suitIndex = null)}
+    />
+  {:else if editingRank && rankIndex !== null}
+    <RankEditor
+      mod={draft}
+      index={rankIndex}
+      rank={editingRank}
+      {fieldError}
+      ondirty={markDirty}
+      onrename={renameArt}
+      onremove={() => removeRank(rankIndex ?? 0)}
+      onback={() => (rankIndex = null)}
+    />
+  {:else if editingSound && soundIndex !== null}
+    <SoundEditor
+      modId={draft.id}
+      index={soundIndex}
+      sound={editingSound}
+      {fieldError}
+      ondirty={markDirty}
+      onrename={renameArt}
+      onsave={flush}
+      onremove={() => removeSound(soundIndex ?? 0)}
+      onback={() => (soundIndex = null)}
+    />
+  {:else if editingTexture && textureIndex !== null}
+    <TextureEditor
+      modId={draft.id}
+      index={textureIndex}
+      patch={editingTexture}
+      artUrl={art[editingTexture.key] ?? null}
+      {fieldError}
+      ondirty={markDirty}
+      onart={(url) => setArt(editingTexture.key, url)}
+      onsave={flush}
+      onrename={renameArt}
+      onremove={() => removeTexture(textureIndex ?? 0)}
+      onback={() => (textureIndex = null)}
     />
   {:else}
     <section class="section-card" aria-labelledby="mod-fields">
@@ -602,6 +1221,42 @@
       <button type="button" class="segment" role="tab" aria-selected={section === "rarities"} onclick={() => (section = "rarities")}>
         Rarities <span class="count">{draft.rarities.length}</span>
       </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "decks"} onclick={() => (section = "decks")}>
+        Decks <span class="count">{draft.decks.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "vouchers"} onclick={() => (section = "vouchers")}>
+        Vouchers <span class="count">{draft.vouchers.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "challenges"} onclick={() => (section = "challenges")}>
+        Challenges <span class="count">{draft.challenges.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "tags"} onclick={() => (section = "tags")}>
+        Tags <span class="count">{draft.tags.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "blinds"} onclick={() => (section = "blinds")}>
+        Blinds <span class="count">{draft.blinds.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "boosters"} onclick={() => (section = "boosters")}>
+        Boosters <span class="count">{draft.boosters.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "enhancements"} onclick={() => (section = "enhancements")}>
+        Enhancements <span class="count">{draft.enhancements.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "seals"} onclick={() => (section = "seals")}>
+        Seals <span class="count">{draft.seals.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "editions"} onclick={() => (section = "editions")}>
+        Editions <span class="count">{draft.editions.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "suits"} onclick={() => (section = "suits")}>
+        Suits & ranks <span class="count">{draft.suits.length + draft.ranks.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "sounds"} onclick={() => (section = "sounds")}>
+        Sounds <span class="count">{draft.sounds.length}</span>
+      </button>
+      <button type="button" class="segment" role="tab" aria-selected={section === "textures"} onclick={() => (section = "textures")}>
+        Textures <span class="count">{draft.textures.length}</span>
+      </button>
     </div>
 
     {#if section === "jokers"}
@@ -647,7 +1302,7 @@
                 <div class="slot">
                   <button type="button" class="hit" aria-label="Edit {card.name}" onclick={() => focusItem("card", i)}></button>
                   <div aria-hidden="true">
-                    <ConsumableCard {card} types={draft.consumable_types} artUrl={art[card.key] ?? null} compact />
+                    <ConsumableCard {card} mod={draft} types={draft.consumable_types} artUrl={art[card.key] ?? null} compact />
                   </div>
                 </div>
                 {#if itemError("consumables", i)}<p class="field-error" role="alert">{itemError("consumables", i)}</p>{/if}
@@ -680,7 +1335,7 @@
           </ul>
         {/if}
       </section>
-    {:else}
+    {:else if section === "rarities"}
       <section aria-labelledby="rarity-list">
         <div class="section-head">
           <h3 id="rarity-list" class="section-title">Rarities</h3>
@@ -699,6 +1354,343 @@
                   <span class="row-meta">{rarity.weight.toFixed(2)}</span>
                 </button>
                 {#if itemError("rarities", i)}<p class="field-error" role="alert">{itemError("rarities", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "decks"}
+      <section aria-labelledby="deck-grid">
+        <div class="section-head">
+          <h3 id="deck-grid" class="section-title">{draft.decks.length} deck{draft.decks.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingDecks = true)}>
+            <Icon name="plus" size={16} /> New deck
+          </button>
+        </div>
+        {#if draft.decks.length === 0}
+          <p class="empty">No decks yet. A deck changes how a run starts.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.decks as deck, i (deck.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {deck.name}" onclick={() => focusItem("deck", i)}></button>
+                  <div aria-hidden="true">
+                    <DeckCard {deck} mod={draft} artUrl={art[deck.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("decks", i)}<p class="field-error" role="alert">{itemError("decks", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "vouchers"}
+      <section aria-labelledby="voucher-grid">
+        <div class="section-head">
+          <h3 id="voucher-grid" class="section-title">{draft.vouchers.length} voucher{draft.vouchers.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingVouchers = true)}>
+            <Icon name="plus" size={16} /> New voucher
+          </button>
+        </div>
+        {#if draft.vouchers.length === 0}
+          <p class="empty">No vouchers yet. A voucher is bought once and changes the run.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.vouchers as voucher, i (voucher.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {voucher.name}" onclick={() => focusItem("voucher", i)}></button>
+                  <div aria-hidden="true">
+                    <VoucherCard {voucher} mod={draft} artUrl={art[voucher.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("vouchers", i)}<p class="field-error" role="alert">{itemError("vouchers", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "challenges"}
+      <section aria-labelledby="challenge-grid">
+        <div class="section-head">
+          <h3 id="challenge-grid" class="section-title">{draft.challenges.length} challenge{draft.challenges.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingChallenges = true)}>
+            <Icon name="plus" size={16} /> New challenge
+          </button>
+        </div>
+        {#if draft.challenges.length === 0}
+          <p class="empty">No challenges yet. A challenge is a run with its own rules.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.challenges as challenge, i (challenge.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {challenge.name}" onclick={() => focusItem("challenge", i)}></button>
+                  <div aria-hidden="true">
+                    <ChallengeCard {challenge} mod={draft} compact />
+                  </div>
+                </div>
+                {#if itemError("challenges", i)}<p class="field-error" role="alert">{itemError("challenges", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "tags"}
+      <section aria-labelledby="tag-grid">
+        <div class="section-head">
+          <h3 id="tag-grid" class="section-title">{draft.tags.length} tag{draft.tags.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingTags = true)}>
+            <Icon name="plus" size={16} /> New tag
+          </button>
+        </div>
+        {#if draft.tags.length === 0}
+          <p class="empty">No tags yet. A tag pays out as soon as you take it.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.tags as tag, i (tag.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {tag.name}" onclick={() => focusItem("tag", i)}></button>
+                  <div aria-hidden="true">
+                    <TagCard {tag} mod={draft} artUrl={art[tag.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("tags", i)}<p class="field-error" role="alert">{itemError("tags", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "blinds"}
+      <section aria-labelledby="blind-grid">
+        <div class="section-head">
+          <h3 id="blind-grid" class="section-title">{draft.blinds.length} blind{draft.blinds.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingBlinds = true)}>
+            <Icon name="plus" size={16} /> New blind
+          </button>
+        </div>
+        {#if draft.blinds.length === 0}
+          <p class="empty">No blinds yet. A boss blind debuffs the round.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.blinds as blind, i (blind.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {blind.name}" onclick={() => focusItem("blind", i)}></button>
+                  <div aria-hidden="true">
+                    <BlindCard {blind} artUrl={art[blind.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("blinds", i)}<p class="field-error" role="alert">{itemError("blinds", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "boosters"}
+      <section aria-labelledby="booster-grid">
+        <div class="section-head">
+          <h3 id="booster-grid" class="section-title">{draft.boosters.length} pack{draft.boosters.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingBoosters = true)}>
+            <Icon name="plus" size={16} /> New pack
+          </button>
+        </div>
+        {#if draft.boosters.length === 0}
+          <p class="empty">No packs yet. A booster pack offers a few cards to pick from.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.boosters as booster, i (booster.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {booster.name}" onclick={() => focusItem("booster", i)}></button>
+                  <div aria-hidden="true">
+                    <BoosterCard {booster} mod={draft} artUrl={art[booster.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("boosters", i)}<p class="field-error" role="alert">{itemError("boosters", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "enhancements"}
+      <section aria-labelledby="enhancement-grid">
+        <div class="section-head">
+          <h3 id="enhancement-grid" class="section-title">{draft.enhancements.length} enhancement{draft.enhancements.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingEnhancements = true)}>
+            <Icon name="plus" size={16} /> New enhancement
+          </button>
+        </div>
+        {#if draft.enhancements.length === 0}
+          <p class="empty">No enhancements yet. An enhancement changes a playing card.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.enhancements as card, i (card.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {card.name}" onclick={() => focusItem("enhancement", i)}></button>
+                  <div aria-hidden="true">
+                    <EnhancementCard {card} artUrl={art[card.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("enhancements", i)}<p class="field-error" role="alert">{itemError("enhancements", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "seals"}
+      <section aria-labelledby="seal-grid">
+        <div class="section-head">
+          <h3 id="seal-grid" class="section-title">{draft.seals.length} seal{draft.seals.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingSeals = true)}>
+            <Icon name="plus" size={16} /> New seal
+          </button>
+        </div>
+        {#if draft.seals.length === 0}
+          <p class="empty">No seals yet. A seal adds an effect to a playing card.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.seals as seal, i (seal.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {seal.name}" onclick={() => focusItem("seal", i)}></button>
+                  <div aria-hidden="true">
+                    <SealCard {seal} artUrl={art[seal.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("seals", i)}<p class="field-error" role="alert">{itemError("seals", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "editions"}
+      <section aria-labelledby="edition-grid">
+        <div class="section-head">
+          <h3 id="edition-grid" class="section-title">{draft.editions.length} edition{draft.editions.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingEditions = true)}>
+            <Icon name="plus" size={16} /> New edition
+          </button>
+        </div>
+        {#if draft.editions.length === 0}
+          <p class="empty">No editions yet. An edition is a shader and a scoring bonus.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.editions as edition, i (edition.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {edition.name}" onclick={() => focusItem("edition", i)}></button>
+                  <div aria-hidden="true">
+                    <EditionCard {edition} compact />
+                  </div>
+                </div>
+                {#if itemError("editions", i)}<p class="field-error" role="alert">{itemError("editions", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "suits"}
+      <section aria-labelledby="suit-grid">
+        <div class="section-head">
+          <h3 id="suit-grid" class="section-title">{draft.suits.length} suit{draft.suits.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingSuits = true)}>
+            <Icon name="plus" size={16} /> New suit
+          </button>
+        </div>
+        {#if draft.suits.length === 0}
+          <p class="empty">No suits yet. A suit is a colour and a glyph, and the mod draws the faces.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.suits as suit, i (suit.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {suit.name}" onclick={() => focusItem("suit", i)}></button>
+                  <div aria-hidden="true">
+                    <SuitCard {suit} iconUrl={art[suit.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("suits", i)}<p class="field-error" role="alert">{itemError("suits", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+      <section aria-labelledby="rank-grid">
+        <div class="section-head">
+          <h3 id="rank-grid" class="section-title">{draft.ranks.length} rank{draft.ranks.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={() => (pickingRanks = true)}>
+            <Icon name="plus" size={16} /> New rank
+          </button>
+        </div>
+        {#if draft.ranks.length === 0}
+          <p class="empty">No ranks yet. A rank sits in the straight after another rank.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.ranks as rank, i (rank.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {rank.name}" onclick={() => focusItem("rank", i)}></button>
+                  <div aria-hidden="true">
+                    <RankCard {rank} compact />
+                  </div>
+                </div>
+                {#if itemError("ranks", i)}<p class="field-error" role="alert">{itemError("ranks", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "sounds"}
+      <section aria-labelledby="sound-grid">
+        <div class="section-head">
+          <h3 id="sound-grid" class="section-title">{draft.sounds.length} sound{draft.sounds.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={addSound}>
+            <Icon name="plus" size={16} /> New sound
+          </button>
+        </div>
+        {#if draft.sounds.length === 0}
+          <p class="empty">No sounds yet. Replace a game sound, or add music for the shop, a boss, or the menu.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.sounds as sound, i (sound.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {sound.name}" onclick={() => focusItem("sound", i)}></button>
+                  <div aria-hidden="true">
+                    <SoundCard {sound} compact />
+                  </div>
+                </div>
+                {#if itemError("sounds", i)}<p class="field-error" role="alert">{itemError("sounds", i)}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else if section === "textures"}
+      <section aria-labelledby="texture-grid">
+        <div class="section-head">
+          <h3 id="texture-grid" class="section-title">{draft.textures.length} texture{draft.textures.length === 1 ? "" : "s"}</h3>
+          <button type="button" class="btn red sm" onclick={addTexture}>
+            <Icon name="plus" size={16} /> New texture
+          </button>
+        </div>
+        {#if draft.textures.length === 0}
+          <p class="empty">No texture patches yet. Pick a cell on a game atlas and replace that sprite.</p>
+        {:else}
+          <ul class="joker-grid">
+            {#each draft.textures as patch, i (patch.key)}
+              <li>
+                <div class="slot">
+                  <button type="button" class="hit" aria-label="Edit {patch.atlas} {patch.x}, {patch.y}" onclick={() => focusItem("texture", i)}></button>
+                  <div aria-hidden="true">
+                    <TextureCard {patch} artUrl={art[patch.key] ?? null} compact />
+                  </div>
+                </div>
+                {#if itemError("textures", i)}<p class="field-error" role="alert">{itemError("textures", i)}</p>{/if}
               </li>
             {/each}
           </ul>
@@ -739,6 +1731,106 @@
   </div>
 {/if}
 
+{#if pickingDecks}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingDecks = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-deck-title" use:modal={{ onclose: () => (pickingDecks = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-deck-title">New deck</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingDecks = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addDeck(null)}>
+          <strong>Blank</strong>
+          <span>An empty deck you fill in yourself</span>
+        </button>
+        {#each deckTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addDeck(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingVouchers}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingVouchers = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-voucher-title" use:modal={{ onclose: () => (pickingVouchers = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-voucher-title">New voucher</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingVouchers = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addVoucher(null)}>
+          <strong>Blank</strong>
+          <span>An empty voucher you fill in yourself</span>
+        </button>
+        {#each voucherTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addVoucher(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingChallenges}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingChallenges = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-challenge-title" use:modal={{ onclose: () => (pickingChallenges = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-challenge-title">New challenge</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingChallenges = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addChallenge(null)}>
+          <strong>Blank</strong>
+          <span>An empty challenge you fill in yourself</span>
+        </button>
+        {#each challengeTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addChallenge(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingTags}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingTags = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-tag-title" use:modal={{ onclose: () => (pickingTags = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-tag-title">New tag</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingTags = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addTag(null)}>
+          <strong>Blank</strong>
+          <span>An empty tag you fill in yourself</span>
+        </button>
+        {#each tagTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addTag(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if pickingCards}
   <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingCards = false) }}>
     <div
@@ -761,6 +1853,181 @@
         </button>
         {#each cardTemplates as template (template.id)}
           <button type="button" class="choice" onclick={() => addCard(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingBlinds}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingBlinds = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-blind-title" use:modal={{ onclose: () => (pickingBlinds = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-blind-title">New blind</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingBlinds = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addBlind(null)}>
+          <strong>Blank</strong>
+          <span>An empty boss blind you fill in yourself</span>
+        </button>
+        {#each blindTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addBlind(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingBoosters}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingBoosters = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-booster-title" use:modal={{ onclose: () => (pickingBoosters = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-booster-title">New pack</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingBoosters = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addBooster(null)}>
+          <strong>Blank</strong>
+          <span>An empty booster pack you fill in yourself</span>
+        </button>
+        {#each boosterTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addBooster(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingEnhancements}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingEnhancements = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-enhancement-title" use:modal={{ onclose: () => (pickingEnhancements = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-enhancement-title">New enhancement</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingEnhancements = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addEnhancement(null)}>
+          <strong>Blank</strong>
+          <span>An empty enhancement you fill in yourself</span>
+        </button>
+        {#each enhancementTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addEnhancement(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingSeals}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingSeals = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-seal-title" use:modal={{ onclose: () => (pickingSeals = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-seal-title">New seal</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingSeals = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addSeal(null)}>
+          <strong>Blank</strong>
+          <span>An empty seal you fill in yourself</span>
+        </button>
+        {#each sealTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addSeal(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingEditions}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingEditions = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-edition-title" use:modal={{ onclose: () => (pickingEditions = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-edition-title">New edition</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingEditions = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addEdition(null)}>
+          <strong>Blank</strong>
+          <span>An empty edition you fill in yourself</span>
+        </button>
+        {#each editionTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addEdition(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingSuits}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingSuits = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-suit-title" use:modal={{ onclose: () => (pickingSuits = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-suit-title">New suit</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingSuits = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addSuit(null)}>
+          <strong>Blank</strong>
+          <span>An empty suit you fill in yourself</span>
+        </button>
+        {#each suitTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addSuit(template.id)}>
+            <strong>{template.name}</strong>
+            <span>{template.blurb}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pickingRanks}
+  <div class="modal-backdrop" role="presentation" use:backdropClose={{ onclose: () => (pickingRanks = false) }}>
+    <div class="modal-sheet picker" role="dialog" aria-modal="true" aria-labelledby="new-rank-title" use:modal={{ onclose: () => (pickingRanks = false) }}>
+      <header class="dialog-head">
+        <h2 id="new-rank-title">New rank</h2>
+        <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={() => (pickingRanks = false)}>
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-autofocus onclick={() => addRank(null)}>
+          <strong>Blank</strong>
+          <span>An empty rank you fill in yourself</span>
+        </button>
+        {#each rankTemplates as template (template.id)}
+          <button type="button" class="choice" onclick={() => addRank(template.id)}>
             <strong>{template.name}</strong>
             <span>{template.blurb}</span>
           </button>

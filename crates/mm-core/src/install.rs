@@ -103,6 +103,30 @@ fn unique_tmp_path(mods_dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
     ))
 }
 
+/// Create a directory under `.mm-tmp`, retrying while a concurrent install's
+/// `cleanup_empty_tmp_root` removes the (still empty) `.mm-tmp` parent. Without
+/// the retry, `create_dir_all` can see `.mm-tmp` exist, then vanish before its
+/// `is_dir` check, and fail with `AlreadyExists`.
+fn create_tmp_dir(dir: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for _ in 0..20 {
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                last = Some(e);
+                std::thread::yield_now();
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("could not create temp folder")))
+}
+
 fn cleanup_empty_tmp_root(mods_dir: &Path) {
     // Non-recursive remove_dir succeeds only when no other concurrent install uses .mm-tmp.
     let _ = std::fs::remove_dir(mods_dir.join(".mm-tmp"));
@@ -472,10 +496,9 @@ fn install_zip_from_reader<R: Read + Seek>(
 ) -> Result<PathBuf> {
     let target = validate_mod_folder(mods_dir, folder)?;
     std::fs::create_dir_all(mods_dir)?;
-    std::fs::create_dir_all(mods_dir.join(".mm-tmp"))?;
     let tmp = unique_tmp_path(mods_dir, "extract-", "");
     let backup = unique_tmp_path(mods_dir, "bak-", "");
-    std::fs::create_dir_all(&tmp)?;
+    create_tmp_dir(&tmp)?;
     let result = (|| {
         extract_zip_reader(reader, &tmp)?;
         let root = mod_root(&tmp)?;

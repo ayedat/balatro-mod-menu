@@ -22,6 +22,7 @@ import type {
   CreatorInstall,
   CreatorMod,
   CreatorStatus,
+  AtlasInfo,
   RestoreOptions,
   RestoreReport,
   Settings,
@@ -201,10 +202,15 @@ export const api = {
   creatorList: () => call<CreatorMod[]>("creator_list"),
   creatorSave: (mod: CreatorMod) => call<CreatorMod>("creator_save", { mod }),
   creatorDelete: (id: string) => call<void>("creator_delete", { id }),
-  // jokerKey is the art key of a joker or a consumable. The command name stays.
+  // jokerKey is the art key of a joker, consumable, deck, voucher, tag, blind, booster, enhancement, seal, suit icon, or texture patch. The command name stays. Editions have no art.
   creatorSetArt: (id: string, jokerKey: string, png1x: string, png2x: string) =>
     call<void>("creator_set_art", { id, jokerKey, png1x, png2x }),
   creatorGetArt: (id: string, jokerKey: string) => call<string | null>("creator_get_art", { id, jokerKey }),
+  creatorSetSound: (id: string, key: string, data: string, ext: "ogg" | "wav") =>
+    call<void>("creator_set_sound", { id, key, data, ext }),
+  creatorGetSound: (id: string, key: string) => call<string | null>("creator_get_sound", { id, key }),
+  creatorListAtlases: () => call<AtlasInfo[]>("creator_list_atlases", {}),
+  creatorAtlasImage: (key: string) => call<string>("creator_atlas_image", { key }),
   creatorBuild: (mod: CreatorMod) => call<CreatorBuild>("creator_build", { mod }),
   creatorInstall: (id: string) => call<CreatorInstall>("creator_install", { id }),
   creatorUninstall: (id: string) => call<void>("creator_uninstall", { id }),

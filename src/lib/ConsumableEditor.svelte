@@ -5,9 +5,10 @@
   import ConsumableCard from "./ConsumableCard.svelte";
   import Icon from "./Icon.svelte";
   import { TAG_HELP, VANILLA_SETS, actionNeedsSelection, describeConsumable, type FieldError } from "./creator";
-  import type { Action, CustomConsumable, CustomConsumableType } from "./types";
+  import type { Action, CreatorMod, CustomConsumable, CustomConsumableType } from "./types";
 
   interface Props {
+    mod: CreatorMod;
     modId: string;
     index: number;
     card: CustomConsumable;
@@ -16,15 +17,16 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onsave: () => Promise<boolean>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
   }
 
-  let { modId, index, card, types, artUrl, fieldError, ondirty, onart, onrename, onremove, onback }: Props = $props();
+  let { mod, modId, index, card, types, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
 
   let confirming = $state(false);
-  const lines = $derived(card.description_auto ? describeConsumable(card) : card.description);
+  const lines = $derived(card.description_auto ? describeConsumable(card, mod) : card.description);
 
   function err(suffix: string): string | null {
     if (!fieldError?.field.startsWith(`consumables[${index}]`)) return null;
@@ -45,7 +47,7 @@
   const selectionBlocked = $derived(card.select.max < 1 && card.actions.some((action) => actionNeedsSelection(action)));
 
   function touch() {
-    if (card.description_auto) card.description = describeConsumable(card);
+    if (card.description_auto) card.description = describeConsumable(card, mod);
     ondirty();
   }
 
@@ -68,9 +70,9 @@
   function setAuto(on: boolean) {
     if (on) {
       card.description_auto = true;
-      card.description = describeConsumable(card);
+      card.description = describeConsumable(card, mod);
     } else {
-      if (card.description_auto) card.description = describeConsumable(card);
+      if (card.description_auto) card.description = describeConsumable(card, mod);
       card.description_auto = false;
     }
     ondirty();
@@ -87,7 +89,7 @@
 
   <div class="layout">
     <div class="preview">
-      <ConsumableCard {card} {types} {artUrl} />
+      <ConsumableCard {card} {mod} {types} {artUrl} />
     </div>
     <div class="form">
       <section class="section-card" aria-labelledby="card-basics-{index}">
@@ -120,7 +122,7 @@
                 ondirty();
               }}
             />
-            <span class="hint" id="card-key-hint">Unique across this mod's jokers and cards.</span>
+            <span class="hint" id="card-key-hint">Unique across this mod's items.</span>
             {#if keyError}<span class="field-error" role="alert">{keyError}</span>{/if}
           </label>
           <label class="field">
@@ -166,7 +168,7 @@
       <section class="section-card" aria-labelledby="card-art-{index}">
         <h3 id="card-art-{index}" class="section-title">Art</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
-        <ArtEditor {modId} item={card} {artUrl} {onart} {ondirty} />
+        <ArtEditor {modId} item={card} {artUrl} {onart} {ondirty} {onsave} />
       </section>
 
       <section class="section-card" aria-labelledby="card-select-{index}">
@@ -210,7 +212,7 @@
       <section class="section-card" aria-labelledby="card-actions-{index}">
         <h3 id="card-actions-{index}" class="section-title">Actions</h3>
         {#if actionsError}<p class="field-error" role="alert">{actionsError}</p>{/if}
-        <ActionBuilder actions={card.actions} selectMax={card.select.max} {types} onchange={setActions} />
+        <ActionBuilder actions={card.actions} selectMax={card.select.max} {types} {mod} onchange={setActions} />
       </section>
 
       <section class="section-card" aria-labelledby="card-desc-{index}">

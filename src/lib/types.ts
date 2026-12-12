@@ -333,6 +333,19 @@ export interface CreatorMod {
   rarities: CustomRarity[];
   consumable_types: CustomConsumableType[];
   consumables: CustomConsumable[];
+  decks: Deck[];
+  vouchers: Voucher[];
+  challenges: Challenge[];
+  tags: Tag[];
+  blinds: Blind[];
+  boosters: Booster[];
+  enhancements: Enhancement[];
+  seals: Seal[];
+  editions: Edition[];
+  suits: CustomSuit[];
+  ranks: CustomRank[];
+  sounds: SoundAsset[];
+  textures: TexturePatch[];
   created_at: number;
   updated_at: number;
 }
@@ -377,14 +390,12 @@ export interface CustomJoker {
   stored: StoredCounters;
 }
 
-export type Enhancement = "bonus" | "mult" | "wild" | "glass" | "steel" | "stone" | "gold" | "lucky";
-
 export type Action =
-  | { kind: "enhance"; enhancement: Enhancement }
+  | { kind: "enhance"; enhancement: ItemRef }
   | { kind: "set_suit"; suit: "Spades" | "Hearts" | "Clubs" | "Diamonds" }
   | { kind: "rank_up"; amount: number }
-  | { kind: "add_seal"; seal: "Gold" | "Red" | "Blue" | "Purple" }
-  | { kind: "add_edition"; edition: "foil" | "holo" | "polychrome"; target: "selected" | "random_joker" }
+  | { kind: "add_seal"; seal: ItemRef }
+  | { kind: "add_edition"; edition: ItemRef; target: "selected" | "random_joker" }
   | { kind: "destroy_selected" }
   | { kind: "copy_selected"; copies: number }
   | { kind: "money"; amount: number }
@@ -403,6 +414,276 @@ export interface CustomConsumable {
   has_art: boolean;
   select: { min: number; max: number };
   actions: Action[];
+}
+
+export type SuitName = "Spades" | "Hearts" | "Clubs" | "Diamonds";
+
+export interface ItemRef {
+  source: "vanilla" | "mod";
+  key: string;
+}
+
+export interface DeckStart {
+  dollars: number;
+  hands: number;
+  discards: number;
+  hand_size: number;
+  joker_slots: number;
+  consumable_slots: number;
+  /** Vanilla suit names, or bare keys of suits in this mod. Null keeps every suit in the pool. */
+  suits: string[] | null;
+  /** Vanilla ranks are 2..14. Strings are bare keys of ranks in this mod. Null keeps every rank in the pool. */
+  ranks: (number | string)[] | null;
+  enhancement: ItemRef | null;
+  jokers: ItemRef[];
+  consumables: ItemRef[];
+  vouchers: ItemRef[];
+}
+
+export interface Deck {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  start: DeckStart;
+}
+
+export type VoucherSlot = "hand_size" | "hands" | "discards" | "joker_slots" | "consumable_slots" | "shop_slots";
+
+export type VoucherEffect =
+  | { kind: VoucherSlot; amount: number }
+  | { kind: "dollars"; amount: number }
+  | { kind: "interest_cap"; amount: number }
+  | { kind: "reroll_discount"; amount: number }
+  | { kind: "shop_discount"; percent: number };
+
+export interface Voucher {
+  key: string;
+  name: string;
+  cost: number;
+  requires: ItemRef | null;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  effects: VoucherEffect[];
+}
+
+export interface ChallengeRule {
+  id: string;
+}
+
+export interface ChallengeModifiers {
+  dollars: number | null;
+  hands: number | null;
+  discards: number | null;
+  hand_size: number | null;
+  joker_slots: number | null;
+  consumable_slots: number | null;
+  reroll_cost: number | null;
+}
+
+export type ChallengeEdition = "foil" | "holo" | "polychrome" | "negative";
+
+export interface ChallengeJoker {
+  item: ItemRef;
+  eternal: boolean;
+  edition: ChallengeEdition | null;
+}
+
+export interface Challenge {
+  key: string;
+  name: string;
+  deck: ItemRef;
+  rules: ChallengeRule[];
+  modifiers: ChallengeModifiers;
+  jokers: ChallengeJoker[];
+  consumables: ItemRef[];
+  vouchers: ItemRef[];
+  banned: {
+    jokers: ItemRef[];
+    consumables: ItemRef[];
+    vouchers: ItemRef[];
+    tags: ItemRef[];
+    blinds: ItemRef[];
+  };
+  suits: string[] | null;
+  ranks: (number | string)[] | null;
+}
+
+export type PoolMode = "always" | "deck_only";
+
+export interface CustomSuit {
+  key: string;
+  name: string;
+  glyph: string;
+  lc_colour: string;
+  hc_colour: string;
+  has_icon: boolean;
+  in_pool: PoolMode;
+}
+
+export interface CustomRank {
+  key: string;
+  name: string;
+  shorthand: string;
+  nominal: number;
+  face: boolean;
+  /** Vanilla 2..14, or another rank's bare key. Straights walk `next`, so this is the rank that points at this one. */
+  after: number | string;
+  straight_edge: boolean;
+  in_pool: PoolMode;
+}
+
+export type SoundKind = "replace" | "music";
+
+export type MusicWhen = "always" | "shop" | "boss" | "booster" | "main_menu";
+
+export interface SoundAsset {
+  key: string;
+  name: string;
+  kind: SoundKind;
+  replaces: string | null;
+  when: MusicWhen | null;
+  volume: number;
+  pitch: number;
+  has_file: boolean;
+}
+
+export interface TexturePatch {
+  key: string;
+  atlas: string;
+  x: number;
+  y: number;
+  has_art: boolean;
+}
+
+export interface AtlasInfo {
+  key: string;
+  path: string;
+  px: number;
+  py: number;
+  cols: number;
+  rows: number;
+}
+
+export type TagReward =
+  | { kind: "dollars"; amount: number }
+  | { kind: "booster"; pack: ItemRef }
+  | { kind: "create"; item: ItemRef | null; set: "Joker" | "Tarot" | "Planet" | "Spectral" | string; rarity?: 1 | 2 | 3 | 4 | string }
+  | { kind: "free_reroll"; count: number };
+
+export interface Tag {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  min_ante: number;
+  reward: TagReward;
+}
+
+export interface BlindBoss {
+  min_ante: number;
+  max_ante: number | null;
+  showdown: boolean;
+}
+
+export type BlindDebuff =
+  | { kind: "suit"; suit: SuitName }
+  | { kind: "face" }
+  | { kind: "ranks"; ranks: number[] }
+  | { kind: "hand_types"; hands: PokerHand[]; mode: "banned" | "only" }
+  | { kind: "max_cards"; n: number }
+  | { kind: "min_cards"; n: number }
+  | { kind: "hand_size"; delta: number }
+  | { kind: "lose_dollars_per_card"; amount: number }
+  | { kind: "halve_base" };
+
+export interface Blind {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  boss: BlindBoss;
+  chips_mult: number;
+  dollars: number;
+  colour: string;
+  debuffs: BlindDebuff[];
+}
+
+export interface BoosterContents {
+  set: "Joker" | "Tarot" | "Planet" | "Spectral" | "Playing" | string;
+  only_mod: boolean;
+}
+
+export interface Booster {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  cost: number;
+  weight: number;
+  size: number;
+  choose: number;
+  contents: BoosterContents;
+  draw_hand: boolean;
+  colour: string;
+}
+
+export interface Enhancement {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  replace_base: boolean;
+  no_rank: boolean;
+  no_suit: boolean;
+  always_scores: boolean;
+  scored: Effect[];
+  held: Effect[];
+  destroy_chance: number | null;
+  weight: number;
+}
+
+export interface Seal {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  badge_colour: string;
+  scored: Effect[];
+  end_of_round_held: Effect[];
+  on_discard: { create: "Tarot" | "Planet" | "Spectral" | null };
+  weight: number;
+}
+
+export type EditionLook = "foil" | "holo" | "polychrome" | "negative" | "none";
+
+export interface Edition {
+  key: string;
+  name: string;
+  description: string[];
+  description_auto: boolean;
+  look: EditionLook;
+  chips: number;
+  mult: number;
+  xmult: number;
+  extra_slot: boolean;
+  weight: number;
+  in_shop: boolean;
+  extra_cost: number;
 }
 
 export interface Rule {
