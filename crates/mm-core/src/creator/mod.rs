@@ -4225,7 +4225,7 @@ SMODS = {
 function ease_dollars(n) eased = eased + n end
 function change_shop_size(n) shop_delta = n end
 function Event(t) return t end
-function Card() return {} end
+Card = setmetatable({}, { __call = function(cls) return setmetatable({}, { __index = cls }) end })
 Card.apply_to_run = function() voucher_applied = true end
 local enhanced = nil
 G = {
