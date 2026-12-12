@@ -124,11 +124,10 @@
   async function create(e: SubmitEvent) {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || creating) return;
+    if (!trimmed || creating || app.busy["profile"]) return;
     creating = true;
     try {
-      await app.createProfile(trimmed);
-      closeMenu(true);
+      if (await app.createProfile(trimmed)) closeMenu(true);
     } finally {
       creating = false;
     }
@@ -226,7 +225,7 @@
             disabled={creating}
           />
           <div class="form-actions">
-            <button type="submit" class="btn blue sm" disabled={!name.trim() || creating}>
+            <button type="submit" class="btn blue sm" disabled={!name.trim() || creating || busy}>
               {creating ? "Creating..." : "Create"}
             </button>
             <button

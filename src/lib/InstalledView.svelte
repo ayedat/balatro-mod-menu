@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { api } from "./api";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
@@ -27,14 +27,16 @@
   let linkInput = $state<HTMLInputElement | null>(null);
 
   const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
-  const linkBusy = $derived(!!app.busy[link.trim()]);
+  const linkTrimmed = $derived(link.trim());
+  const linkBusy = $derived(!!app.busy[linkTrimmed]);
   const hasModsDir = $derived(!!app.status?.paths.mods_dir);
-  const linkLooksOff = $derived(link.trim().length > 0 && !/^https?:\/\//i.test(link.trim()));
+  const linkLooksOff = $derived(linkTrimmed.length > 0 && !/^https?:\/\//i.test(linkTrimmed));
 
   async function addLink(e: SubmitEvent) {
     e.preventDefault();
-    const url = link.trim();
-    if (url && (await app.installFromUrl(url))) link = "";
+    const url = linkTrimmed;
+    if (!url || linkBusy) return;
+    if (await app.installFromUrl(url)) link = "";
   }
 
   const rows = $derived(
@@ -89,6 +91,91 @@
 
   const updateBusy = $derived(app.updates.some((u) => !!u.marker && !!app.busy[u.marker.id]));
 
+  // Virtualize large installed lists. Row gap matches `ul { gap: var(--space-2) }` (8px).
+  const VIRTUAL_THRESHOLD = 60;
+  const ROW_GAP = 8;
+  const OVERSCAN = 6;
+  const DEFAULT_ROW_HEIGHT = 72;
+
+  const virtualized = $derived(visible.length > VIRTUAL_THRESHOLD);
+  let listEl = $state<HTMLUListElement>();
+  let viewTop = $state(0);
+  let viewBottom = $state(typeof window !== "undefined" ? window.innerHeight : 900);
+  let rowHeight = $state(DEFAULT_ROW_HEIGHT);
+
+  const stride = $derived(rowHeight + ROW_GAP);
+  const viewportH = $derived(Math.max(1, viewBottom - viewTop));
+  const clampedTop = $derived(
+    Math.min(viewTop, Math.max(0, visible.length * stride - viewportH)),
+  );
+  const endIdx = $derived(
+    visible.length === 0
+      ? -1
+      : virtualized
+        ? Math.min(visible.length - 1, Math.ceil((clampedTop + viewportH) / stride) + OVERSCAN)
+        : visible.length - 1,
+  );
+  const startIdx = $derived(
+    !virtualized || endIdx < 0
+      ? 0
+      : Math.min(endIdx, Math.max(0, Math.floor(clampedTop / stride) - OVERSCAN)),
+  );
+  const visibleRows = $derived(virtualized ? visible.slice(startIdx, endIdx + 1) : visible);
+  const topPad = $derived(virtualized ? startIdx * stride : 0);
+  const bottomPad = $derived(
+    virtualized && endIdx < visible.length - 1 ? (visible.length - 1 - endIdx) * stride : 0,
+  );
+
+  let prevFilterKey = "";
+  $effect(() => {
+    const key = `${query}\0${filter}`;
+    if (prevFilterKey && prevFilterKey !== key) {
+      viewTop = 0;
+      viewBottom = typeof window !== "undefined" ? window.innerHeight : 900;
+      if (typeof window !== "undefined" && window.scrollY > 0) window.scrollTo(0, 0);
+    }
+    prevFilterKey = key;
+  });
+
+  $effect(() => {
+    const el = listEl;
+    if (!el || !virtualized) return;
+
+    let raf = 0;
+    const syncViewport = () => {
+      raf = 0;
+      const rect = el.getBoundingClientRect();
+      const nextTop = Math.max(0, -rect.top);
+      const nextBottom = Math.max(0, window.innerHeight - rect.top);
+      const curTop = untrack(() => viewTop);
+      const curBottom = untrack(() => viewBottom);
+      if (Math.abs(nextTop - curTop) >= 1 || Math.abs(nextBottom - curBottom) >= 1) {
+        viewTop = nextTop;
+        viewBottom = nextBottom;
+      }
+    };
+    const onScrollOrResize = () => {
+      if (!raf) raf = requestAnimationFrame(syncViewport);
+    };
+
+    const first = el.firstElementChild as HTMLElement | null;
+    if (first) {
+      const h = first.getBoundingClientRect().height;
+      if (h > 20 && Math.abs(h - untrack(() => rowHeight)) > 1) {
+        rowHeight = Math.round(h);
+      }
+    }
+    syncViewport();
+
+    window.addEventListener("scroll", onScrollOrResize, { passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize);
+      window.removeEventListener("resize", onScrollOrResize);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  });
+
   /** Focus Cancel, then return focus to the control that opened the confirm. */
   function confirmFocus(node: HTMLElement) {
     const root = node.closest("li");
@@ -129,7 +216,7 @@
         {#if app.updatingAll}<span class="spinner" aria-hidden="true"></span>Updating…{:else}<Icon name="download" size={15} />Update all ({app.updates.length}){/if}
       </button>
     {/if}
-    <button type="button" class="btn ghost" onclick={() => api.openModsFolder()}>
+    <button type="button" class="btn ghost" onclick={() => api.openModsFolder().catch((e) => app.toastError(e))}>
       <Icon name="folder-open" size={15} />Open mods folder
     </button>
   </div>
@@ -241,8 +328,12 @@
       onaction={clearFilters}
     />
   {:else}
-    <ul>
-      {#each visible as r (r.i.folder)}
+    <ul
+      bind:this={listEl}
+      style:padding-top={topPad ? `${topPad}px` : undefined}
+      style:padding-bottom={bottomPad ? `${bottomPad}px` : undefined}
+    >
+      {#each visibleRows as r (r.i.folder)}
         {@const busyUpdate = !!r.entry && !!app.busy[r.entry.id]}
         {@const busyRemove = !!app.busy[r.i.folder]}
         {@const rowBusy = busyUpdate || busyRemove}
@@ -530,6 +621,7 @@
     border-radius: var(--radius-md);
     padding: 10px 14px;
     box-shadow: var(--shadow-card);
+    contain: layout style;
     transition:
       border-color var(--dur-fast) var(--ease-out),
       background-color var(--dur-fast) var(--ease-out);

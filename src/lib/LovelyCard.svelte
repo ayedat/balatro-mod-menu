@@ -9,6 +9,11 @@
   const st = $derived(app.status?.lovely);
   let confirmRemove = $state(false);
   let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => () => {
+    if (copiedTimer) clearTimeout(copiedTimer);
+  });
 
   const tone = $derived<"nogame" | "missing" | "update" | "ok">(app.lovely);
 
@@ -20,7 +25,11 @@
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
-      setTimeout(() => (copied = false), 2000);
+      if (copiedTimer) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        copied = false;
+        copiedTimer = null;
+      }, 2000);
     } catch {
       app.toast("Couldn't copy automatically — select the command and copy it manually.", "err");
     }

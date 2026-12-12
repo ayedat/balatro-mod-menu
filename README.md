@@ -117,23 +117,6 @@ cargo run -p mm-core --bin build-index -- --bmi <path-to-balatro-mod-index-check
 pnpm dev                # then open http://localhost:1420
 ```
 
-## Releases
-
-Releases are built by the **release** workflow, which can be started from the Actions tab or by pushing a `v*` tag. It produces installers for Windows, macOS and Linux and attaches them to a draft GitHub release. The in-app updater only sees published releases, so a draft has to be published before users receive it.
-
-### Signing
-
-Update bundles are signed, and the app verifies them against the public key in `src-tauri/tauri.conf.json`. The workflow reads the matching private key from these repository secrets:
-
-| Secret | Purpose |
-| --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | Private key used to sign update bundles (required) |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for that key, if it has one |
-
-### Mod index
-
-The **build mod index** workflow rebuilds `index.json` every 6 hours. The repository must be public so the app can download it. The default workflow token allows about 1,000 GitHub API calls per hour. To refresh more mods per run, add a personal access token with no scopes as the `INDEX_TOKEN` secret.
-
 ## Contributing
 
 Issues and pull requests are welcome. Before opening a pull request, please run:

@@ -4,6 +4,7 @@
   //   balatro-mod-menu://link/<url-encoded github or zip link>
   //   balatro-mod-menu://pack/<share code>
   import { api } from "./api";
+  import { parseDeepLink } from "./deeplink";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { backdropClose, modal } from "./modal";
@@ -12,7 +13,7 @@
   import Thumb from "./Thumb.svelte";
   import type { ModEntry, Modpack } from "./types";
 
-  let { url, onclose }: { url: string; onclose: () => void } = $props();
+  let { url, queued = 0, onclose }: { url: string; queued?: number; onclose: () => void } = $props();
 
   const titleId = "deep-link-dialog-title";
 
@@ -29,48 +30,44 @@
   $effect(() => {
     const raw = url;
     const seq = ++parseSeq;
+    let cancelled = false;
     ask = null;
-    parse(raw).then((result) => {
-      if (seq === parseSeq) ask = result;
-    });
+    parse(raw)
+      .then((result) => {
+        if (!cancelled && seq === parseSeq) ask = result;
+      })
+      .catch((e) => {
+        if (!cancelled && seq === parseSeq) ask = { kind: "bad", why: formatError(e).message };
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   async function parse(raw: string): Promise<Ask> {
-    const rest = raw.replace(/^balatro-mod-menu:\/\/?/i, "");
-    const [action, ...more] = rest.split("/");
-    let arg = "";
-    try {
-      arg = decodeURIComponent(more.join("/")).replace(/\/+$/, "");
-    } catch {
-      return { kind: "bad", why: "This link contains malformed encoding and couldn't be read." };
-    }
-
-    if (action === "install" && arg) {
+    const parsed = parseDeepLink(raw);
+    if (parsed.kind === "bad") return parsed;
+    if (parsed.kind === "link") return parsed;
+    if (parsed.kind === "mod") {
       if (!app.index) await app.loadIndex();
-      const m = app.byId.get(arg);
+      if (!app.index) {
+        return {
+          kind: "bad",
+          why: app.indexError
+            ? `Couldn't load the mod list: ${app.indexError}`
+            : "The mod list isn't loaded yet.",
+        };
+      }
+      const m = app.byId.get(parsed.id);
       return m
         ? { kind: "mod", mod: m }
-        : { kind: "bad", why: `Couldn't find "${arg}" in the community mod list.` };
+        : { kind: "bad", why: `Couldn't find "${parsed.id}" in the community mod list.` };
     }
-
-    if (action === "link" && /^https:\/\//i.test(arg)) {
-      try {
-        const parsed = new URL(arg);
-        return { kind: "link", link: arg, host: parsed.host };
-      } catch {
-        return { kind: "bad", why: "That external URL isn't formatted properly." };
-      }
+    try {
+      return { kind: "pack", pack: await api.packParse(parsed.code) };
+    } catch (e) {
+      return { kind: "bad", why: formatError(e).message };
     }
-
-    if (action === "pack" && arg) {
-      try {
-        return { kind: "pack", pack: await api.packParse(arg) };
-      } catch (e) {
-        return { kind: "bad", why: formatError(e).message };
-      }
-    }
-
-    return { kind: "bad", why: "This link isn't something Balatro Mod Menu understands." };
   }
 
   const ver = (v?: string | null) => (!v ? "" : /^\d/.test(v) ? `v${v}` : v);
@@ -101,18 +98,20 @@
     if (!ask || ask.kind === "bad" || busy) return;
     busy = true;
     try {
+      let ok = true;
       if (ask.kind === "mod") {
-        await app.install(ask.mod.id);
-        onclose();
+        ok = await app.install(ask.mod.id);
       } else if (ask.kind === "link") {
-        const ok = await app.installFromUrl(ask.link);
-        if (ok) onclose();
+        ok = await app.installFromUrl(ask.link);
       } else if (ask.kind === "pack") {
-        const report = await api.packInstall($state.snapshot(ask.pack), false);
-        app.packReport(ask.pack.name, report);
-        await app.refreshInstalled();
-        onclose();
+        try {
+          const report = await api.packInstall($state.snapshot(ask.pack), false);
+          app.packReport(ask.pack.name, report);
+        } finally {
+          await app.refreshInstalled();
+        }
       }
+      if (ok) onclose();
     } catch (e) {
       app.toastError(e);
     } finally {
@@ -305,6 +304,10 @@
         </div>
       {/if}
     </div>
+
+    {#if queued > 0}
+      <p class="queued-note">{queued} more link{queued === 1 ? "" : "s"} waiting after this one.</p>
+    {/if}
 
     <footer class="dialog-footer">
       <button type="button" class="btn ghost" disabled={busy} onclick={onclose}>
@@ -654,6 +657,12 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .queued-note {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 0.82rem;
   }
 
   .dialog-footer {

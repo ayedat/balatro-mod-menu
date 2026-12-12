@@ -1,8 +1,44 @@
+<script module lang="ts">
+  import type { ModIndex } from "./types";
+
+  const MAX_DESC_CACHE = 64;
+  const descHtmlCache = new Map<string, string>();
+  let cachedIndexRef: ModIndex | null = null;
+  const IGNORED_DEPS = new Set(["lovely", "balatro", "love", "love2d"]);
+
+  function syncCacheEpoch(index: ModIndex | null) {
+    if (index !== cachedIndexRef) {
+      descHtmlCache.clear();
+      cachedIndexRef = index;
+    }
+  }
+
+  function getCachedHtml(index: ModIndex | null, id: string): string | undefined {
+    syncCacheEpoch(index);
+    const hit = descHtmlCache.get(id);
+    if (hit !== undefined) {
+      descHtmlCache.delete(id);
+      descHtmlCache.set(id, hit);
+    }
+    return hit;
+  }
+
+  function setCachedHtml(index: ModIndex | null, id: string, html: string) {
+    syncCacheEpoch(index);
+    descHtmlCache.delete(id);
+    descHtmlCache.set(id, html);
+    if (descHtmlCache.size > MAX_DESC_CACHE) {
+      const oldest = descHtmlCache.keys().next().value;
+      if (oldest !== undefined) descHtmlCache.delete(oldest);
+    }
+  }
+</script>
+
 <script lang="ts">
   import { api } from "./api";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
-  import { renderMarkdown } from "./markdown";
+  import { isSafeHttpsUrl, renderMarkdownAsync } from "./markdown";
   import { backdropClose, modal } from "./modal";
   import ModButton from "./ModButton.svelte";
   import ModConfigDialog from "./ModConfigDialog.svelte";
@@ -36,57 +72,99 @@
       (isRemoving ? "Removing mod..." : "Installing..."),
   );
   const isGithubRepo = $derived(Boolean(mod.repo && /github\.com/i.test(mod.repo)));
+  const updatedText = $derived(mod.updated_at ? timeAgo(mod.updated_at) : "");
+  const downloadsText = $derived(mod.downloads ? compact(mod.downloads) : "");
 
   $effect(() => {
     const id = mod.id;
-    void retryCount;
-    html = null;
-    descError = null;
+    const indexRef = app.index;
+    const summary = mod.summary;
+    const attempt = retryCount;
+    const cacheKey = attempt === 0 ? `${id}\0${mod.version}` : "";
     confirmRemove = false;
     showConfig = false;
     sheetEl?.scrollTo({ top: 0 });
 
+    if (cacheKey) {
+      const cached = getCachedHtml(indexRef, cacheKey);
+      if (cached !== undefined) {
+        html = cached;
+        descError = null;
+        return;
+      }
+    }
+
+    let cancelled = false;
+    html = null;
+    descError = null;
     api
       .getDescription(id)
-      .then((md) => {
-        if (id !== mod.id) return;
-        const source = md?.trim() ? md : mod.summary;
-        html = renderMarkdown(source ?? "");
+      .then((md) => renderMarkdownAsync(md?.trim() ? md : summary))
+      .then((rendered) => {
+        if (cacheKey && indexRef === app.index) setCachedHtml(indexRef, cacheKey, rendered);
+        if (!cancelled) html = rendered;
       })
       .catch((e) => {
-        if (id !== mod.id) return;
-        descError = formatError(e).message;
+        if (!cancelled) descError = formatError(e).message;
       });
+    return () => {
+      cancelled = true;
+    };
   });
 
-  // deps from the index plus the mod's own manifest, minus the ones the app handles itself
   const deps = $derived.by(() => {
-    const out: { id: string; mod?: ModEntry }[] = mod.requires.map((id) => ({ id, mod: app.byId.get(id) }));
+    const out: { id: string; mod?: ModEntry }[] = [];
+    const seen = new Set<string>();
+    for (const id of mod.requires) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, mod: app.byId.get(id) });
+    }
     for (const d of mod.deps ?? []) {
-      const alts = depAlternatives(d).filter((a) => !["lovely", "balatro"].includes(norm(a)));
+      const alts = depAlternatives(d).filter((a) => !IGNORED_DEPS.has(norm(a)));
       if (!alts.length) continue;
-      const found = alts.map((a) => app.findByModId(a)).find(Boolean);
+      let found: ModEntry | undefined;
+      for (const a of alts) {
+        found = app.findByModId(a);
+        if (found) break;
+      }
       const key = found?.id ?? alts.join(" or ");
-      if (!out.some((o) => o.id === key)) out.push({ id: key, mod: found });
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ id: key, mod: found });
+      }
     }
     return out;
   });
 
-  // conflicts with mods that are turned on right now
   const clashes = $derived.by(() => {
-    const names = new Set(
-      app.installed.filter((i) => i.enabled).flatMap((i) => [norm(i.folder), norm(i.marker?.title ?? "")]),
-    );
-    return (mod.conflicts ?? []).flatMap(depAlternatives).filter((c) => names.has(norm(c)));
+    const conflicts = mod.conflicts;
+    if (!conflicts?.length) return [];
+    const names = app.enabledNormNames;
+    const out: string[] = [];
+    for (const conflict of conflicts) {
+      for (const alt of depAlternatives(conflict)) {
+        if (names.has(norm(alt))) out.push(alt);
+      }
+    }
+    return out;
   });
 
-  // links inside descriptions open in the real browser, not inside the app
-  function onLinkClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
-    if (a?.href && /^(https?|mailto):/i.test(a.href)) {
-      e.preventDefault();
-      api.openUrl(a.href).catch(() => {});
+  function openExternal(url: string) {
+    if (!isSafeHttpsUrl(url)) {
+      app.toast("Only https:// links can be opened", "err");
+      return;
     }
+    api.openUrl(url).catch((e) => app.toastError(e));
+  }
+
+  function onLinkClick(e: MouseEvent) {
+    if (e.type === "auxclick" && e.button !== 1) return;
+    const a = e.target instanceof Element ? e.target.closest("a") : null;
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href");
+    if (href) openExternal(href);
   }
 
   async function removeInstalled() {
@@ -186,13 +264,13 @@
           {#if mod.updated_at}
             <div class="meta-cell">
               <dt><Icon name="clock" size={11} /> Updated</dt>
-              <dd>{timeAgo(mod.updated_at)}</dd>
+              <dd>{updatedText}</dd>
             </div>
           {/if}
           {#if mod.downloads}
             <div class="meta-cell">
               <dt><Icon name="download" size={11} /> Downloads</dt>
-              <dd>{compact(mod.downloads)}</dd>
+              <dd>{downloadsText}</dd>
             </div>
           {/if}
         </dl>
@@ -347,7 +425,7 @@
         <h3 class="section-title">About this mod</h3>
       </div>
 
-      <div class="desc" onclick={onLinkClick} role="presentation">
+      <div class="desc" onclick={onLinkClick} onauxclick={onLinkClick} role="presentation">
         {#if html !== null}
           {#if html.trim()}
             {@html html}

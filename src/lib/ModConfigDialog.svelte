@@ -70,11 +70,32 @@
     cfg.config = structuredClone($state.snapshot(initialConfig));
   }
 
+  function findInvalidNumber(node: Lua, label = ""): string | null {
+    if (node.type === "number") {
+      return typeof node.value === "number" && Number.isFinite(node.value) ? null : label || "a number field";
+    }
+    if (node.type === "table") {
+      for (let i = 0; i < node.value.length; i++) {
+        const entry = node.value[i];
+        const key = entry.key == null ? `#${i + 1}` : String(entry.key).replace(/_/g, " ");
+        const bad = findInvalidNumber(entry.value, key);
+        if (bad) return bad;
+      }
+    }
+    return null;
+  }
+
   async function save() {
     if (!cfg?.config || saving) return;
+    const snap = $state.snapshot(cfg.config);
+    const bad = findInvalidNumber(snap);
+    if (bad) {
+      app.toast(`Enter a valid number for ${bad}`, "err");
+      return;
+    }
     saving = true;
     try {
-      await api.modConfigSet(cfg.mod_id, $state.snapshot(cfg.config));
+      await api.modConfigSet(cfg.mod_id, snap);
       app.toast(`Saved ${title} settings`, {
         tone: "ok",
         detail: "Changes apply next time you start Balatro.",

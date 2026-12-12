@@ -22,6 +22,7 @@
   let confirmingDelete = $state<string | null>(null);
   let copied = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  let parseReq = 0;
 
   const hasModsDir = $derived(!!app.status?.paths.mods_dir);
 
@@ -34,7 +35,19 @@
   }
 
   $effect(() => {
-    refresh();
+    let cancelled = false;
+    api
+      .packsList()
+      .then((list) => {
+        if (!cancelled) packs = list;
+      })
+      .catch((e) => {
+        if (!cancelled) app.toastError(e, "Couldn't load modpacks");
+      });
+    return () => {
+      cancelled = true;
+      if (copiedTimer) clearTimeout(copiedTimer);
+    };
   });
 
   async function newPack() {
@@ -217,11 +230,15 @@
   async function readImport(text: string) {
     const trimmed = text.trim();
     if (!trimmed) return;
+    const req = ++parseReq;
     try {
-      preview = await api.packParse(trimmed);
+      const parsed = await api.packParse(trimmed);
+      if (req === parseReq) preview = parsed;
     } catch (e) {
-      preview = null;
-      app.toastError(e, "Couldn't read modpack");
+      if (req === parseReq) {
+        preview = null;
+        app.toastError(e, "Couldn't read modpack");
+      }
     }
   }
 
@@ -249,6 +266,8 @@
     if (f) {
       try {
         await readImport(await f.text());
+      } catch (err) {
+        app.toastError(err, "Couldn't read modpack");
       } finally {
         input.value = "";
       }

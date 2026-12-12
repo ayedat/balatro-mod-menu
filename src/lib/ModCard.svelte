@@ -10,6 +10,8 @@
   const isFav = $derived(app.favorites.has(mod.id));
   const modState = $derived(app.state(mod));
   const primaryCategory = $derived(mod.categories[0]);
+  const downloadsText = $derived(mod.downloads ? compact(mod.downloads) : "");
+  const updatedText = $derived(mod.updated_at ? timeAgo(mod.updated_at) : "");
 
   /** Strip common markdown syntax (including truncated trailing links) for plain-text card summaries. */
   function plainSummary(raw: string): string {
@@ -98,16 +100,16 @@
 
   <div class="foot">
     <span class="meta">
-      {#if mod.downloads}
-        <span class="stat" title="{mod.downloads.toLocaleString()} downloads">
+      {#if downloadsText}
+        <span class="stat" title="{mod.downloads?.toLocaleString()} downloads">
           <Icon name="download" size={12} />
-          <span>{compact(mod.downloads)}</span>
+          <span>{downloadsText}</span>
         </span>
       {/if}
-      {#if mod.updated_at}
-        <span class="stat" title="Updated {timeAgo(mod.updated_at)}">
+      {#if updatedText}
+        <span class="stat" title="Updated {updatedText}">
           <Icon name="clock" size={12} />
-          <span>{timeAgo(mod.updated_at)}</span>
+          <span>{updatedText}</span>
         </span>
       {/if}
     </span>
@@ -129,6 +131,7 @@
     gap: 10px;
     min-width: 0;
     box-shadow: var(--shadow-card);
+    contain: layout style paint;
     transition:
       transform var(--dur-fast) var(--ease-out),
       border-color var(--dur-fast) var(--ease-out),

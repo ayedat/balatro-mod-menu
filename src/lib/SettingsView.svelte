@@ -44,14 +44,31 @@
       .catch(() => {});
 
   $effect(() => {
-    loadBackups();
+    let cancelled = false;
+    api
+      .backupsList()
+      .then((b) => {
+        if (!cancelled) backups = b;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   });
 
   $effect(() => {
+    let cancelled = false;
     api
       .getSettings()
-      .then((v) => syncForm(v))
-      .catch((e) => app.toastError(e, "Couldn't load settings"));
+      .then((v) => {
+        if (!cancelled) syncForm(v);
+      })
+      .catch((e) => {
+        if (!cancelled) app.toastError(e, "Couldn't load settings");
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   const isDirty = $derived.by(() => {
@@ -86,9 +103,10 @@
     if (!loaded || saving) return;
     saving = true;
     try {
-      const base = app.settings ?? loaded;
+      const base = app.settings ? $state.snapshot(app.settings) : loaded;
       const clean: Settings = {
         ...base,
+        favorites: [...base.favorites],
         game_dir: gameDir.trim() || null,
         mods_dir: modsDir.trim() || null,
         use_thunderstore: useThunderstore,
@@ -108,14 +126,14 @@
   }
 
   async function toggleAutoUpdate(on: boolean) {
-    if (!loaded) return;
+    if (!loaded || autoSaveState === "saving") return;
     const prev = autoUpdate;
     autoUpdate = on;
     autoSaveState = "saving";
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     try {
-      const base = app.settings ?? loaded;
-      const next: Settings = { ...base, auto_update_mods: on };
+      const base = app.settings ? $state.snapshot(app.settings) : loaded;
+      const next: Settings = { ...base, favorites: [...base.favorites], auto_update_mods: on };
       await app.saveSettings(next);
       loaded = { ...loaded, auto_update_mods: on };
       autoSaveState = "saved";
@@ -131,7 +149,7 @@
   }
 
   async function backupNow() {
-    if (backingUp) return;
+    if (backingUp || restoringFile) return;
     backingUp = true;
     try {
       await api.backupNow();
@@ -145,7 +163,7 @@
   }
 
   async function restore(b: Backup) {
-    if (restoringFile) return;
+    if (restoringFile || backingUp) return;
     restoringFile = b.file;
     try {
       await api.backupRestore(b.file);
@@ -470,7 +488,7 @@
       <button
         type="button"
         class="btn ghost sm"
-        disabled={!st?.paths.mods_dir || backingUp}
+        disabled={!st?.paths.mods_dir || backingUp || restoringFile !== null}
         aria-busy={backingUp}
         onclick={backupNow}
       >
@@ -531,7 +549,7 @@
               {:else}
                 <button
                   class="btn ghost sm"
-                  disabled={restoringFile !== null}
+                  disabled={restoringFile !== null || backingUp}
                   onclick={() => (confirmingRestore = b.file)}
                 >
                   <Icon name="rotate-ccw" size={13} />Restore

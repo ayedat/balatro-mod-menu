@@ -1,5 +1,16 @@
-import { api, errText } from "./api";
-import type { Crash, InstallReport, InstalledMod, ModEntry, ModIndex, PackReport, Profile, Settings, Status } from "./types";
+import { api, errText, primeSettingsCache } from "./api";
+import type {
+  BrowseFilterOptions,
+  Crash,
+  InstallReport,
+  InstalledMod,
+  ModEntry,
+  ModIndex,
+  PackReport,
+  Profile,
+  Settings,
+  Status,
+} from "./types";
 
 export type ToastTone = "info" | "ok" | "warn" | "err";
 
@@ -37,6 +48,23 @@ export function batchFraction(batch: BatchProgress): number {
   return Math.min(1, Math.max(0, batch.current / batch.total));
 }
 
+type SortKey = "updated" | "name" | "downloads";
+
+const WEEK_SECS = 7 * 86400;
+const TIME_UNITS: readonly [number, string][] = [
+  [31536000, "y"],
+  [2592000, "mo"],
+  [604800, "w"],
+  [86400, "d"],
+  [3600, "h"],
+  [60, "m"],
+];
+const compactFormatter = new Intl.NumberFormat("en", { notation: "compact" });
+const titleCollator = new Intl.Collator();
+const EMPTY_MODS: ModEntry[] = [];
+const EMPTY_FAVS = new Set<string>();
+const MAX_TOASTS = 5;
+
 const DEFAULT_DURATIONS: Record<ToastTone, number> = {
   ok: 3800,
   info: 4200,
@@ -44,7 +72,26 @@ const DEFAULT_DURATIONS: Record<ToastTone, number> = {
   err: 7500,
 };
 
-const MAX_TOASTS = 5;
+export const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** "Cryptid | Talisman (>=2)" -> ["Cryptid", "Talisman"] */
+export const depAlternatives = (dep: string) =>
+  dep.split("|").map((d) => d.split(/[(<>=]/)[0].trim()).filter(Boolean);
+
+export function timeAgo(unix?: number): string {
+  if (!unix) return "";
+  const s = Date.now() / 1000 - unix;
+  for (let i = 0; i < TIME_UNITS.length; i++) {
+    const [n, u] = TIME_UNITS[i];
+    if (s >= n) return `${Math.floor(s / n)}${u} ago`;
+  }
+  return "just now";
+}
+
+export function compact(n?: number): string {
+  if (n == null) return "";
+  return compactFormatter.format(n);
+}
 
 /**
  * Clean up raw Rust/Tauri error strings into a concise human-readable message
@@ -54,7 +101,6 @@ export function formatError(e: unknown): { message: string; detail?: string } {
   const raw = errText(e).trim();
   if (!raw) return { message: "Something went wrong." };
 
-  // Strip noisy wrapper prefixes emitted by Tauri/Rust/JS error serialization
   const stripPrefixes = (s: string) =>
     s
       .replace(/^["']|["']$/g, "")
@@ -63,7 +109,6 @@ export function formatError(e: unknown): { message: string; detail?: string } {
       .replace(/^error sending request for url\s*\([^)]*\):\s*/i, "Network request failed: ")
       .trim();
 
-  // Split "Caused by:" or multi-line error chains into headline + detail
   const parts = raw
     .split(/\r?\n+\s*(?:Caused by:\s*)?|\s+Caused by:\s*/i)
     .map((p) => stripPrefixes(p))
@@ -72,7 +117,6 @@ export function formatError(e: unknown): { message: string; detail?: string } {
   let message = parts[0] ?? stripPrefixes(raw);
   let detail = parts.length > 1 ? parts.slice(1).join(" — ") : undefined;
 
-  // Translate common OS error codes to clearer language when present
   if (/\(os error 2\)/i.test(message)) {
     detail = detail ?? message;
     message = message.replace(/\s*\(os error 2\)/i, "") + " (file or folder not found)";
@@ -84,7 +128,6 @@ export function formatError(e: unknown): { message: string; detail?: string } {
     message = message.replace(/\s*\(os error 32\)/i, "") + " (file is in use — close Balatro and try again)";
   }
 
-  // Avoid overly long toast headlines; move overflow into detail
   if (message.length > 160) {
     detail = detail ? `${message}\n${detail}` : message;
     message = message.slice(0, 157).trimEnd() + "…";
@@ -97,30 +140,254 @@ export function formatError(e: unknown): { message: string; detail?: string } {
   return detail && detail !== message ? { message, detail } : { message };
 }
 
+interface IndexedMod {
+  mod: ModEntry;
+  id: string;
+  source: ModEntry["source"];
+  categories: string[];
+  updatedAt: number;
+  downloads: number;
+  searchText: string;
+}
+
+interface SortedBucket {
+  indexed: IndexedMod[];
+  mods: ModEntry[];
+}
+
+interface ModIdMaps {
+  byModId: Map<string, ModEntry>;
+  byNormTitle: Map<string, ModEntry>;
+}
+
+export interface IndexCache {
+  mods: ModEntry[];
+  byId: Map<string, ModEntry>;
+  modIdMaps: ModIdMaps | null;
+  browseMods: ModEntry[];
+  categoryCounts: Map<string, number>;
+  topCategories: string[];
+  indexed: IndexedMod[];
+  sorted: Partial<Record<SortKey, SortedBucket>>;
+}
+
+export function buildIndexCache(index: ModIndex | null): IndexCache {
+  const byId = new Map<string, ModEntry>();
+  const browseMods: ModEntry[] = [];
+  const categoryCounts = new Map<string, number>();
+  const indexed: IndexedMod[] = [];
+
+  const mods = index?.mods ?? EMPTY_MODS;
+  for (let i = 0; i < mods.length; i++) {
+    const m = mods[i];
+    byId.set(m.id, m);
+
+    if (m.source !== "builtin" && m.source !== "url") {
+      browseMods.push(m);
+      const cats = m.categories;
+      for (let j = 0; j < cats.length; j++) {
+        const c = cats[j];
+        categoryCounts.set(c, (categoryCounts.get(c) ?? 0) + 1);
+      }
+      indexed.push({
+        mod: m,
+        id: m.id,
+        source: m.source,
+        categories: cats,
+        updatedAt: m.updated_at ?? 0,
+        downloads: m.downloads ?? 0,
+        searchText: `${m.title}\0${m.author}\0${m.summary}`.toLowerCase(),
+      });
+    }
+  }
+
+  const topCategories = [...categoryCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([c]) => c);
+
+  return {
+    mods,
+    byId,
+    modIdMaps: null,
+    browseMods,
+    categoryCounts,
+    topCategories,
+    indexed,
+    sorted: {},
+  };
+}
+
+function sourceRank(source: ModEntry["source"]): number {
+  if (source === "bmi") return 0;
+  if (source === "github") return 1;
+  if (source === "thunderstore") return 2;
+  return 3;
+}
+
+function considerMod(map: Map<string, ModEntry>, key: string, mod: ModEntry) {
+  if (!key) return;
+  const prev = map.get(key);
+  // Lower rank wins. Equal rank keeps the earlier index entry (same as a linear scan).
+  if (!prev || sourceRank(mod.source) < sourceRank(prev.source)) map.set(key, mod);
+}
+
+function getModIdMaps(cache: IndexCache): ModIdMaps {
+  if (cache.modIdMaps) return cache.modIdMaps;
+  const byModId = new Map<string, ModEntry>();
+  const byNormTitle = new Map<string, ModEntry>();
+  const mods = cache.mods;
+  for (let i = 0; i < mods.length; i++) {
+    const m = mods[i];
+    if (m.mod_ids) {
+      for (let j = 0; j < m.mod_ids.length; j++) {
+        considerMod(byModId, norm(m.mod_ids[j]), m);
+      }
+    }
+    considerMod(byNormTitle, norm(m.title), m);
+    if (m.folder_name) considerMod(byNormTitle, norm(m.folder_name), m);
+  }
+  return (cache.modIdMaps = { byModId, byNormTitle });
+}
+
+function getSortedBucket(cache: IndexCache, key: SortKey): SortedBucket {
+  const existing = cache.sorted[key];
+  if (existing) return existing;
+
+  const indexed = cache.indexed.slice();
+  if (key === "updated") {
+    indexed.sort((a, b) => b.updatedAt - a.updatedAt);
+  } else if (key === "downloads") {
+    indexed.sort((a, b) => b.downloads - a.downloads);
+  } else {
+    indexed.sort((a, b) => titleCollator.compare(a.mod.title, b.mod.title));
+  }
+
+  const mods = new Array<ModEntry>(indexed.length);
+  for (let i = 0; i < indexed.length; i++) mods[i] = indexed[i].mod;
+
+  const bucket: SortedBucket = { indexed, mods };
+  cache.sorted[key] = bucket;
+  return bucket;
+}
+
+export function filterIndexedMods(
+  cache: IndexCache,
+  favorites: Set<string>,
+  opts: BrowseFilterOptions = {},
+): ModEntry[] {
+  const view = opts.view ?? "all";
+  const source = opts.source ?? "all";
+  const category = opts.category ?? "all";
+  const q = opts.query ? opts.query.trim().toLowerCase() : "";
+  const effectiveSort: SortKey = view === "popular" ? "downloads" : (opts.sort ?? "updated");
+
+  const bucket = getSortedBucket(cache, effectiveSort);
+
+  if (view === "all" && source === "all" && category === "all" && !q) {
+    return bucket.mods;
+  }
+
+  const list = bucket.indexed;
+  const len = list.length;
+  const out: ModEntry[] = [];
+  const checkFav = view === "favorites";
+  const checkFresh = view === "fresh";
+  const checkPop = view === "popular";
+  const checkSource = source !== "all";
+  const checkCat = category !== "all";
+  const checkQ = q.length > 0;
+  const cutoff = checkFresh ? (opts.nowSec ?? Date.now() / 1000) - WEEK_SECS : 0;
+
+  for (let i = 0; i < len; i++) {
+    const item = list[i];
+    if (checkSource && item.source !== source) continue;
+    if (checkPop && item.downloads <= 0) continue;
+    if (checkFresh && item.updatedAt <= cutoff) continue;
+    if (checkFav && !favorites.has(item.id)) continue;
+    if (checkCat && !item.categories.includes(category)) continue;
+    if (checkQ && !item.searchText.includes(q)) continue;
+    out.push(item.mod);
+  }
+  return out;
+}
+
+function scheduleIdle(fn: () => void, timeoutMs = 1500) {
+  if (typeof window === "undefined") return;
+  const ric = (
+    window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
+  ).requestIdleCallback;
+  if (ric) {
+    ric(fn, { timeout: timeoutMs });
+  } else {
+    setTimeout(fn, Math.min(timeoutMs, 250));
+  }
+}
+
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
 class App {
-  index = $state<ModIndex | null>(null);
+  // Large or immutable backend snapshots use $state.raw to avoid deep Svelte 5 Proxy wrapping.
+  index = $state.raw<ModIndex | null>(null);
   indexError = $state<string | null>(null);
   loadingIndex = $state(false);
-  installed = $state<InstalledMod[]>([]);
-  status = $state<Status | null>(null);
-  /** mod ids / folders with something running */
+  installed = $state.raw<InstalledMod[]>([]);
+  status = $state.raw<Status | null>(null);
+  /** mod ids / folders with something running (kept deeply reactive for per-key button updates) */
   busy = $state<Record<string, boolean>>({});
   /** optional human-readable stage label for each busy key */
   busyLabel = $state<Record<string, string>>({});
   /** multi-step batch progress (e.g. Update All) */
   batch = $state<BatchProgress | null>(null);
-  toasts = $state<Toast[]>([]);
+  toasts = $state.raw<Toast[]>([]);
   lovelyLatest = $state<string | null>(null);
-  settings = $state<Settings | null>(null);
-  profiles = $state<Profile[]>([]);
+  settings = $state.raw<Settings | null>(null);
+  profiles = $state.raw<Profile[]>([]);
   activeProfile = $state<string | null>(null);
-  crash = $state<Crash | null>(null);
+  crash = $state.raw<Crash | null>(null);
   favorites = $derived(new Set(this.settings?.favorites ?? []));
   lovelyBusy = $state(false);
+  updatingAll = $state(false);
+  launchDone = $state(!!readStorage("lovelyLaunchDone"));
 
+  private statusReq = 0;
+  private installedReq = 0;
+  private profilesReq = 0;
+  private indexReq = 0;
+  private indexInFlight: Promise<void> | null = null;
+  private settingsQueue: Promise<unknown> = Promise.resolve();
+
+  #initPromise: Promise<void> | null = null;
   #toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   #toastSeq = 0;
-  #indexSeq = 0;
+
+  #lastFilter: {
+    cache: IndexCache;
+    favs: Set<string> | null;
+    view: string;
+    source: string;
+    category: string;
+    q: string;
+    sort: SortKey;
+    freshBucket: number;
+    result: ModEntry[];
+  } | null = null;
 
   /** what the lovely button should say */
   lovely = $derived.by((): "nogame" | "missing" | "update" | "ok" => {
@@ -132,18 +399,51 @@ class App {
     return "ok";
   });
 
-  byId = $derived(new Map((this.index?.mods ?? []).map((m) => [m.id, m])));
-  installedById = $derived(
-    new Map(this.installed.filter((i) => i.marker).map((i) => [i.marker!.id, i])),
-  );
-  updates = $derived(
-    this.installed.filter((i) => {
-      const m = i.marker && this.byId.get(i.marker.id);
-      return m && m.version !== i.marker!.version;
-    }),
-  );
+  #indexCache = $derived.by(() => buildIndexCache(this.index));
 
-  updatingAll = $derived(this.batch !== null);
+  byId = $derived(this.#indexCache.byId);
+  browseMods = $derived(this.#indexCache.browseMods);
+  categoryCounts = $derived(this.#indexCache.categoryCounts);
+  topCategories = $derived(this.#indexCache.topCategories);
+
+  #installedIndex = $derived.by(() => {
+    const byId = new Map<string, InstalledMod>();
+    const byFolder = new Map<string, InstalledMod>();
+    const enabledNormNames = new Set<string>();
+    let enabledCount = 0;
+
+    const list = this.installed;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      byFolder.set(item.folder, item);
+      if (item.marker) byId.set(item.marker.id, item);
+      if (item.enabled) {
+        enabledCount++;
+        enabledNormNames.add(norm(item.folder));
+        if (item.marker?.title) enabledNormNames.add(norm(item.marker.title));
+      }
+    }
+    return { byId, byFolder, enabledCount, enabledNormNames };
+  });
+
+  installedById = $derived(this.#installedIndex.byId);
+  installedByFolder = $derived(this.#installedIndex.byFolder);
+  enabledCount = $derived(this.#installedIndex.enabledCount);
+  enabledNormNames = $derived(this.#installedIndex.enabledNormNames);
+
+  updates = $derived.by(() => {
+    const out: InstalledMod[] = [];
+    const byId = this.byId;
+    const list = this.installed;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const marker = item.marker;
+      if (!marker) continue;
+      const m = byId.get(marker.id);
+      if (m && m.version !== marker.version) out.push(item);
+    }
+    return out;
+  });
 
   /** Single concise description of the highest-priority active task, if any. */
   activeTask = $derived.by((): string | null => {
@@ -158,6 +458,38 @@ class App {
     if (this.loadingIndex) return "Refreshing mod list...";
     return null;
   });
+
+  /** Sub-millisecond pre-indexed, pre-sorted browse filter (memoized). */
+  filterMods(opts: BrowseFilterOptions = {}): ModEntry[] {
+    const cache = this.#indexCache;
+    const view = opts.view ?? "all";
+    const source = opts.source ?? "all";
+    const category = opts.category ?? "all";
+    const q = opts.query ? opts.query.trim().toLowerCase() : "";
+    const sort: SortKey = view === "popular" ? "downloads" : (opts.sort ?? "updated");
+    const favs = view === "favorites" ? this.favorites : null;
+    const freshBucket =
+      view === "fresh" ? Math.floor((opts.nowSec ?? Date.now() / 1000) / 60) : 0;
+
+    const prev = this.#lastFilter;
+    if (
+      prev &&
+      prev.cache === cache &&
+      prev.favs === favs &&
+      prev.view === view &&
+      prev.source === source &&
+      prev.category === category &&
+      prev.q === q &&
+      prev.sort === sort &&
+      prev.freshBucket === freshBucket
+    ) {
+      return prev.result;
+    }
+
+    const result = filterIndexedMods(cache, favs ?? EMPTY_FAVS, opts);
+    this.#lastFilter = { cache, favs, view, source, category, q, sort, freshBucket, result };
+    return result;
+  }
 
   toast(text: string, toneOrOptions: ToastTone | ToastOptions = "ok", detail?: string): number {
     const opts: ToastOptions =
@@ -186,15 +518,15 @@ class App {
       dismissible,
     };
 
-    // Keep toast stack bounded so rapid actions never flood the viewport
-    while (this.toasts.length >= MAX_TOASTS) {
-      const dropIdx = this.toasts.findIndex((t) => t.tone !== "err");
-      const victim = this.toasts[dropIdx === -1 ? 0 : dropIdx];
-      if (victim) this.dismissToast(victim.id);
-      else break;
+    let next = this.toasts;
+    while (next.length >= MAX_TOASTS) {
+      const dropIdx = next.findIndex((t) => t.tone !== "err");
+      const victim = next[dropIdx === -1 ? 0 : dropIdx];
+      if (!victim) break;
+      this.#clearToastTimer(victim.id);
+      next = next.filter((t) => t.id !== victim.id);
     }
-
-    this.toasts.push(entry);
+    this.toasts = [...next, entry];
     if (duration > 0) this.#scheduleToastDismiss(id, duration);
     return id;
   }
@@ -205,11 +537,7 @@ class App {
   }
 
   dismissToast(id: number) {
-    const timer = this.#toastTimers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      this.#toastTimers.delete(id);
-    }
+    this.#clearToastTimer(id);
     this.toasts = this.toasts.filter((t) => t.id !== id);
   }
 
@@ -220,11 +548,7 @@ class App {
   }
 
   pauseToast(id: number) {
-    const timer = this.#toastTimers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      this.#toastTimers.delete(id);
-    }
+    this.#clearToastTimer(id);
   }
 
   resumeToast(id: number) {
@@ -233,9 +557,16 @@ class App {
     this.#scheduleToastDismiss(id, Math.min(t.duration, 2500));
   }
 
+  #clearToastTimer(id: number) {
+    const timer = this.#toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.#toastTimers.delete(id);
+    }
+  }
+
   #scheduleToastDismiss(id: number, ms: number) {
-    const existing = this.#toastTimers.get(id);
-    if (existing) clearTimeout(existing);
+    this.#clearToastTimer(id);
     const timer = setTimeout(() => {
       this.#toastTimers.delete(id);
       this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -253,47 +584,71 @@ class App {
     delete this.busyLabel[key];
   }
 
+  dismissLaunchOption() {
+    writeStorage("lovelyLaunchDone", "1");
+    this.launchDone = true;
+  }
+
   async refreshStatus() {
+    const req = ++this.statusReq;
     try {
-      this.status = await api.status();
+      const s = await api.status();
+      if (req === this.statusReq) this.status = s;
     } catch (e) {
-      this.toastError(e);
+      if (req === this.statusReq) this.toastError(e);
     }
   }
 
   async refreshInstalled() {
+    const req = ++this.installedReq;
     try {
-      this.installed = await api.listInstalled();
+      const list = await api.listInstalled();
+      if (req === this.installedReq) this.installed = list;
     } catch (e) {
-      this.toastError(e);
+      if (req === this.installedReq) this.toastError(e);
     }
   }
 
-  async loadIndex(force = false, opts?: { toast?: boolean }) {
-    const seq = ++this.#indexSeq;
+  async loadIndex(force = false, opts?: { background?: boolean; toast?: boolean }) {
+    if (!force && this.indexInFlight) {
+      return this.indexInFlight;
+    }
+    const req = ++this.indexReq;
+    const background = !!opts?.background;
     const hadIndex = this.index !== null;
     this.loadingIndex = true;
-    this.indexError = null;
-    try {
-      const next = await api.loadIndex(force);
-      if (seq !== this.#indexSeq) return;
-      this.index = next;
-      this.indexError = null;
-    } catch (e) {
-      if (seq !== this.#indexSeq) return;
-      const { message, detail } = formatError(e);
-      this.indexError = message;
-      // Browse shows this failure itself. Other tabs only have the toast.
-      const toast = opts?.toast ?? (hadIndex || force);
-      if (toast) {
-        this.toast(message, {
-          tone: "err",
-          detail: hadIndex ? (detail ?? "Showing the last loaded mod list.") : detail,
-        });
+    if (!background) this.indexError = null;
+    const task = (async () => {
+      try {
+        const idx = await api.loadIndex(force);
+        if (req !== this.indexReq) return;
+        this.index = idx;
+        this.indexError = null;
+      } catch (e) {
+        if (req !== this.indexReq) return;
+        const { message, detail } = formatError(e);
+        // A background stale-while-revalidate refresh must not cover a good list with an error.
+        // A foreground refresh still records the error so Browse can show its warning banner.
+        const showBanner = !background || !this.index;
+        if (showBanner) this.indexError = message;
+        // Toast only when the caller asks, or by default when the banner is not the surface
+        // the user is looking at (other tabs, Settings saving a new index URL).
+        const wantToast = opts?.toast ?? (!background && (hadIndex || force));
+        if (wantToast) {
+          this.toast(message, {
+            tone: "err",
+            detail: this.index ? (detail ?? "Showing the last loaded mod list.") : detail,
+          });
+        }
+      } finally {
+        if (req === this.indexReq) {
+          this.loadingIndex = false;
+          this.indexInFlight = null;
+        }
       }
-    } finally {
-      if (seq === this.#indexSeq) this.loadingIndex = false;
-    }
+    })();
+    this.indexInFlight = task;
+    return task;
   }
 
   /** Run work while the header task line shows `label`. */
@@ -307,15 +662,71 @@ class App {
   }
 
   async init() {
-    api.lovelyLatest().then((v) => (this.lovelyLatest = v)).catch(() => {});
-    await Promise.all([
-      this.refreshStatus(),
-      this.refreshInstalled(),
-      this.loadIndex(),
-      this.refreshProfiles(),
-      api.getSettings().then((s) => (this.settings = s)).catch(() => {}),
-    ]);
-    this.checkCrash();
+    if (this.#initPromise) return this.#initPromise;
+    this.#initPromise = this.#runInit().finally(() => {
+      this.#initPromise = null;
+    });
+    return this.#initPromise;
+  }
+
+  async #runInit() {
+    let bootstrapped = false;
+    let indexFresh = false;
+    try {
+      const data = await api.bootstrap();
+      if (data && data.status) {
+        bootstrapped = true;
+        this.status = data.status;
+        this.settings = data.settings;
+        primeSettingsCache(data.settings);
+        this.installed = data.installed;
+        this.profiles = data.profiles.profiles;
+        this.activeProfile = data.profiles.active ?? null;
+        this.#applyCrash(data.crash);
+        if (data.cached_index) {
+          this.index = data.cached_index;
+        }
+        indexFresh = data.index_fresh;
+      }
+    } catch {
+      // Fall back to parallel individual IPC commands on older backends.
+    }
+
+    let deferredAutoUpdate = false;
+    if (!bootstrapped) {
+      await Promise.all([
+        this.refreshStatus(),
+        this.refreshInstalled(),
+        this.loadIndex(),
+        this.refreshProfiles(),
+        api
+          .getSettings()
+          .then((s) => (this.settings = s))
+          .catch(() => {}),
+      ]);
+      scheduleIdle(() => void this.checkCrash(), 300);
+    } else if (!indexFresh) {
+      if (this.index) {
+        deferredAutoUpdate = true;
+        void this.loadIndex(false, { background: true }).then(() => this.#maybeAutoUpdate());
+      } else {
+        await this.loadIndex(false);
+      }
+    }
+
+    scheduleIdle(() => {
+      api
+        .lovelyLatest()
+        .then((v) => (this.lovelyLatest = v))
+        .catch(() => {});
+    }, 1000);
+
+    if (!deferredAutoUpdate) {
+      await this.#maybeAutoUpdate();
+    }
+  }
+
+  async #maybeAutoUpdate() {
     if (this.settings?.auto_update_mods && this.updates.length) {
       this.toast(
         `Updating ${this.updates.length} mod${this.updates.length === 1 ? "" : "s"}...`,
@@ -325,50 +736,71 @@ class App {
     }
   }
 
+  #applyCrash(c: Crash | null) {
+    const seen = Number(readStorage("crashSeen") ?? 0);
+    this.crash = c && c.time > seen ? c : null;
+  }
+
   async checkCrash() {
     try {
-      const c = await api.lastCrash();
-      // only bring up crashes they haven't seen yet
-      const seen = Number(localStorage.getItem("crashSeen") ?? 0);
-      this.crash = c && c.time > seen ? c : null;
+      this.#applyCrash(await api.lastCrash());
     } catch {
       this.crash = null;
     }
   }
 
   dismissCrash() {
-    if (this.crash) localStorage.setItem("crashSeen", String(this.crash.time));
+    if (this.crash) writeStorage("crashSeen", String(this.crash.time));
     this.crash = null;
   }
 
-  async saveSettings(s: Settings) {
-    await api.saveSettings(s);
-    this.settings = s;
+  private enqueueSettings<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.settingsQueue.then(fn, fn);
+    this.settingsQueue = next.catch(() => {});
+    return next;
   }
 
-  async toggleFavorite(id: string) {
-    if (!this.settings) return;
-    const favs = new Set(this.settings.favorites);
-    if (favs.has(id)) favs.delete(id);
-    else favs.add(id);
-    try {
-      await this.saveSettings({ ...this.settings, favorites: [...favs] });
-    } catch (e) {
-      this.toastError(e);
-    }
+  saveSettings(s: Settings): Promise<void> {
+    const plain = $state.snapshot(s);
+    const clean: Settings = { ...plain, favorites: [...plain.favorites] };
+    return this.enqueueSettings(async () => {
+      await api.saveSettings(clean);
+      this.settings = clean;
+    });
+  }
+
+  toggleFavorite(id: string): Promise<void> {
+    return this.enqueueSettings(async () => {
+      if (!this.settings) return;
+      const cur = $state.snapshot(this.settings);
+      const favs = new Set(cur.favorites);
+      if (favs.has(id)) favs.delete(id);
+      else favs.add(id);
+      const updated: Settings = { ...cur, favorites: [...favs] };
+      try {
+        await api.saveSettings(updated);
+        this.settings = updated;
+      } catch (e) {
+        this.toastError(e);
+      }
+    });
   }
 
   async refreshProfiles() {
+    const req = ++this.profilesReq;
     try {
       const r = await api.profilesList();
-      this.profiles = r.profiles;
-      this.activeProfile = r.active ?? null;
+      if (req === this.profilesReq) {
+        this.profiles = r.profiles;
+        this.activeProfile = r.active ?? null;
+      }
     } catch {
       /* no profiles yet */
     }
   }
 
-  async switchProfile(name: string) {
+  async switchProfile(name: string): Promise<boolean> {
+    if (this.busy["profile"]) return false;
     this.#setBusy("profile", `Switching to ${name}...`);
     try {
       const off = await api.profileSwitch(name);
@@ -376,22 +808,40 @@ class App {
         `Switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}.`,
         { tone: "ok", detail: "Your saves were backed up automatically first." },
       );
+      return true;
     } catch (e) {
       this.toastError(e);
+      return false;
     } finally {
       this.#clearBusy("profile");
       await Promise.all([this.refreshProfiles(), this.refreshInstalled()]);
     }
   }
 
-  async createProfile(name: string) {
+  async createProfile(name: string): Promise<boolean> {
+    if (this.busy["profile"]) return false;
+    this.#setBusy("profile", `Creating ${name}...`);
+    let mirrored = false;
     try {
-      await api.profileCreate(name);
+      const created = await api.profileCreate(name);
       this.toast(`Created profile "${name}" from your current mods and saves.`, "ok");
+      if (created && created.name) {
+        const prevActive = this.activeProfile;
+        const updated = this.profiles
+          .filter((p) => p.name !== created.name)
+          .map((p) => (prevActive && p.name === prevActive ? { ...p, enabled: [...created.enabled] } : p));
+        this.profiles = [...updated, created];
+        this.activeProfile = created.name;
+        mirrored = true;
+      }
+      return true;
     } catch (e) {
       this.toastError(e);
+      return false;
+    } finally {
+      this.#clearBusy("profile");
+      if (!mirrored) await this.refreshProfiles();
     }
-    await this.refreshProfiles();
   }
 
   packReport(name: string, r: PackReport) {
@@ -401,13 +851,10 @@ class App {
     this.toast(parts.join(", "), "ok");
     const lost = [...r.not_found, ...r.missing];
     if (lost.length) {
-      this.toast(
-        `Couldn't find ${lost.join(", ")}.`,
-        {
-          tone: "warn",
-          detail: `You may need to install ${lost.length === 1 ? "it" : "them"} manually.`,
-        },
-      );
+      this.toast(`Couldn't find ${lost.join(", ")}.`, {
+        tone: "warn",
+        detail: `You may need to install ${lost.length === 1 ? "it" : "them"} manually.`,
+      });
     }
   }
 
@@ -417,12 +864,15 @@ class App {
     this.lovelyBusy = true;
     try {
       const s = await api.installLovely();
-      if (this.status) this.status.lovely = s;
+      if (this.status) this.status = { ...this.status, lovely: s };
       this.toast(
         `Lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}.`,
         { tone: "ok", detail: "Mods will load next time you start Balatro." },
       );
-      if (s.launch_option) localStorage.removeItem("lovelyLaunchDone");
+      if (s.launch_option) {
+        writeStorage("lovelyLaunchDone", null);
+        this.launchDone = false;
+      }
     } catch (e) {
       this.toastError(e);
     } finally {
@@ -431,10 +881,11 @@ class App {
   }
 
   async uninstallLovely() {
+    if (this.lovelyBusy) return;
     this.lovelyBusy = true;
     try {
       const s = await api.uninstallLovely();
-      if (this.status) this.status.lovely = s;
+      if (this.status) this.status = { ...this.status, lovely: s };
       this.toast("Lovely removed.", {
         tone: "info",
         detail: "Balatro will start without mods until you reinstall it.",
@@ -452,11 +903,10 @@ class App {
     return i.marker!.version !== m.version ? "update" : "installed";
   }
 
-  async install(id: string, opts?: { quiet?: boolean }): Promise<boolean> {
+  async install(id: string, opts?: { quiet?: boolean; skipRefresh?: boolean }): Promise<boolean> {
     if (this.busy[id]) return false;
     const isUpdate = this.installedById.has(id);
-    const label = isUpdate ? "Updating..." : "Installing...";
-    this.#setBusy(id, label);
+    this.#setBusy(id, isUpdate ? "Updating..." : "Installing...");
     try {
       this.report(await api.installMod(id), { quiet: opts?.quiet, updated: isUpdate });
       return true;
@@ -465,7 +915,7 @@ class App {
       return false;
     } finally {
       this.#clearBusy(id);
-      await this.refreshInstalled();
+      if (!opts?.skipRefresh) await this.refreshInstalled();
     }
   }
 
@@ -483,13 +933,10 @@ class App {
       }
     }
     if (r.replaced?.length) {
-      this.toast(
-        `Turned off ${r.replaced.join(", ")}`,
-        {
-          tone: "info",
-          detail: `Prevents clashes with the newer copy.`,
-        },
-      );
+      this.toast(`Turned off ${r.replaced.join(", ")}`, {
+        tone: "info",
+        detail: "Prevents clashes with the newer copy.",
+      });
     }
     for (const c of r.conflicts ?? []) {
       this.toast(`Heads up: ${c}`, {
@@ -506,6 +953,7 @@ class App {
   }
 
   async installFromUrl(url: string): Promise<boolean> {
+    if (this.busy[url]) return false;
     this.#setBusy(url, "Installing from link...");
     try {
       this.report(await api.installFromUrl(url));
@@ -519,45 +967,66 @@ class App {
     }
   }
 
-  /** Index entry for a Steamodded dependency name, like the backend does it. */
+  /** Index entry for a Steamodded dependency name (O(1), source-rank aware). */
   findByModId(id: string): ModEntry | undefined {
     const n = norm(id);
     if (n === "steamodded" || n === "smods") return this.byId.get("bmi:Steamodded@smods");
-    if (n === "talisman") return this.byId.get("builtin:talisman");
-    const mods = this.index?.mods ?? [];
-    return mods.find((m) => m.mod_ids?.some((i) => norm(i) === n)) ?? mods.find((m) => norm(m.title) === n);
+    if (n === "talisman" || n === "amulet" || n === "cdataman") return this.byId.get("builtin:talisman");
+    const maps = getModIdMaps(this.#indexCache);
+    return maps.byModId.get(n) ?? maps.byNormTitle.get(n);
   }
 
-  async setEnabled(folder: string, enabled: boolean) {
+  async setEnabled(folder: string, enabled: boolean): Promise<boolean> {
+    if (this.busy[folder]) return false;
+    this.busy[folder] = true;
+    const prev = this.installed;
+    let changed = false;
+    const next = prev.map((m) => {
+      if (m.folder !== folder) return m;
+      changed = true;
+      return m.enabled === enabled ? m : { ...m, enabled };
+    });
+    if (changed) this.installed = next;
     try {
       await api.setEnabled(folder, enabled);
+      if (!changed) await this.refreshInstalled();
+      return true;
     } catch (e) {
       this.toastError(e);
+      if (changed) this.installed = prev;
+      await this.refreshInstalled();
+      return false;
+    } finally {
+      delete this.busy[folder];
     }
-    await this.refreshInstalled();
   }
 
-  async uninstall(folder: string) {
+  async uninstall(folder: string): Promise<boolean> {
+    if (this.busy[folder]) return false;
     this.#setBusy(folder, "Removing...");
     try {
       await api.uninstall(folder);
+      this.installed = this.installed.filter((m) => m.folder !== folder);
       this.toast(`Removed ${folder}`, "info");
+      return true;
     } catch (e) {
       this.toastError(e);
+      await this.refreshInstalled();
+      return false;
     } finally {
       this.#clearBusy(folder);
-      await this.refreshInstalled();
     }
   }
 
   async updateAll() {
-    if (this.batch) return;
+    if (this.updatingAll) return;
     const queue = this.updates.filter((item) => item.marker && !this.busy[item.marker.id]);
     if (!queue.length) return;
     const total = queue.length;
     let updated = 0;
     let failed = 0;
     const first = queue[0];
+    this.updatingAll = true;
     this.batch = {
       label: "Updating mods",
       current: 1,
@@ -567,7 +1036,8 @@ class App {
     try {
       for (let idx = 0; idx < queue.length; idx++) {
         const item = queue[idx];
-        const modId = item.marker!.id;
+        const modId = item.marker?.id;
+        if (!modId) continue;
         const title = item.marker?.title ?? item.folder;
         this.batch = {
           label: "Updating mods",
@@ -575,12 +1045,18 @@ class App {
           total,
           currentItem: title,
         };
-        const ok = await this.install(modId, { quiet: true });
+        const cur = this.installedById.get(modId);
+        const entry = this.byId.get(modId);
+        if (!cur?.marker || !entry || cur.marker.version === entry.version) continue;
+        if (this.busy[modId]) continue;
+        const ok = await this.install(modId, { quiet: true, skipRefresh: true });
         if (ok) updated += 1;
         else failed += 1;
       }
+      await this.refreshInstalled();
     } finally {
       this.batch = null;
+      this.updatingAll = false;
     }
     if (updated > 0 && failed === 0) {
       this.toast(`Updated ${updated} mod${updated === 1 ? "" : "s"}`, "ok");
@@ -596,22 +1072,3 @@ class App {
 }
 
 export const app = new App();
-
-export const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-
-/** "Cryptid | Talisman (>=2)" -> ["Cryptid", "Talisman"] */
-export const depAlternatives = (dep: string) =>
-  dep.split("|").map((d) => d.split(/[(<>=]/)[0].trim()).filter(Boolean);
-
-export function timeAgo(unix?: number): string {
-  if (!unix) return "";
-  const s = Date.now() / 1000 - unix;
-  const units: [number, string][] = [[31536000, "y"], [2592000, "mo"], [604800, "w"], [86400, "d"], [3600, "h"], [60, "m"]];
-  for (const [n, u] of units) if (s >= n) return `${Math.floor(s / n)}${u} ago`;
-  return "just now";
-}
-
-export function compact(n?: number): string {
-  if (n == null) return "";
-  return Intl.NumberFormat("en", { notation: "compact" }).format(n);
-}

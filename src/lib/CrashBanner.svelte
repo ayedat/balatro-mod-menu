@@ -13,12 +13,14 @@
   };
 
   async function disableSuspect(folder: string) {
-    if (disabling) return;
+    if (disabling || app.busy[folder]) return;
     disabling = true;
     try {
-      await app.setEnabled(folder, false);
-      app.toast(`Turned off ${titleOf(folder)}.`, "ok");
-      app.dismissCrash();
+      const ok = await app.setEnabled(folder, false);
+      if (ok) {
+        app.toast(`Turned off ${titleOf(folder)}.`, "ok");
+        app.dismissCrash();
+      }
     } finally {
       disabling = false;
     }
@@ -73,7 +75,7 @@
           type="button"
           class="btn red sm"
           class:loading={disabling}
-          disabled={disabling}
+          disabled={disabling || !!app.busy[c.suspects[0]]}
           onclick={() => disableSuspect(c.suspects[0])}
         >
           {#if disabling}

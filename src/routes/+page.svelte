@@ -1,20 +1,12 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
-  import { inTauriApp } from "$lib/api";
-  import CrashBanner from "$lib/CrashBanner.svelte";
-  import DeepLinkDialog from "$lib/DeepLinkDialog.svelte";
+  import { onMount, tick, type Component } from "svelte";
+  import { api, inTauriApp } from "$lib/api";
   import Icon, { type IconName } from "$lib/Icon.svelte";
-  import ModpacksView from "$lib/ModpacksView.svelte";
   import PlayButton from "$lib/PlayButton.svelte";
   import ProfileMenu from "$lib/ProfileMenu.svelte";
-  import UpdateBanner from "$lib/UpdateBanner.svelte";
   import { updater } from "$lib/updater.svelte";
   import BrowseView from "$lib/BrowseView.svelte";
-  import InstalledView from "$lib/InstalledView.svelte";
   import LovelyButton from "$lib/LovelyButton.svelte";
-  import LovelyCard from "$lib/LovelyCard.svelte";
-  import ModDetail from "$lib/ModDetail.svelte";
-  import SettingsView from "$lib/SettingsView.svelte";
   import Toasts from "$lib/Toasts.svelte";
   import { app, batchFraction } from "$lib/state.svelte";
   import type { ModEntry } from "$lib/types";
@@ -30,37 +22,147 @@
   let tab = $state<Tab>("browse");
   let open = $state<ModEntry | null>(null);
   let mainEl = $state<HTMLElement | null>(null);
+  let deepLinkQueue = $state<string[]>([]);
+  const deepLink = $derived(deepLinkQueue[0] ?? null);
 
-  let deepLink = $state<string | null>(null);
+  function enqueueDeepLinks(urls: string[] | null | undefined, dedupe = false) {
+    if (!urls?.length) return;
+    const next = [...deepLinkQueue];
+    for (const raw of urls) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (dedupe && next.includes(trimmed)) continue;
+      next.push(trimmed);
+    }
+    deepLinkQueue = next;
+  }
+
+  let InstalledViewComp = $state.raw<Component<{ onopen: (m: ModEntry) => void }> | null>(null);
+  let ModpacksViewComp = $state.raw<Component | null>(null);
+  let SettingsViewComp = $state.raw<Component | null>(null);
+  let ModDetailComp = $state.raw<Component<{ mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void }> | null>(null);
+  let DeepLinkDialogComp = $state.raw<Component<{ url: string; queued?: number; onclose: () => void }> | null>(null);
+  let CrashBannerComp = $state.raw<Component | null>(null);
+  let UpdateBannerComp = $state.raw<Component | null>(null);
+  let LovelyCardComp = $state.raw<Component<{ full?: boolean }> | null>(null);
+
+  const pendingLoads = new Set<string>();
+  function lazyLoad<T>(key: string, has: () => boolean, loader: () => Promise<T>, assign: (v: T) => void) {
+    if (has() || pendingLoads.has(key)) return;
+    pendingLoads.add(key);
+    loader()
+      .then(assign)
+      .catch(() => {})
+      .finally(() => pendingLoads.delete(key));
+  }
+
+  const loadInstalledView = () =>
+    lazyLoad("installed", () => !!InstalledViewComp, () => import("$lib/InstalledView.svelte").then((m) => m.default), (c) => (InstalledViewComp = c));
+  const loadModpacksView = () =>
+    lazyLoad("modpacks", () => !!ModpacksViewComp, () => import("$lib/ModpacksView.svelte").then((m) => m.default), (c) => (ModpacksViewComp = c));
+  const loadSettingsView = () =>
+    lazyLoad("settings", () => !!SettingsViewComp, () => import("$lib/SettingsView.svelte").then((m) => m.default), (c) => (SettingsViewComp = c));
+  const loadModDetail = () =>
+    lazyLoad(
+      "modDetail",
+      () => !!ModDetailComp,
+      () =>
+        Promise.all([
+          import("$lib/ModDetail.svelte"),
+          import("$lib/markdown").then((m) => m.preloadMarkdown()),
+        ]).then(([m]) => m.default),
+      (c) => (ModDetailComp = c),
+    );
+  const loadDeepLinkDialog = () =>
+    lazyLoad("deepLink", () => !!DeepLinkDialogComp, () => import("$lib/DeepLinkDialog.svelte").then((m) => m.default), (c) => (DeepLinkDialogComp = c));
+  const loadCrashBanner = () =>
+    lazyLoad("crash", () => !!CrashBannerComp, () => import("$lib/CrashBanner.svelte").then((m) => m.default), (c) => (CrashBannerComp = c));
+  const loadUpdateBanner = () =>
+    lazyLoad("update", () => !!UpdateBannerComp, () => import("$lib/UpdateBanner.svelte").then((m) => m.default), (c) => (UpdateBannerComp = c));
+  const loadLovelyCard = () =>
+    lazyLoad("lovelyCard", () => !!LovelyCardComp, () => import("$lib/LovelyCard.svelte").then((m) => m.default), (c) => (LovelyCardComp = c));
+
+  function preloadTab(id: Tab) {
+    if (id === "installed") loadInstalledView();
+    else if (id === "modpacks") loadModpacksView();
+    else if (id === "settings") loadSettingsView();
+  }
+
+  function selectTab(next: Tab) {
+    preloadTab(next);
+    tab = next;
+  }
+
+  function openMod(m: ModEntry) {
+    loadModDetail();
+    open = m;
+  }
 
   onMount(() => {
-    app.init();
-    updater.check();
-    if (inTauriApp) {
-      // balatro-mod-menu:// links, both the one that started the app and later ones
-      import("@tauri-apps/plugin-deep-link").then(async ({ getCurrent, onOpenUrl }) => {
-        const first = await getCurrent().catch(() => null);
-        if (first?.length) deepLink = first[0];
-        await onOpenUrl((urls) => urls.length && (deepLink = urls[0]));
-      });
-    }
+    void app.init();
+    updater.scheduleCheck();
+    if (!inTauriApp) return;
+
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    import("@tauri-apps/plugin-deep-link")
+      .then(async ({ getCurrent, onOpenUrl }) => {
+        const stop = await onOpenUrl((urls) => {
+          if (!disposed) enqueueDeepLinks(urls);
+        });
+        if (disposed) {
+          stop();
+          return;
+        }
+        unlisten = stop;
+
+        let pending: string[] | null = null;
+        try {
+          pending = await api.takePendingDeepLinks();
+        } catch {
+          pending = await getCurrent().catch(() => null);
+        }
+        if (!disposed) enqueueDeepLinks(pending, true);
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
-  // keep the card on the home screen until lovely is in, and on linux until
-  // they've dealt with the launch option
-  let launchDone = $state(typeof localStorage !== "undefined" && !!localStorage.getItem("lovelyLaunchDone"));
   const showLovelyCard = $derived(
-    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !launchDone),
+    app.lovely === "missing" || (!!app.status?.lovely?.launch_option && !app.launchDone),
   );
   const lovelyCardVisible = $derived(showLovelyCard && tab === "browse");
-
-  // determinate progress for batches (Update all), indeterminate for everything else
+  const shownMod = $derived(open ? (app.byId.get(open.id) ?? open) : null);
   const taskProgress = $derived(app.batch && app.batch.total > 0 ? batchFraction(app.batch) : null);
+
+  $effect(() => {
+    if (tab === "installed") loadInstalledView();
+    else if (tab === "modpacks") loadModpacksView();
+    else if (tab === "settings") loadSettingsView();
+  });
+  $effect(() => {
+    if (open) loadModDetail();
+  });
+  $effect(() => {
+    if (deepLink) loadDeepLinkDialog();
+  });
+  $effect(() => {
+    if (app.crash) loadCrashBanner();
+  });
+  $effect(() => {
+    if (updater.update) loadUpdateBanner();
+  });
+  $effect(() => {
+    if (showLovelyCard && tab === "browse") loadLovelyCard();
+  });
 
   function badgeFor(id: Tab): { text: string; tone: "" | "red" } | null {
     if (id === "installed" && app.updates.length) return { text: String(app.updates.length), tone: "" };
-    // when lovely is simply missing the header button + home card already say so; only the
-    // "can't find the game" case needs the settings tab to call for attention
     if (id === "settings" && app.lovely === "nogame") return { text: "!", tone: "red" };
     return null;
   }
@@ -74,7 +176,7 @@
     else if (e.key === "End") next = TABS.length - 1;
     if (next < 0) return;
     e.preventDefault();
-    tab = TABS[next].id;
+    selectTab(TABS[next].id);
     tick().then(() => document.getElementById(`tab-${tab}`)?.focus());
   }
 
@@ -106,7 +208,9 @@
           aria-selected={tab === t.id}
           aria-controls="panel-{t.id}"
           tabindex={tab === t.id ? 0 : -1}
-          onclick={() => (tab = t.id)}
+          onpointerenter={() => preloadTab(t.id)}
+          onfocus={() => preloadTab(t.id)}
+          onclick={() => selectTab(t.id)}
         >
           <Icon name={t.icon} size={16} />
           <span class="tab-label">{t.label}</span>
@@ -119,7 +223,7 @@
   </nav>
 
   <div class="right">
-    <LovelyButton onmanage={() => (tab = "settings")} quiet={lovelyCardVisible} />
+    <LovelyButton onmanage={() => selectTab("settings")} quiet={lovelyCardVisible} />
     <ProfileMenu />
     <button
       type="button"
@@ -163,29 +267,26 @@
   {/if}
 </div>
 
-<UpdateBanner />
-<CrashBanner />
+{#if updater.update && UpdateBannerComp}
+  <UpdateBannerComp />
+{/if}
+{#if app.crash && CrashBannerComp}
+  <CrashBannerComp />
+{/if}
 
 {#if app.lovely === "nogame" && app.status && tab !== "settings"}
-  <button type="button" class="banner warn setup" onclick={() => (tab = "settings")}>
+  <button type="button" class="banner warn setup" onclick={() => selectTab("settings")}>
     <Icon name="alert-triangle" size={18} />
     <span class="setup-text">Couldn't find Balatro. Set the game folder in Settings.</span>
     <Icon name="chevron-right" size={16} />
   </button>
 {/if}
 
-{#if lovelyCardVisible}
+{#if lovelyCardVisible && LovelyCardComp}
   <div class="lovely-card">
-    <LovelyCard />
+    <LovelyCardComp />
     {#if app.status?.lovely?.launch_option}
-      <button
-        type="button"
-        class="done"
-        onclick={() => {
-          localStorage.setItem("lovelyLaunchDone", "1");
-          launchDone = true;
-        }}
-      >
+      <button type="button" class="done" onclick={() => app.dismissLaunchOption()}>
         <Icon name="check" size={14} /> Done, hide this
       </button>
     {/if}
@@ -195,23 +296,27 @@
 <main id="main-content" tabindex="-1" bind:this={mainEl}>
   <div role="tabpanel" id="panel-{tab}" aria-labelledby="tab-{tab}">
     {#if tab === "browse"}
-      <BrowseView onopen={(m) => (open = m)} />
+      <BrowseView onopen={openMod} />
     {:else if tab === "installed"}
-      <InstalledView onopen={(m) => (open = m)} />
+      {#if InstalledViewComp}<InstalledViewComp onopen={openMod} />{/if}
     {:else if tab === "modpacks"}
-      <ModpacksView />
-    {:else}
-      <SettingsView />
+      {#if ModpacksViewComp}<ModpacksViewComp />{/if}
+    {:else if SettingsViewComp}
+      <SettingsViewComp />
     {/if}
   </div>
 </main>
 
-{#if open}
-  <ModDetail mod={open} onclose={() => (open = null)} onopen={(m) => (open = m)} />
+{#if shownMod && ModDetailComp}
+  <ModDetailComp mod={shownMod} onclose={() => (open = null)} onopen={openMod} />
 {/if}
 
-{#if deepLink}
-  <DeepLinkDialog url={deepLink} onclose={() => (deepLink = null)} />
+{#if deepLink && DeepLinkDialogComp}
+  <DeepLinkDialogComp
+    url={deepLink}
+    queued={deepLinkQueue.length - 1}
+    onclose={() => (deepLinkQueue = deepLinkQueue.slice(1))}
+  />
 {/if}
 
 <Toasts />
