@@ -299,3 +299,96 @@ export interface BrowseFilterOptions {
   view?: "all" | "favorites" | "fresh" | "popular";
   nowSec?: number;
 }
+
+export interface CreatorMod {
+  id: string;
+  name: string;
+  author: string;
+  description: string;
+  version: string;
+  prefix: string;
+  badge_colour: string;
+  jokers: CustomJoker[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CustomJoker {
+  key: string;
+  name: string;
+  rarity: 1 | 2 | 3 | 4;
+  cost: number;
+  blueprint_compat: boolean;
+  eternal_compat: boolean;
+  perishable_compat: boolean;
+  description: string[];
+  description_auto: boolean;
+  placeholder: { bg: string; fg: string; glyph: string };
+  has_art: boolean;
+  rules: Rule[];
+}
+
+export interface Rule {
+  trigger: Trigger;
+  conditions: Condition[];
+  effects: Effect[];
+}
+
+export type Trigger =
+  | "hand_scored"
+  | "card_scored"
+  | "card_held"
+  | "retrigger_scored"
+  | "card_discarded"
+  | "blind_selected"
+  | "end_of_round";
+
+export type Condition =
+  | { kind: "hand_type"; hand: PokerHand; mode: "is" | "contains" }
+  | { kind: "card_suit"; suit: "Spades" | "Hearts" | "Clubs" | "Diamonds" }
+  | { kind: "card_rank"; ranks: number[] }
+  | { kind: "card_face" }
+  | { kind: "hand_size"; op: "lte" | "gte"; n: number }
+  | { kind: "no_discards_left" }
+  | { kind: "chance"; one_in: number };
+
+export type PokerHand =
+  | "High Card"
+  | "Pair"
+  | "Two Pair"
+  | "Three of a Kind"
+  | "Straight"
+  | "Flush"
+  | "Full House"
+  | "Four of a Kind"
+  | "Straight Flush"
+  | "Five of a Kind"
+  | "Flush House"
+  | "Flush Five";
+
+export type Effect =
+  | { kind: "chips"; amount: number }
+  | { kind: "mult"; amount: number }
+  | { kind: "xmult"; amount: number }
+  | { kind: "dollars"; amount: number }
+  | { kind: "repetitions"; amount: number };
+
+export interface CreatorBuild {
+  main_lua: string;
+  manifest_json: string;
+  warnings: string[];
+}
+
+export interface CreatorInstall {
+  folder: string;
+}
+
+export interface CreatorStatus {
+  installed: boolean;
+  folder: string | null;
+  outdated: boolean;
+}
+
+export interface CreatorExport {
+  path: string;
+}

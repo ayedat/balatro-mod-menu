@@ -11,11 +11,12 @@
   import { app, batchFraction } from "$lib/state.svelte";
   import type { ModEntry } from "$lib/types";
 
-  type Tab = "browse" | "installed" | "modpacks" | "settings";
+  type Tab = "browse" | "installed" | "modpacks" | "create" | "settings";
   const TABS: { id: Tab; label: string; icon: IconName }[] = [
     { id: "browse", label: "Browse", icon: "search" },
     { id: "installed", label: "Installed", icon: "package" },
     { id: "modpacks", label: "Modpacks", icon: "layers" },
+    { id: "create", label: "Create", icon: "sparkles" },
     { id: "settings", label: "Settings", icon: "settings" },
   ];
 
@@ -39,6 +40,7 @@
 
   let InstalledViewComp = $state.raw<Component<{ onopen: (m: ModEntry) => void }> | null>(null);
   let ModpacksViewComp = $state.raw<Component | null>(null);
+  let CreatorViewComp = $state.raw<Component | null>(null);
   let SettingsViewComp = $state.raw<Component | null>(null);
   let ModDetailComp = $state.raw<Component<{ mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void }> | null>(null);
   let DeepLinkDialogComp = $state.raw<Component<{ url: string; queued?: number; onclose: () => void }> | null>(null);
@@ -60,6 +62,8 @@
     lazyLoad("installed", () => !!InstalledViewComp, () => import("$lib/InstalledView.svelte").then((m) => m.default), (c) => (InstalledViewComp = c));
   const loadModpacksView = () =>
     lazyLoad("modpacks", () => !!ModpacksViewComp, () => import("$lib/ModpacksView.svelte").then((m) => m.default), (c) => (ModpacksViewComp = c));
+  const loadCreatorView = () =>
+    lazyLoad("create", () => !!CreatorViewComp, () => import("$lib/CreatorView.svelte").then((m) => m.default), (c) => (CreatorViewComp = c));
   const loadSettingsView = () =>
     lazyLoad("settings", () => !!SettingsViewComp, () => import("$lib/SettingsView.svelte").then((m) => m.default), (c) => (SettingsViewComp = c));
   const loadModDetail = () =>
@@ -85,6 +89,7 @@
   function preloadTab(id: Tab) {
     if (id === "installed") loadInstalledView();
     else if (id === "modpacks") loadModpacksView();
+    else if (id === "create") loadCreatorView();
     else if (id === "settings") loadSettingsView();
   }
 
@@ -143,6 +148,7 @@
   $effect(() => {
     if (tab === "installed") loadInstalledView();
     else if (tab === "modpacks") loadModpacksView();
+    else if (tab === "create") loadCreatorView();
     else if (tab === "settings") loadSettingsView();
   });
   $effect(() => {
@@ -301,8 +307,10 @@
       {#if InstalledViewComp}<InstalledViewComp onopen={openMod} />{/if}
     {:else if tab === "modpacks"}
       {#if ModpacksViewComp}<ModpacksViewComp />{/if}
-    {:else if SettingsViewComp}
-      <SettingsViewComp />
+    {:else if tab === "create"}
+      {#if CreatorViewComp}<CreatorViewComp />{/if}
+    {:else if tab === "settings"}
+      {#if SettingsViewComp}<SettingsViewComp />{/if}
     {/if}
   </div>
 </main>
@@ -533,7 +541,7 @@
   }
 
   /* two-row header on narrower windows: brand + actions on top, tabs underneath */
-  @media (max-width: 1140px) {
+  @media (max-width: 1360px) {
     header {
       padding: 10px 14px;
       gap: 8px 10px;

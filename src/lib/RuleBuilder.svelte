@@ -1,0 +1,412 @@
+<script lang="ts">
+  import {
+    CONDITION_LABEL,
+    EFFECT_LABEL,
+    POKER_HANDS,
+    RANKS,
+    SUITS,
+    TRIGGERS,
+    coerceRule,
+    defaultCondition,
+    defaultEffect,
+    emptyRule,
+    rankShort,
+    triggerSpec,
+    type ConditionKind,
+    type EffectKind,
+  } from "./creator";
+  import type { Condition, Effect, Rule, Trigger } from "./types";
+
+  interface Props {
+    rules: Rule[];
+    onchange: (rules: Rule[]) => void;
+  }
+
+  let { rules, onchange }: Props = $props();
+
+  function update(mutator: (next: Rule[]) => void) {
+    const next = structuredClone($state.snapshot(rules)) as Rule[];
+    mutator(next);
+    onchange(next);
+  }
+
+  function setTrigger(index: number, trigger: Trigger) {
+    update((next) => {
+      next[index] = coerceRule(next[index], trigger);
+    });
+  }
+
+  function addCondition(index: number, kind: ConditionKind) {
+    if (!kind) return;
+    update((next) => {
+      next[index].conditions = [...next[index].conditions, defaultCondition(kind)];
+    });
+  }
+
+  function addEffect(index: number, kind: EffectKind) {
+    if (!kind) return;
+    update((next) => {
+      next[index].effects = [...next[index].effects, defaultEffect(kind)];
+    });
+  }
+
+  function removeCondition(ruleIndex: number, conditionIndex: number) {
+    update((next) => {
+      next[ruleIndex].conditions = next[ruleIndex].conditions.filter((_, i) => i !== conditionIndex);
+    });
+  }
+
+  function removeEffect(ruleIndex: number, effectIndex: number) {
+    update((next) => {
+      next[ruleIndex].effects = next[ruleIndex].effects.filter((_, i) => i !== effectIndex);
+    });
+  }
+
+  function patchCondition(ruleIndex: number, conditionIndex: number, condition: Condition) {
+    update((next) => {
+      next[ruleIndex].conditions[conditionIndex] = condition;
+    });
+  }
+
+  function patchEffect(ruleIndex: number, effectIndex: number, effect: Effect) {
+    update((next) => {
+      next[ruleIndex].effects[effectIndex] = effect;
+    });
+  }
+
+  function setEffectKind(ruleIndex: number, effectIndex: number, kind: EffectKind) {
+    update((next) => {
+      const current = next[ruleIndex].effects[effectIndex];
+      const fresh = defaultEffect(kind);
+      if (kind === "repetitions") fresh.amount = Math.min(10, Math.max(1, Math.round(current.amount) || 1));
+      else if (kind === "xmult") fresh.amount = current.amount > 0 ? current.amount : 2;
+      else fresh.amount = Number.isFinite(current.amount) ? current.amount : fresh.amount;
+      next[ruleIndex].effects[effectIndex] = fresh;
+    });
+  }
+
+  function toggleRank(ruleIndex: number, conditionIndex: number, condition: Extract<Condition, { kind: "card_rank" }>, rank: number) {
+    const has = condition.ranks.includes(rank);
+    const ranks = has ? condition.ranks.filter((item) => item !== rank) : [...condition.ranks, rank].sort((a, b) => a - b);
+    if (ranks.length === 0) return;
+    patchCondition(ruleIndex, conditionIndex, { kind: "card_rank", ranks });
+  }
+
+  function readNumber(raw: string, fallback: number): number {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+</script>
+
+<div class="rules">
+  {#if rules.length === 0}
+    <p class="hint">Add a rule to say when this joker does something.</p>
+  {/if}
+
+  {#each rules as rule, ri (ri)}
+    {@const spec = triggerSpec(rule.trigger)}
+    <article class="rule">
+      <div class="sentence">
+        <span class="word">When</span>
+        <select
+          aria-label="When this rule happens"
+          value={rule.trigger}
+          onchange={(e) => setTrigger(ri, e.currentTarget.value as Trigger)}
+        >
+          {#each TRIGGERS as trigger (trigger.id)}
+            <option value={trigger.id}>{trigger.when}</option>
+          {/each}
+        </select>
+
+        <span class="word">if</span>
+        {#if rule.conditions.length === 0}
+          <span class="quiet">always</span>
+        {/if}
+        {#each rule.conditions as condition, ci (ci)}
+          <span class="chip-row">
+            {#if condition.kind === "hand_type"}
+              <select
+                aria-label="Hand match"
+                value={condition.mode}
+                onchange={(e) =>
+                  patchCondition(ri, ci, {
+                    kind: "hand_type",
+                    hand: condition.hand,
+                    mode: e.currentTarget.value === "is" ? "is" : "contains",
+                  })}
+              >
+                <option value="contains">contains</option>
+                <option value="is">is</option>
+              </select>
+              <select
+                aria-label="Poker hand"
+                value={condition.hand}
+                onchange={(e) =>
+                  patchCondition(ri, ci, {
+                    kind: "hand_type",
+                    mode: condition.mode,
+                    hand: e.currentTarget.value as typeof condition.hand,
+                  })}
+              >
+                {#each POKER_HANDS as hand (hand)}
+                  <option value={hand}>{hand}</option>
+                {/each}
+              </select>
+            {:else if condition.kind === "card_suit"}
+              <span class="quiet">suit</span>
+              <select
+                aria-label="Suit"
+                value={condition.suit}
+                onchange={(e) =>
+                  patchCondition(ri, ci, {
+                    kind: "card_suit",
+                    suit: e.currentTarget.value as typeof condition.suit,
+                  })}
+              >
+                {#each SUITS as suit (suit)}
+                  <option value={suit}>{suit}</option>
+                {/each}
+              </select>
+            {:else if condition.kind === "card_rank"}
+              <span class="ranks" role="group" aria-label="Ranks">
+                {#each RANKS as rank (rank)}
+                  <button
+                    type="button"
+                    class="rank"
+                    class:on={condition.ranks.includes(rank)}
+                    aria-pressed={condition.ranks.includes(rank)}
+                    onclick={() => toggleRank(ri, ci, condition, rank)}
+                  >
+                    {rankShort(rank)}
+                  </button>
+                {/each}
+              </span>
+            {:else if condition.kind === "card_face"}
+              <span class="quiet">it is a face card</span>
+            {:else if condition.kind === "hand_size"}
+              <select
+                aria-label="How many cards were played"
+                value={condition.op}
+                onchange={(e) =>
+                  patchCondition(ri, ci, {
+                    kind: "hand_size",
+                    op: e.currentTarget.value === "gte" ? "gte" : "lte",
+                    n: condition.n,
+                  })}
+              >
+                <option value="lte">at most</option>
+                <option value="gte">at least</option>
+              </select>
+              <input
+                class="tiny"
+                type="number"
+                min="1"
+                max="5"
+                step="1"
+                aria-label="Number of cards played"
+                value={condition.n}
+                oninput={(e) =>
+                  patchCondition(ri, ci, {
+                    kind: "hand_size",
+                    op: condition.op,
+                    n: Math.round(readNumber(e.currentTarget.value, condition.n)),
+                  })}
+              />
+              <span class="quiet">cards played</span>
+            {:else if condition.kind === "no_discards_left"}
+              <span class="quiet">no discards are left</span>
+            {:else if condition.kind === "chance"}
+              <span class="quiet">1 in</span>
+              <input
+                class="tiny"
+                type="number"
+                min="2"
+                max="1000"
+                step="1"
+                aria-label="Chance denominator"
+                value={condition.one_in}
+                oninput={(e) =>
+                  patchCondition(ri, ci, {
+                    kind: "chance",
+                    one_in: Math.round(readNumber(e.currentTarget.value, condition.one_in)),
+                  })}
+              />
+            {/if}
+            <button
+              type="button"
+              class="btn ghost sm icon-only"
+              aria-label="Remove {CONDITION_LABEL[condition.kind]} condition"
+              onclick={() => removeCondition(ri, ci)}
+            >
+              ×
+            </button>
+          </span>
+        {/each}
+        <select
+          class="adder"
+          aria-label="Add a condition"
+          value=""
+          onchange={(e) => {
+            const kind = e.currentTarget.value as ConditionKind;
+            e.currentTarget.value = "";
+            addCondition(ri, kind);
+          }}
+        >
+          <option value="">Add condition</option>
+          {#each spec.conditions as kind (kind)}
+            <option value={kind}>{CONDITION_LABEL[kind]}</option>
+          {/each}
+        </select>
+
+        <span class="word">give</span>
+        {#each rule.effects as effect, ei (ei)}
+          <span class="chip-row">
+            <select
+              aria-label="Effect"
+              value={effect.kind}
+              onchange={(e) => setEffectKind(ri, ei, e.currentTarget.value as EffectKind)}
+            >
+              {#each spec.effects as kind (kind)}
+                <option value={kind}>{EFFECT_LABEL[kind]}</option>
+              {/each}
+            </select>
+            <input
+              class="tiny"
+              type="number"
+              aria-label="Amount"
+              min={effect.kind === "repetitions" ? 1 : effect.kind === "xmult" ? 0.1 : undefined}
+              max={effect.kind === "repetitions" ? 10 : undefined}
+              step={effect.kind === "xmult" ? 0.1 : 1}
+              value={effect.amount}
+              oninput={(e) =>
+                patchEffect(ri, ei, {
+                  ...effect,
+                  amount: readNumber(e.currentTarget.value, effect.amount),
+                })}
+            />
+            <button
+              type="button"
+              class="btn ghost sm icon-only"
+              aria-label="Remove {EFFECT_LABEL[effect.kind]} effect"
+              onclick={() => removeEffect(ri, ei)}
+            >
+              ×
+            </button>
+          </span>
+        {/each}
+        <select
+          class="adder"
+          aria-label="Add an effect"
+          value=""
+          onchange={(e) => {
+            const kind = e.currentTarget.value as EffectKind;
+            e.currentTarget.value = "";
+            addEffect(ri, kind);
+          }}
+        >
+          <option value="">Add effect</option>
+          {#each spec.effects as kind (kind)}
+            <option value={kind}>{EFFECT_LABEL[kind]}</option>
+          {/each}
+        </select>
+      </div>
+      <button type="button" class="btn danger sm" onclick={() => update((next) => next.splice(ri, 1))}>
+        Remove rule
+      </button>
+    </article>
+  {/each}
+
+  <button type="button" class="btn ghost" onclick={() => onchange([...structuredClone($state.snapshot(rules)) as Rule[], emptyRule()])}>
+    Add rule
+  </button>
+</div>
+
+<style>
+  .rules {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .hint,
+  .quiet {
+    color: var(--muted);
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 0.88rem;
+  }
+
+  .rule {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--line);
+    background: var(--bg-2);
+  }
+
+  .sentence {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .word {
+    font-weight: 800;
+    color: var(--text-2);
+  }
+
+  .chip-row {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+
+  .tiny {
+    width: 5.2rem;
+  }
+
+  .adder {
+    max-width: 11rem;
+  }
+
+  .ranks {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .rank {
+    min-width: 1.7rem;
+    height: 1.7rem;
+    padding: 0 5px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--line-hi);
+    background: var(--bg);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 800;
+    cursor: pointer;
+  }
+
+  .rank.on {
+    background: var(--fill-blue);
+    border-color: var(--fill-blue-top);
+    color: #fff;
+  }
+
+  select,
+  input {
+    font-size: 0.86rem;
+  }
+</style>
