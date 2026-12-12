@@ -2106,8 +2106,11 @@ async fn creator_build(r#mod: creator::CreatorMod) -> Result<creator::GeneratedM
 #[tauri::command]
 async fn creator_install(state: State<'_, AppState>, id: String) -> Result<creator::InstallResult> {
     let st = state.inner().clone();
-    st.run_mods_blocking(move |mods| creator::Store::from_config().install(&id, &mods))
-        .await
+    let game_dir = st.paths().game_dir;
+    st.run_mods_blocking(move |mods| {
+        creator::Store::from_config().install_at(&id, &mods, game_dir.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2123,6 +2126,37 @@ async fn creator_status(state: State<'_, AppState>, id: String) -> Result<creato
     run_blocking_result(move || {
         let mods = st.mods_dir().ok();
         creator::Store::from_config().status(&id, mods.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_set_sound(id: String, key: String, data: String, ext: String) -> Result<()> {
+    run_blocking_result(move || creator::Store::from_config().set_sound(&id, &key, &data, &ext))
+        .await
+}
+
+#[tauri::command]
+async fn creator_get_sound(id: String, key: String) -> Result<Option<String>> {
+    run_blocking_result(move || creator::Store::from_config().get_sound(&id, &key)).await
+}
+
+#[tauri::command]
+async fn creator_list_atlases(state: State<'_, AppState>) -> Result<Vec<creator::AtlasInfo>> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let game = st.paths().game_dir;
+        creator::list_atlases(game.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_atlas_image(state: State<'_, AppState>, key: String) -> Result<String> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let game = st.paths().game_dir;
+        creator::atlas_image(game.as_deref(), &key)
     })
     .await
 }
@@ -2259,6 +2293,10 @@ pub fn run() {
             creator_delete,
             creator_set_art,
             creator_get_art,
+            creator_set_sound,
+            creator_get_sound,
+            creator_list_atlases,
+            creator_atlas_image,
             creator_build,
             creator_install,
             creator_uninstall,

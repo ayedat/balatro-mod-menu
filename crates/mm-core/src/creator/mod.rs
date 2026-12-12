@@ -137,6 +137,30 @@
 //!   `context.main_scoring and context.cardarea == G.play` for chips/mult,
 //!   `context.post_joker` for xmult on jokers, `context.repetition` for
 //!   retriggers, `context.end_of_round` for held cash.
+//!
+//! v3 round 3 (suits, ranks, sounds, texture patches) was checked against
+//! Steamodded `main` on 2026-12-12 (`src/game_object.lua`, `src/utils.lua`,
+//! `lovely/sound.toml`, `lovely/atlas.toml`, `lovely/playing_card.toml`):
+//! - `SMODS.Suit` requires `key`, `card_key`, `pos`, `ui_pos`. `lc_colour` /
+//!   `hc_colour` may be hex strings (`process_loc_text` calls `HEX`).
+//!   `lc_atlas`, `hc_atlas`, `lc_ui_atlas`, and `hc_ui_atlas` are prefixed
+//!   with the mod id. `card_key` is prefixed too. `in_pool` is what
+//!   `SMODS.add_to_pool` calls. `initial_deck.suits` compares suit keys;
+//!   challenge `yes_suits` is a `card_key` map.
+//! - `SMODS.Rank` requires `key`, `pos`, `nominal`. `next` is the straight
+//!   step (`"10"`'s next is `"Jack"`, Ace's next is `"2"`). `suit_map`
+//!   forces the card onto the rank atlas. `straight_edge` and `face` match
+//!   the vanilla fields. Vanilla ranks are updated with
+//!   `SMODS.Rank:take_ownership`.
+//! - `SMODS.Sound` requires `key` and `path` (`assets/sounds/<path>`).
+//!   `replace` may be a table `{ key, args = { pitch, volume } }`.
+//!   `select_music_track` is only legal when the key contains `music`;
+//!   `get_current_music` keeps the highest priority.
+//!   `lovely/sound.toml` consults it before the vanilla track.
+//! - `SMODS.Atlas` `prefix_config = { key = false }` overrides a vanilla key
+//!   (`raw_key` is deprecated). `atlas_table = "ANIMATION_ATLAS"` is how
+//!   `blind_chips` is stored. Export composites with `love.image.newImageData`
+//!   and `ImageData:paste` at load so vanilla pixels are not shipped.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -166,12 +190,21 @@ mod consumable;
 mod deck;
 mod edition;
 mod enhancement;
+mod face;
 mod joker;
 mod lua;
+mod rank;
 mod rarity;
+#[cfg(test)]
+mod round3_tests;
 mod seal;
+mod sound;
+mod suit;
 mod tag;
+mod texture;
 mod voucher;
+
+pub use texture::{AtlasInfo, atlas_image, list_atlases};
 
 pub use lua::lua_quote;
 
@@ -225,6 +258,18 @@ pub struct CreatorMod {
     /// Editions. No art. Missing on older projects.
     #[serde(default)]
     pub editions: Vec<CustomEdition>,
+    /// Custom suits. Missing on older projects.
+    #[serde(default)]
+    pub suits: Vec<CustomSuit>,
+    /// Custom ranks. Missing on older projects.
+    #[serde(default)]
+    pub ranks: Vec<CustomRank>,
+    /// Replacement sounds and music. Missing on older projects.
+    #[serde(default)]
+    pub sounds: Vec<SoundAsset>,
+    /// Patches painted onto vanilla atlases. Missing on older projects.
+    #[serde(default)]
+    pub textures: Vec<TexturePatch>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -480,7 +525,7 @@ pub enum Suit {
 }
 
 impl Suit {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Spades => "Spades",
             Self::Hearts => "Hearts",
@@ -803,9 +848,9 @@ pub struct DeckStart {
     #[serde(default)]
     pub consumable_slots: i64,
     #[serde(default)]
-    pub suits: Option<Vec<Suit>>,
+    pub suits: Option<Vec<CardSuit>>,
     #[serde(default)]
-    pub ranks: Option<Vec<u8>>,
+    pub ranks: Option<Vec<CardRank>>,
     #[serde(default)]
     pub enhancement: Option<EnhancementPick>,
     #[serde(default)]
@@ -869,9 +914,9 @@ pub struct Challenge {
     #[serde(default)]
     pub banned: ChallengeBanned,
     #[serde(default)]
-    pub suits: Option<Vec<Suit>>,
+    pub suits: Option<Vec<CardSuit>>,
     #[serde(default)]
-    pub ranks: Option<Vec<u8>>,
+    pub ranks: Option<Vec<CardRank>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1279,6 +1324,143 @@ pub struct CustomEdition {
     pub in_shop: bool,
     #[serde(default)]
     pub extra_cost: i64,
+}
+
+/// A vanilla suit name or a bare mod suit key.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum CardSuit {
+    Vanilla(Suit),
+    Mod(String),
+}
+
+/// A vanilla rank (`2`..=`14`) or a bare mod rank key.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum CardRank {
+    Vanilla(u8),
+    Mod(String),
+}
+
+fn default_after() -> CardRank {
+    CardRank::Vanilla(10)
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolMode {
+    #[default]
+    Always,
+    DeckOnly,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundKind {
+    #[default]
+    Replace,
+    Music,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicWhen {
+    Always,
+    Shop,
+    Boss,
+    Booster,
+    MainMenu,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CustomSuit {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub glyph: String,
+    #[serde(default = "default_lc")]
+    pub lc_colour: String,
+    #[serde(default = "default_hc")]
+    pub hc_colour: String,
+    #[serde(default)]
+    pub has_icon: bool,
+    #[serde(default)]
+    pub in_pool: PoolMode,
+}
+
+fn default_lc() -> String {
+    "E44B4B".into()
+}
+
+fn default_hc() -> String {
+    "3D4A6B".into()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomRank {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub shorthand: String,
+    #[serde(default = "default_nominal")]
+    pub nominal: i64,
+    #[serde(default)]
+    pub face: bool,
+    #[serde(default = "default_after")]
+    pub after: CardRank,
+    #[serde(default)]
+    pub straight_edge: bool,
+    #[serde(default)]
+    pub in_pool: PoolMode,
+}
+
+fn default_nominal() -> i64 {
+    10
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SoundAsset {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: SoundKind,
+    #[serde(default)]
+    pub replaces: Option<String>,
+    #[serde(default)]
+    pub when: Option<MusicWhen>,
+    #[serde(default = "default_one")]
+    pub volume: f64,
+    #[serde(default = "default_one")]
+    pub pitch: f64,
+    #[serde(default)]
+    pub has_file: bool,
+    /// Set when audio is uploaded. Install also detects `.ogg` / `.wav` on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TexturePatch {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub atlas: String,
+    #[serde(default)]
+    pub x: i64,
+    #[serde(default)]
+    pub y: i64,
+    #[serde(default)]
+    pub has_art: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1747,6 +1929,20 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     for (i, e) in m.editions.iter_mut().enumerate() {
         edition::normalise_edition(i, e, &mut edition_keys)?;
     }
+    for (i, s) in m.suits.iter_mut().enumerate() {
+        suit::normalise_suit(i, s, &mut seen)?;
+    }
+    for (i, r) in m.ranks.iter_mut().enumerate() {
+        rank::normalise_rank(i, r, &mut seen)?;
+    }
+    rank::check_rank_graph(m)?;
+    let mut sound_objects = HashSet::new();
+    for (i, s) in m.sounds.iter_mut().enumerate() {
+        sound::normalise_sound(i, s, &mut seen, &mut sound_objects)?;
+    }
+    for (i, t) in m.textures.iter_mut().enumerate() {
+        texture::normalise_texture(i, t, &mut seen)?;
+    }
     let mut challenge_keys = HashSet::new();
     for (i, c) in m.challenges.iter_mut().enumerate() {
         challenge::normalise_challenge(i, c, &mut challenge_keys)?;
@@ -1759,6 +1955,22 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     challenge::check_challenge_refs(m)?;
     consumable::check_consumable_refs(m)?;
     booster::check_booster_pools(m)?;
+    for (i, d) in m.decks.iter().enumerate() {
+        if let Some(suits) = &d.start.suits {
+            suit::check_listed_suits(&format!("decks[{i}].start.suits"), suits, m)?;
+        }
+        if let Some(ranks) = &d.start.ranks {
+            rank::check_listed_ranks(&format!("decks[{i}].start.ranks"), ranks, m)?;
+        }
+    }
+    for (i, c) in m.challenges.iter().enumerate() {
+        if let Some(suits) = &c.suits {
+            suit::check_listed_suits(&format!("challenges[{i}].suits"), suits, m)?;
+        }
+        if let Some(ranks) = &c.ranks {
+            rank::check_listed_ranks(&format!("challenges[{i}].ranks"), ranks, m)?;
+        }
+    }
     Ok(())
 }
 
@@ -1879,20 +2091,6 @@ pub(super) fn normalise_ranks(path: &str, ranks: &mut Vec<u8>) -> Result<()> {
     }
     ranks.sort_unstable();
     ranks.dedup();
-    Ok(())
-}
-
-pub(super) fn normalise_suits(path: &str, suits: &mut Vec<Suit>) -> Result<()> {
-    if suits.is_empty() {
-        return Err(field_err(path, "must not be empty"));
-    }
-    let mut out = Vec::new();
-    for s in suits.drain(..) {
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    }
-    *suits = out;
     Ok(())
 }
 
@@ -2202,7 +2400,11 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
         && m.boosters.is_empty()
         && m.enhancements.is_empty()
         && m.seals.is_empty()
-        && m.editions.is_empty();
+        && m.editions.is_empty()
+        && m.suits.is_empty()
+        && m.ranks.is_empty()
+        && m.sounds.is_empty()
+        && m.textures.is_empty();
     if empty {
         w.push("mod: no jokers".into());
     }
@@ -2254,6 +2456,16 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
             w.push(format!("seals[{i}]: no art"));
         }
     }
+    for (i, s) in m.sounds.iter().enumerate() {
+        if !s.has_file {
+            w.push(format!("sounds[{i}]: no audio file"));
+        }
+    }
+    for (i, t) in m.textures.iter().enumerate() {
+        if !t.has_art {
+            w.push(format!("textures[{i}]: no art"));
+        }
+    }
     w
 }
 
@@ -2285,9 +2497,20 @@ fn manifest_json(m: &CreatorMod) -> Result<String> {
 }
 
 fn generate(m: &CreatorMod) -> Result<GeneratedMod> {
+    generate_ship(m, false)
+}
+
+fn generate_ship(m: &CreatorMod, export_paint: bool) -> Result<GeneratedMod> {
     let mut buf = lua::Buf { s: String::new() };
     buf.line(0, "-- made with Balatro Mod Menu's joker creator");
     buf.line(0, "");
+    if export_paint {
+        let paint = texture::compositor_lua(m);
+        if !paint.is_empty() {
+            buf.s.push_str(&paint);
+            buf.s.push('\n');
+        }
+    }
     let mut started = false;
     let mut sep = |buf: &mut lua::Buf| {
         if started {
@@ -2346,6 +2569,22 @@ fn generate(m: &CreatorMod) -> Result<GeneratedMod> {
     for e in &m.editions {
         sep(&mut buf);
         edition::emit_edition(&mut buf, e);
+    }
+    for s in &m.suits {
+        sep(&mut buf);
+        suit::emit_suit(&mut buf, s);
+    }
+    if !m.ranks.is_empty() {
+        sep(&mut buf);
+        rank::emit_ranks(&mut buf, m);
+    }
+    for s in &m.sounds {
+        sep(&mut buf);
+        sound::emit_sound(&mut buf, s);
+    }
+    if m.textures.iter().any(|t| !t.atlas.is_empty()) {
+        sep(&mut buf);
+        texture::emit_atlases(&mut buf, m);
     }
     Ok(GeneratedMod {
         main_lua: buf.s,
@@ -2648,6 +2887,10 @@ fn art_pixels(m: &CreatorMod, key: &str) -> Option<(u32, u32)> {
         Some((71, 95))
     } else if m.tags.iter().any(|t| t.key == key) || m.blinds.iter().any(|b| b.key == key) {
         Some((34, 34))
+    } else if m.suits.iter().any(|s| s.key == key) {
+        Some((18, 18))
+    } else if let Some(t) = m.textures.iter().find(|t| t.key == key) {
+        texture::cell_size(&t.atlas)
     } else {
         None
     }
@@ -2690,11 +2933,19 @@ fn mark_has_art(m: &mut CreatorMod, key: &str) -> bool {
         m.seals[i].has_art = true;
         return true;
     }
+    if let Some(i) = m.suits.iter().position(|s| s.key == key) {
+        m.suits[i].has_icon = true;
+        return true;
+    }
+    if let Some(i) = m.textures.iter().position(|t| t.key == key) {
+        m.textures[i].has_art = true;
+        return true;
+    }
     false
 }
 
 fn item_known(m: &CreatorMod, key: &str) -> bool {
-    art_pixels(m, key).is_some()
+    art_pixels(m, key).is_some() || m.textures.iter().any(|t| t.key == key)
 }
 
 fn decode_png_b64(label: &str, data: &str) -> Result<Vec<u8>> {
@@ -2804,6 +3055,7 @@ impl Store {
         let dir = self.mod_dir(&m.id);
         std::fs::create_dir_all(dir.join("art"))?;
         sync_art(&dir.join("art"), old.as_ref(), &mut m)?;
+        sound::sync_sounds(&dir, old.as_ref(), &mut m)?;
         self.write_project(&m)?;
         Ok(m)
     }
@@ -2841,6 +3093,11 @@ impl Store {
             return Err(field_err("joker_key", "must match [a-z0-9_]{1,32}"));
         }
         let mut m = self.load(id)?;
+        if let Some(t) = m.textures.iter().find(|t| t.key == joker_key)
+            && texture::cell_size(&t.atlas).is_none()
+        {
+            return Err(field_err("atlas", "unknown vanilla atlas"));
+        }
         let Some((w, h)) = art_pixels(&m, joker_key) else {
             return Err(Error::msg(format!("no item with key {joker_key}")));
         };
@@ -2860,6 +3117,84 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_sound(&self, id: &str, key: &str, data: &str, ext: &str) -> Result<()> {
+        if !is_id(id) {
+            return Err(field_err("id", "must match [a-z0-9_]{1,32}"));
+        }
+        if !is_id(key) {
+            return Err(field_err("key", "must match [a-z0-9_]{1,32}"));
+        }
+        let mut m = self.load(id)?;
+        let Some(i) = m.sounds.iter().position(|s| s.key == key) else {
+            return Err(field_err("key", "no sound with that key"));
+        };
+        let bytes = sound::decode_sound(data, ext)?;
+        let ext = ext.trim().to_ascii_lowercase();
+        let dir = sound::sound_dir(&self.mod_dir(id));
+        std::fs::create_dir_all(&dir)?;
+        let other = if ext == "ogg" { "wav" } else { "ogg" };
+        let stale = dir.join(format!("{key}.{other}"));
+        if stale.is_file() {
+            std::fs::remove_file(&stale)?;
+        }
+        crate::write_atomic(&dir.join(format!("{key}.{ext}")), &bytes)?;
+        m.sounds[i].has_file = true;
+        m.sounds[i].ext = Some(ext);
+        m.updated_at = now_unix();
+        self.write_project(&m)?;
+        Ok(())
+    }
+
+    pub fn get_sound(&self, id: &str, key: &str) -> Result<Option<String>> {
+        let m = self.load(id)?;
+        if !m.sounds.iter().any(|s| s.key == key) {
+            return Err(field_err("key", "no sound with that key"));
+        }
+        let dir = sound::sound_dir(&self.mod_dir(id));
+        let Some(ext) = sound::find_ext(&dir, key) else {
+            return Ok(None);
+        };
+        let bytes = std::fs::read(dir.join(format!("{key}.{ext}")))?;
+        let mime = if ext == "wav" {
+            "audio/wav"
+        } else {
+            "audio/ogg"
+        };
+        Ok(Some(format!("data:{mime};base64,{}", BASE64.encode(bytes))))
+    }
+
+    pub fn install(&self, id: &str, mods_dir: &Path) -> Result<InstallResult> {
+        let game = crate::game::detect(None, None).game_dir;
+        self.install_at(id, mods_dir, game.as_deref())
+    }
+
+    pub fn install_at(
+        &self,
+        id: &str,
+        mods_dir: &Path,
+        game_dir: Option<&Path>,
+    ) -> Result<InstallResult> {
+        let m = self.load_normalised(id)?;
+        let project = std::fs::read(self.project_path(id))?;
+        let files = render_files(
+            &m,
+            &project,
+            &self.art_dir(id),
+            Ship::Install {
+                game_dir: game_dir.map(Path::to_path_buf),
+            },
+        )?;
+        std::fs::create_dir_all(mods_dir)?;
+        let target = install_target(mods_dir, &m)?;
+        place_mod(mods_dir, &target, &m.id, &files)?;
+        let folder = target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&m.id)
+            .to_string();
+        Ok(InstallResult { folder })
+    }
+
     pub fn get_art(&self, id: &str, joker_key: &str) -> Result<Option<String>> {
         let m = self.load(id)?;
         if !item_known(&m, joker_key) {
@@ -2874,21 +3209,6 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
-    }
-
-    pub fn install(&self, id: &str, mods_dir: &Path) -> Result<InstallResult> {
-        let m = self.load_normalised(id)?;
-        let project = std::fs::read(self.project_path(id))?;
-        let files = render_files(&m, &project, &self.art_dir(id))?;
-        std::fs::create_dir_all(mods_dir)?;
-        let target = install_target(mods_dir, &m)?;
-        place_mod(mods_dir, &target, &m.id, &files)?;
-        let folder = target
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&m.id)
-            .to_string();
-        Ok(InstallResult { folder })
     }
 
     pub fn uninstall(&self, id: &str, mods_dir: &Path) -> Result<()> {
@@ -2954,7 +3274,7 @@ impl Store {
     pub fn export_to(&self, id: &str, dest_dir: &Path) -> Result<PathBuf> {
         let m = self.load_normalised(id)?;
         let project = std::fs::read(self.project_path(id))?;
-        let files = render_files(&m, &project, &self.art_dir(id))?;
+        let files = render_files(&m, &project, &self.art_dir(id), Ship::Export)?;
         let folder = sanitise_folder(&m.name, &m.id);
         std::fs::create_dir_all(dest_dir)?;
         let path = unique_file(dest_dir, &folder, "zip");
@@ -3072,6 +3392,16 @@ fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Resul
         .unwrap_or_default();
     let new_seals: Vec<&str> = new.seals.iter().map(|s| s.key.as_str()).collect();
     sync_key_group(art, &old_seals, &new_seals)?;
+    let old_suits: Vec<&str> = old
+        .map(|m| m.suits.iter().map(|s| s.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_suits: Vec<&str> = new.suits.iter().map(|s| s.key.as_str()).collect();
+    sync_key_group(art, &old_suits, &new_suits)?;
+    let old_tex: Vec<&str> = old
+        .map(|m| m.textures.iter().map(|t| t.key.as_str()).collect())
+        .unwrap_or_default();
+    let new_tex: Vec<&str> = new.textures.iter().map(|t| t.key.as_str()).collect();
+    sync_key_group(art, &old_tex, &new_tex)?;
     for j in &mut new.jokers {
         j.has_art = art_exists(art, &j.key);
     }
@@ -3099,6 +3429,12 @@ fn sync_art(art: &Path, old: Option<&CreatorMod>, new: &mut CreatorMod) -> Resul
     for s in &mut new.seals {
         s.has_art = art_exists(art, &s.key);
     }
+    for s in &mut new.suits {
+        s.has_icon = art_exists(art, &s.key);
+    }
+    for t in &mut new.textures {
+        t.has_art = art_exists(art, &t.key);
+    }
     Ok(())
 }
 
@@ -3125,8 +3461,22 @@ fn sync_key_group(art: &Path, old_keys: &[&str], new_keys: &[&str]) -> Result<()
     Ok(())
 }
 
-fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(String, Vec<u8>)>> {
-    let generated = generate(m)?;
+enum Ship {
+    Install { game_dir: Option<PathBuf> },
+    Export,
+}
+
+fn render_files(
+    m: &CreatorMod,
+    project: &[u8],
+    art: &Path,
+    ship: Ship,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let project_dir = art.parent().unwrap_or(art);
+    let mut with_exts = m.clone();
+    sound::apply_disk_exts(project_dir, &mut with_exts);
+    let export = matches!(ship, Ship::Export);
+    let generated = generate_ship(&with_exts, export)?;
     let marker = serde_json::to_vec_pretty(&CreatorMarker {
         id: m.id.clone(),
         hash: sha256_hex(project),
@@ -3170,10 +3520,18 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
         files.push((format!("assets/2x/c_{}.png", c.key), b2));
     }
     for d in &m.decks {
-        push_art(&mut files, art, shipped(&d.key, "b", 71, 95, 1, &d.placeholder))?;
+        push_art(
+            &mut files,
+            art,
+            shipped(&d.key, "b", 71, 95, 1, &d.placeholder),
+        )?;
     }
     for v in &m.vouchers {
-        push_art(&mut files, art, shipped(&v.key, "v", 71, 95, 1, &v.placeholder))?;
+        push_art(
+            &mut files,
+            art,
+            shipped(&v.key, "v", 71, 95, 1, &v.placeholder),
+        )?;
     }
     for t in &m.tags {
         push_art(
@@ -3209,6 +3567,23 @@ fn render_files(m: &CreatorMod, project: &[u8], art: &Path) -> Result<Vec<(Strin
             art,
             shipped(&s.key, "seal", 71, 95, 1, &s.placeholder),
         )?;
+    }
+    files.extend(suit::suit_files(&with_exts, art)?);
+    files.extend(rank::rank_files(&with_exts)?);
+    if !with_exts.sounds.is_empty() {
+        files.extend(sound::sound_files(project_dir, &with_exts)?);
+    }
+    match ship {
+        Ship::Install { game_dir } => {
+            files.extend(texture::install_atlases(
+                &with_exts,
+                art,
+                game_dir.as_deref(),
+            )?);
+        }
+        Ship::Export => {
+            files.extend(texture::export_patches(&with_exts, art)?);
+        }
     }
     Ok(files)
 }
@@ -3466,6 +3841,10 @@ mod tests {
             enhancements: vec![],
             seals: vec![],
             editions: vec![],
+            suits: vec![],
+            ranks: vec![],
+            sounds: vec![],
+            textures: vec![],
             created_at: 10,
             updated_at: 10,
         }
@@ -4265,6 +4644,10 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(m.enhancements.is_empty());
         assert!(m.seals.is_empty());
         assert!(m.editions.is_empty());
+        assert!(m.suits.is_empty());
+        assert!(m.ranks.is_empty());
+        assert!(m.sounds.is_empty());
+        assert!(m.textures.is_empty());
         assert_eq!(m.jokers[0].rarity, JokerRarity::Vanilla(1));
         assert_eq!(m.jokers[0].stored, Stored::default());
         let lua = build(&m).unwrap().main_lua;
@@ -4280,6 +4663,9 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(!lua.contains("SMODS.Enhancement"));
         assert!(!lua.contains("SMODS.Seal"));
         assert!(!lua.contains("SMODS.Edition"));
+        assert!(!lua.contains("SMODS.Suit"));
+        assert!(!lua.contains("SMODS.Rank"));
+        assert!(!lua.contains("SMODS.Sound"));
         assert_eq!(
             serde_json::to_value(JokerRarity::Vanilla(2)).unwrap(),
             serde_json::json!(2)
@@ -5036,8 +5422,11 @@ for _, e in ipairs(events) do e.func() end
                 hand_size: 2,
                 joker_slots: 1,
                 consumable_slots: -1,
-                suits: Some(vec![Suit::Spades, Suit::Hearts]),
-                ranks: Some(vec![14, 10]),
+                suits: Some(vec![
+                    CardSuit::Vanilla(Suit::Spades),
+                    CardSuit::Vanilla(Suit::Hearts),
+                ]),
+                ranks: Some(vec![CardRank::Vanilla(14), CardRank::Vanilla(10)]),
                 enhancement: Some(EnhancementPick::Vanilla(Enhancement::Gold)),
                 jokers: vec![
                     iref(ItemSource::Vanilla, "j_joker"),
@@ -5105,8 +5494,12 @@ for _, e in ipairs(events) do e.func() end
                 blinds: vec![iref(ItemSource::Vanilla, "bl_hook")],
                 ..ChallengeBanned::default()
             },
-            suits: Some(vec![Suit::Spades]),
-            ranks: Some(vec![2, 14, 10]),
+            suits: Some(vec![CardSuit::Vanilla(Suit::Spades)]),
+            ranks: Some(vec![
+                CardRank::Vanilla(2),
+                CardRank::Vanilla(14),
+                CardRank::Vanilla(10),
+            ]),
         }];
         m.tags = vec![
             Tag {
@@ -5402,7 +5795,7 @@ print("setup ok")
         m.decks[0].start.hands = 1;
         m.decks[0].start.suits = Some(vec![]);
         must_err(&m, "decks[0].start.suits: must not be empty");
-        m.decks[0].start.suits = Some(vec![Suit::Spades]);
+        m.decks[0].start.suits = Some(vec![CardSuit::Vanilla(Suit::Spades)]);
         m.decks[0].key = "lucky_fan".into();
         must_err(&m, "decks[0].key: duplicate key");
         m.decks[0].key = "gilded".into();

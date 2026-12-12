@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use super::lua::{Buf, lua_quote};
 use super::{
     Challenge, ChallengeJoker, CreatorMod, ItemRef, ItemSource, RefClass, Result,
-    check_display_name, check_item_ref, check_key, field_err, full_item_key, normalise_ranks,
-    normalise_suits, rank_card_key, suit_card_key, trim_ref, vanilla_deck_name,
+    check_display_name, check_item_ref, check_key, field_err, full_item_key,
+    rank::normalise_card_ranks, suit::normalise_card_suits, trim_ref, vanilla_deck_name,
 };
 
 const BOOL_RULES: &[&str] = &[
@@ -48,10 +48,10 @@ pub(super) fn normalise_challenge(
         }
     }
     if let Some(suits) = c.suits.as_mut() {
-        normalise_suits(&format!("{p}.suits"), suits)?;
+        normalise_card_suits(&format!("{p}.suits"), suits)?;
     }
     if let Some(ranks) = c.ranks.as_mut() {
-        normalise_ranks(&format!("{p}.ranks"), ranks)?;
+        normalise_card_ranks(&format!("{p}.ranks"), ranks)?;
     }
     for j in &mut c.jokers {
         trim_ref(&mut j.item);
@@ -293,14 +293,26 @@ fn emit_deck(buf: &mut Buf, m: &CreatorMod, c: &Challenge) {
     if let Some(suits) = &c.suits {
         buf.line(2, "yes_suits = {");
         for s in suits {
-            buf.line(3, &format!("[{}] = true,", lua_quote(suit_card_key(*s))));
+            buf.line(
+                3,
+                &format!(
+                    "[{}] = true,",
+                    lua_quote(&super::suit::suit_challenge_key(&m.prefix, s))
+                ),
+            );
         }
         buf.line(2, "},");
     }
     if let Some(ranks) = &c.ranks {
         buf.line(2, "yes_ranks = {");
         for r in ranks {
-            buf.line(3, &format!("[{}] = true,", lua_quote(rank_card_key(*r))));
+            buf.line(
+                3,
+                &format!(
+                    "[{}] = true,",
+                    lua_quote(&super::rank::rank_challenge_key(&m.prefix, r))
+                ),
+            );
         }
         buf.line(2, "},");
     }

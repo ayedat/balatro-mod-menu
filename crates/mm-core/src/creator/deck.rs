@@ -8,10 +8,10 @@ use std::collections::HashSet;
 
 use super::lua::{Buf, emit_loc_text, lua_quote};
 use super::{
-    CreatorMod, Deck, ItemRef, ItemSource, NameBook, RefClass, Result, Suit,
-    book_enhancement_label, check_display_name, check_enhancement_pick, check_i64, check_item_ref,
-    check_key, check_lines, check_placeholder, enhancement_center_key, full_item_key, lua_center,
-    normalise_ranks, normalise_suits, rank_value_name, signed_delta, trim_enhancement_pick,
+    CreatorMod, Deck, ItemRef, ItemSource, NameBook, RefClass, Result, book_enhancement_label,
+    check_display_name, check_enhancement_pick, check_i64, check_item_ref, check_key, check_lines,
+    check_placeholder, enhancement_center_key, full_item_key, lua_center,
+    rank::normalise_card_ranks, signed_delta, suit::normalise_card_suits, trim_enhancement_pick,
     trim_ref,
 };
 
@@ -44,10 +44,10 @@ pub(super) fn normalise_deck(
         5,
     )?;
     if let Some(suits) = d.start.suits.as_mut() {
-        normalise_suits(&format!("{p}.start.suits"), suits)?;
+        normalise_card_suits(&format!("{p}.start.suits"), suits)?;
     }
     if let Some(ranks) = d.start.ranks.as_mut() {
-        normalise_ranks(&format!("{p}.start.ranks"), ranks)?;
+        normalise_card_ranks(&format!("{p}.start.ranks"), ranks)?;
     }
     for r in &mut d.start.jokers {
         trim_ref(r);
@@ -141,7 +141,7 @@ fn auto_description(d: &Deck, names: &NameBook) -> Vec<String> {
     if let Some(suits) = &s.suits {
         let names = suits
             .iter()
-            .map(|s| suit_name(*s))
+            .map(super::suit::suit_label)
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!("Only {{C:attention}}{names}{{}}"));
@@ -149,7 +149,7 @@ fn auto_description(d: &Deck, names: &NameBook) -> Vec<String> {
     if let Some(ranks) = &s.ranks {
         let names = ranks
             .iter()
-            .map(|r| rank_value_name(*r))
+            .map(super::rank::rank_label)
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!("Only ranks {{C:attention}}{names}{{}}"));
@@ -222,7 +222,7 @@ pub(super) fn emit_deck(buf: &mut Buf, m: &CreatorMod, d: &Deck) {
         if let Some(suits) = &d.start.suits {
             let list = suits
                 .iter()
-                .map(|s| lua_quote(suit_name(*s)))
+                .map(|s| lua_quote(&super::suit::suit_value_name(&m.prefix, s)))
                 .collect::<Vec<_>>()
                 .join(", ");
             buf.line(2, &format!("suits = {{ {list} }},"));
@@ -230,7 +230,7 @@ pub(super) fn emit_deck(buf: &mut Buf, m: &CreatorMod, d: &Deck) {
         if let Some(ranks) = &d.start.ranks {
             let list = ranks
                 .iter()
-                .map(|r| lua_quote(rank_value_name(*r)))
+                .map(|r| lua_quote(&super::rank::rank_value_key(&m.prefix, r)))
                 .collect::<Vec<_>>()
                 .join(", ");
             buf.line(2, &format!("ranks = {{ {list} }},"));
@@ -349,13 +349,4 @@ fn emit_atlas(buf: &mut Buf, atlas: &str) {
             lua_quote(&format!("{atlas}.png"))
         ),
     );
-}
-
-fn suit_name(s: Suit) -> &'static str {
-    match s {
-        Suit::Spades => "Spades",
-        Suit::Hearts => "Hearts",
-        Suit::Clubs => "Clubs",
-        Suit::Diamonds => "Diamonds",
-    }
 }
