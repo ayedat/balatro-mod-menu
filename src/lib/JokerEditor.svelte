@@ -29,6 +29,7 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onflush?: () => Promise<unknown>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
@@ -43,6 +44,7 @@
     fieldError,
     ondirty,
     onart,
+    onflush,
     onrename,
     onremove,
     onback,
@@ -209,7 +211,7 @@
       <section class="section-card" aria-labelledby="art-{index}">
         <h3 id="art-{index}" class="section-title">Art</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
-        <ArtEditor {modId} item={joker} {artUrl} {onart} {ondirty} />
+        <ArtEditor {modId} item={joker} {artUrl} {onart} {ondirty} {onflush} />
       </section>
 
       <section class="section-card" aria-labelledby="effects-{index}">
