@@ -8,6 +8,7 @@
   import { app, timeAgo } from "./state.svelte";
   import type { Backup, Settings } from "./types";
   import { updater } from "./updater.svelte";
+  import { i18n, LOCALES, SYSTEM, t } from "./i18n/index.svelte";
 
   let loaded = $state<Settings | null>(null);
   let gameDir = $state("");
@@ -50,7 +51,7 @@
     try {
       syncForm(await api.getSettings());
     } catch (e) {
-      app.toastError(e, "Couldn't reload settings");
+      app.toastError(e, t("settings.reloadFailed"));
     }
   }
 
@@ -75,7 +76,7 @@
         if (!cancelled) syncForm(v);
       })
       .catch((e) => {
-        if (!cancelled) app.toastError(e, "Couldn't load settings");
+        if (!cancelled) app.toastError(e, t("settings.loadFailed"));
       });
     return () => {
       cancelled = true;
@@ -127,10 +128,10 @@
       };
       await app.saveSettings(clean);
       syncForm(clean);
-      app.toast("Settings saved", "ok");
+      app.toast(t("settings.saved"), "ok");
       await Promise.all([app.refreshStatus(), app.refreshInstalled(), app.loadIndex(true)]);
     } catch (e) {
-      app.toastError(e, "Couldn't save settings");
+      app.toastError(e, t("settings.saveFailed"));
     } finally {
       saving = false;
     }
@@ -155,7 +156,7 @@
     } catch (e) {
       autoUpdate = prev;
       autoSaveState = "idle";
-      app.toastError(e, "Couldn't update preference");
+      app.toastError(e, t("settings.prefFailed"));
     }
   }
 
@@ -164,10 +165,10 @@
     backingUp = true;
     try {
       await api.backupNow();
-      app.toast("Saves backed up", "ok");
+      app.toast(t("settings.backedUp"), "ok");
       await loadBackups();
     } catch (e) {
-      app.toastError(e, "Backup failed");
+      app.toastError(e, t("settings.backupFailed"));
     } finally {
       backingUp = false;
     }
@@ -178,14 +179,14 @@
     restoringFile = b.file;
     try {
       await api.backupRestore(b.file);
-      app.toast("Saves restored", {
+      app.toast(t("settings.restored"), {
         tone: "ok",
-        detail: "Your previous saves were backed up automatically first.",
+        detail: t("settings.restoredDetail"),
       });
       confirmingRestore = null;
       await loadBackups();
     } catch (e) {
-      app.toastError(e, "Restore failed");
+      app.toastError(e, t("settings.restoreFailed"));
     } finally {
       restoringFile = null;
     }
@@ -194,7 +195,7 @@
   function formatBackupDate(unix: number): string {
     if (!unix) return "";
     try {
-      return new Intl.DateTimeFormat(undefined, {
+      return new Intl.DateTimeFormat(i18n.locale, {
         month: "short",
         day: "numeric",
         year: "numeric",
@@ -207,23 +208,47 @@
   }
 
   function formatSize(bytes: number): string {
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    if (bytes >= 1024 * 1024) return `${i18n.number(bytes / (1024 * 1024), { maximumFractionDigits: 1, minimumFractionDigits: 1 })} MB`;
+    return `${i18n.number(Math.max(1, Math.round(bytes / 1024)))} KB`;
   }
 
   const lovelyPill = $derived.by(() => {
-    if (app.lovely === "ok") return { tone: "ok", icon: "check-circle" as const, text: "Installed" };
-    if (app.lovely === "update") return { tone: "warn", icon: "arrow-up-right" as const, text: "Update available" };
-    if (app.lovely === "missing") return { tone: "err", icon: "alert-circle" as const, text: "Missing" };
-    return { tone: "warn", icon: "alert-triangle" as const, text: "Game not found" };
+    if (app.lovely === "ok") return { tone: "ok", icon: "check-circle" as const, text: t("common.installed") };
+    if (app.lovely === "update") return { tone: "warn", icon: "arrow-up-right" as const, text: t("detail.updateAvailable") };
+    if (app.lovely === "missing") return { tone: "err", icon: "alert-circle" as const, text: t("settings.missing") };
+    return { tone: "warn", icon: "alert-triangle" as const, text: t("settings.gameNotFound") };
   });
 </script>
 
 <div class="settings-wrap">
+  <section class="section-card" aria-labelledby="sec-lang">
+    <div class="sec-head">
+      <h2 id="sec-lang" class="section-title">
+        <Icon name="globe" size={14} />{t("settings.language")}
+      </h2>
+    </div>
+    <div class="lang-row">
+      <div class="toggle-copy">
+        <strong>{t("settings.languageLabel")}</strong>
+        <small class="muted">{t("settings.languageHint")}</small>
+      </div>
+      <select
+        class="lang-select"
+        aria-label={t("settings.languageLabel")}
+        value={i18n.choice}
+        onchange={(e) => i18n.set(e.currentTarget.value)}
+      >
+        <option value={SYSTEM}>{t("settings.languageSystem")}</option>
+        {#each LOCALES as l (l.code)}
+          <option value={l.code}>{l.name}{l.english !== l.name ? ` (${l.english})` : ""}</option>
+        {/each}
+      </select>
+    </div>
+  </section>
   <section class="plain-section" aria-labelledby="sec-lovely">
     <div class="sec-head">
       <h2 id="sec-lovely" class="section-title">
-        <Icon name="zap" size={14} />Lovely injector
+        <Icon name="zap" size={14} />{t("lovely.injector")}
       </h2>
       <span class="pill {lovelyPill.tone}">
         <Icon name={lovelyPill.icon} size={12} />{lovelyPill.text}
@@ -235,7 +260,7 @@
   <section class="section-card" aria-labelledby="sec-game">
     <div class="sec-head">
       <h2 id="sec-game" class="section-title">
-        <Icon name="folder" size={14} />Detected installation
+        <Icon name="folder" size={14} />{t("settings.detected")}
       </h2>
       {#if st?.paths.platform}
         <span class="pill">{st.paths.platform}{st.paths.proton ? " · Proton" : ""}</span>
@@ -249,12 +274,12 @@
         </div>
         <div class="status-copy">
           <div class="status-title-row">
-            <strong>Balatro game folder</strong>
+            <strong>{t("settings.gameFolder")}</strong>
             <span class="pill" class:ok={st?.game_found} class:err={!st?.game_found}>
-              <Icon name={st?.game_found ? "check" : "x"} size={11} />{st?.game_found ? "Found" : "Not found"}
+              <Icon name={st?.game_found ? "check" : "x"} size={11} />{st?.game_found ? t("settings.found") : t("settings.notFound")}
             </span>
           </div>
-          <small class="mono path">{st?.paths.game_dir ?? "Set the game folder in Preferences below"}</small>
+          <small class="mono path">{st?.paths.game_dir ?? t("settings.setGameBelow")}</small>
         </div>
       </div>
 
@@ -264,12 +289,12 @@
         </div>
         <div class="status-copy">
           <div class="status-title-row">
-            <strong>Mods folder</strong>
+            <strong>{t("folders.mods")}</strong>
             <span class="pill" class:ok={!!st?.paths.mods_dir} class:err={!st?.paths.mods_dir}>
-              <Icon name={st?.paths.mods_dir ? "check" : "x"} size={11} />{st?.paths.mods_dir ? "Found" : "Not found"}
+              <Icon name={st?.paths.mods_dir ? "check" : "x"} size={11} />{st?.paths.mods_dir ? t("settings.found") : t("settings.notFound")}
             </span>
           </div>
-          <small class="mono path">{st?.paths.mods_dir ?? "Set the Mods folder in Preferences below"}</small>
+          <small class="mono path">{st?.paths.mods_dir ?? t("settings.setModsBelow")}</small>
         </div>
       </div>
     </div>
@@ -281,30 +306,30 @@
     <form class="section-card prefs-form" onsubmit={save} aria-labelledby="sec-prefs">
       <div class="sec-head">
         <h2 id="sec-prefs" class="section-title">
-          <Icon name="sliders" size={14} />Folders &amp; mod sources
+          <Icon name="sliders" size={14} />{t("settings.prefs")}
         </h2>
         {#if isDirty}
-          <span class="pill warn"><Icon name="alert-circle" size={12} />Unsaved changes</span>
+          <span class="pill warn"><Icon name="alert-circle" size={12} />{t("settings.unsaved")}</span>
         {:else}
-          <span class="pill ok"><Icon name="check" size={11} />Saved</span>
+          <span class="pill ok"><Icon name="check" size={11} />{t("settings.savedPill")}</span>
         {/if}
       </div>
 
       <div class="sub-group">
         <div class="sub-group-head">
-          <h3>Path overrides</h3>
+          <h3>{t("settings.pathOverrides")}</h3>
           <button
             type="button"
             class="btn ghost sm"
             disabled={!hasCustomPaths || saving}
             onclick={resetPathsToAuto}
           >
-            <Icon name="rotate-ccw" size={13} />Reset to auto-detect
+            <Icon name="rotate-ccw" size={13} />{t("settings.resetAuto")}
           </button>
         </div>
 
         <label class="field">
-          <span class="field-label">Game folder <small class="muted">(leave empty to auto-detect)</small></span>
+          <span class="field-label">{t("folders.game")} <small class="muted">{t("settings.autoHint")}</small></span>
           <input
             type="text"
             class="mono"
@@ -314,7 +339,7 @@
         </label>
 
         <label class="field">
-          <span class="field-label">Mods folder <small class="muted">(leave empty to auto-detect)</small></span>
+          <span class="field-label">{t("folders.mods")} <small class="muted">{t("settings.autoHint")}</small></span>
           <input
             type="text"
             class="mono"
@@ -327,35 +352,35 @@
       <div class="divider"></div>
 
       <div class="sub-group">
-        <h3>Mod sources</h3>
+        <h3>{t("settings.sources")}</h3>
         <div class="toggle-row">
           <label class="switch">
             <input
               type="checkbox"
               role="switch"
               aria-checked={useThunderstore}
-              aria-label="Include Thunderstore mods"
+              aria-label={t("settings.thunderstore")}
               bind:checked={useThunderstore}
             />
             <span></span>
           </label>
           <div class="toggle-copy">
-            <strong>Include Thunderstore mods</strong>
-            <small class="muted">Show community mods hosted on Thunderstore alongside the Balatro Mod Index.</small>
+            <strong>{t("settings.thunderstore")}</strong>
+            <small class="muted">{t("settings.thunderstoreBody")}</small>
           </div>
         </div>
 
         <details class="advanced">
           <summary>
-            <Icon name="globe" size={14} />Advanced index endpoints
+            <Icon name="globe" size={14} />{t("settings.advanced")}
           </summary>
           <div class="advanced-fields">
             <label class="field">
-              <span class="field-label">Prebuilt index URL</span>
+              <span class="field-label">{t("settings.indexUrl")}</span>
               <input type="text" class="mono" bind:value={indexUrl} />
             </label>
             <label class="field">
-              <span class="field-label">Mod index repo (fallback)</span>
+              <span class="field-label">{t("settings.bmiRepo")}</span>
               <input type="text" class="mono" bind:value={bmiRepo} />
             </label>
           </div>
@@ -366,23 +391,23 @@
         <div class="save-status" role="status" aria-live="polite">
           {#if isDirty}
             <Icon name="alert-triangle" size={15} />
-            <span>You have unsaved folder or source changes.</span>
+            <span>{t("settings.unsavedBody")}</span>
           {:else}
             <Icon name="check-circle" size={15} />
-            <span>All folder and source settings are up to date.</span>
+            <span>{t("settings.upToDate")}</span>
           {/if}
         </div>
         <div class="save-actions">
           {#if isDirty}
             <button type="button" class="btn ghost sm" disabled={saving} onclick={discardChanges}>
-              Discard
+              {t("settings.discard")}
             </button>
           {/if}
           <button type="submit" class="btn red sm" disabled={saving || !isDirty} aria-busy={saving}>
             {#if saving}
-              <span class="spinner" aria-hidden="true"></span>Saving…
+              <span class="spinner" aria-hidden="true"></span>{t("common.saving")}
             {:else}
-              <Icon name="save" size={14} />Save changes
+              <Icon name="save" size={14} />{t("settings.saveChanges")}
             {/if}
           </button>
         </div>
@@ -393,10 +418,10 @@
   <section class="section-card" aria-labelledby="sec-updates">
     <div class="sec-head">
       <h2 id="sec-updates" class="section-title">
-        <Icon name="refresh" size={14} />Updates
+        <Icon name="refresh" size={14} />{t("installed.updates")}
       </h2>
       {#if updater.update}
-        <span class="pill warn"><Icon name="sparkles" size={12} />{updater.update.version} ready</span>
+        <span class="pill warn"><Icon name="sparkles" size={12} />{t("settings.versionReady", { version: updater.update.version })}</span>
       {:else if st?.version}
         <span class="pill mono">v{st.version}</span>
       {/if}
@@ -407,8 +432,8 @@
         <strong>Balatro Mod Menu {st?.version ? `v${st.version}` : ""}</strong>
         <small class="muted">
           {updater.update
-            ? `Version ${updater.update.version} is ready to download and install.`
-            : "Checks for a new app release automatically on startup."}
+            ? t("settings.updateReady", { version: updater.update.version })
+            : t("settings.autoCheck")}
         </small>
       </div>
       {#if updater.update}
@@ -420,9 +445,9 @@
           onclick={() => updater.install()}
         >
           {#if updater.installing}
-            <span class="spinner" aria-hidden="true"></span>Updating…
+            <span class="spinner" aria-hidden="true"></span>{t("common.updating")}
           {:else}
-            <Icon name="download" size={14} />Update + restart
+            <Icon name="download" size={14} />{t("appUpdate.install")}
           {/if}
         </button>
       {:else}
@@ -434,9 +459,9 @@
           onclick={() => updater.check(true)}
         >
           {#if updater.checking}
-            <span class="spinner" aria-hidden="true"></span>Checking…
+            <span class="spinner" aria-hidden="true"></span>{t("settings.checking")}
           {:else}
-            <Icon name="refresh" size={14} />Check now
+            <Icon name="refresh" size={14} />{t("settings.checkNow")}
           {/if}
         </button>
       {/if}
@@ -446,7 +471,7 @@
       <div
         class="progress-track"
         role="progressbar"
-        aria-label="App update progress"
+        aria-label={t("appUpdate.progress")}
         aria-valuemin="0"
         aria-valuemax="100"
         aria-valuenow={Math.round(updater.progress * 100)}
@@ -467,7 +492,7 @@
             type="checkbox"
             role="switch"
             aria-checked={autoUpdate}
-            aria-label="Automatically update mods on launch"
+            aria-label={t("settings.autoUpdate")}
             checked={autoUpdate}
             disabled={autoSaveState === "saving"}
             onchange={(e) => toggleAutoUpdate(e.currentTarget.checked)}
@@ -476,18 +501,18 @@
         </label>
         <div class="toggle-copy">
           <div class="instant-title">
-            <strong>Auto-update mods on launch</strong>
+            <strong>{t("settings.autoUpdate")}</strong>
             <span class="instant-status" role="status" aria-live="polite">
               {#if autoSaveState === "saving"}
-                <span class="pill info"><span class="spinner" aria-hidden="true"></span>Saving…</span>
+                <span class="pill info"><span class="spinner" aria-hidden="true"></span>{t("common.saving")}</span>
               {:else if autoSaveState === "saved"}
-                <span class="pill ok"><Icon name="check" size={11} />Saved</span>
+                <span class="pill ok"><Icon name="check" size={11} />{t("settings.savedPill")}</span>
               {:else}
-                <span class="muted instant-hint">Saves instantly</span>
+                <span class="muted instant-hint">{t("settings.savesInstantly")}</span>
               {/if}
             </span>
           </div>
-          <small class="muted">Automatically download newer versions of installed mods when Balatro Mod Menu opens.</small>
+          <small class="muted">{t("settings.autoUpdateBody")}</small>
         </div>
       </div>
     {/if}
@@ -496,7 +521,7 @@
   <section class="section-card" aria-labelledby="sec-backups">
     <div class="sec-head">
       <h2 id="sec-backups" class="section-title">
-        <Icon name="save" size={14} />Save backups
+        <Icon name="save" size={14} />{t("settings.backups")}
       </h2>
       <button
         type="button"
@@ -506,23 +531,23 @@
         onclick={backupNow}
       >
         {#if backingUp}
-          <span class="spinner" aria-hidden="true"></span>Backing up…
+          <span class="spinner" aria-hidden="true"></span>{t("settings.backingUp")}
         {:else}
-          <Icon name="plus" size={14} />Back up now
+          <Icon name="plus" size={14} />{t("settings.backUpNow")}
         {/if}
       </button>
     </div>
 
     <p class="muted small">
-      Your saves are backed up automatically before installing mods or modpacks, switching profiles, and restoring. The 30 most recent backups are kept.
+      {t("settings.backupsBody")}
     </p>
 
     {#if backups.length === 0}
       <EmptyState
         compact
         icon="save"
-        title="No save backups yet"
-        description="Click 'Back up now' to create a snapshot of your Balatro saves, or install a mod to trigger an automatic backup."
+        title={t("settings.noBackups")}
+        description={t("settings.noBackupsBody")}
       />
     {:else}
       <ul class="backups">
@@ -530,7 +555,7 @@
           {@const isRestoring = restoringFile === b.file}
           <li>
             <div class="backup-info">
-              <span class="backup-label">{b.label || "Manual backup"}</span>
+              <span class="backup-label">{b.label || t("settings.manualBackup")}</span>
               <small class="backup-meta">
                 <Icon name="clock" size={12} />
                 <span>{formatBackupDate(b.created_at)}</span>
@@ -542,7 +567,7 @@
             </div>
             <div class="backup-acts">
               {#if confirmingRestore === b.file}
-                <div class="restore-confirm" role="alertdialog" aria-label="Confirm restoring backup {b.label || 'backup'}">
+                <div class="restore-confirm" role="alertdialog" aria-label={t("settings.confirmRestore", { name: b.label || t("settings.manualBackup") })}>
                   <button
                     class="btn danger sm"
                     disabled={isRestoring}
@@ -550,13 +575,13 @@
                     onclick={() => restore(b)}
                   >
                     {#if isRestoring}
-                      <span class="spinner" aria-hidden="true"></span>Restoring…
+                      <span class="spinner" aria-hidden="true"></span>{t("settings.restoring")}
                     {:else}
-                      <Icon name="rotate-ccw" size={13} />Replace saves
+                      <Icon name="rotate-ccw" size={13} />{t("settings.replaceSaves")}
                     {/if}
                   </button>
                   <button class="btn ghost sm" disabled={isRestoring} onclick={() => (confirmingRestore = null)}>
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                 </div>
               {:else}
@@ -565,7 +590,7 @@
                   disabled={restoringFile !== null || backingUp}
                   onclick={() => (confirmingRestore = b.file)}
                 >
-                  <Icon name="rotate-ccw" size={13} />Restore
+                  <Icon name="rotate-ccw" size={13} />{t("settings.restore")}
                 </button>
               {/if}
             </div>
@@ -574,7 +599,7 @@
       </ul>
       {#if backups.length > 5}
         <button class="linkish" onclick={() => (showAllBackups = !showAllBackups)}>
-          {showAllBackups ? "Show fewer backups" : `Show all ${backups.length} backups`}
+          {showAllBackups ? t("settings.fewerBackups") : t("settings.allBackups", { count: backups.length })}
         </button>
       {/if}
     {/if}
@@ -583,11 +608,21 @@
   <SetupBackupSection onrestored={onSetupRestored} />
 
   <p class="muted foot">
-    Balatro Mod Menu {st?.version ? `v${st.version}` : ""} · Mod list from the community Balatro Mod Index and Thunderstore
+    Balatro Mod Menu {st?.version ? `v${st.version}` : ""} · {t("settings.footer")}
   </p>
 </div>
 
 <style>
+  .lang-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 18px;
+    flex-wrap: wrap;
+  }
+  .lang-select {
+    min-width: 220px;
+  }
   .settings-wrap {
     max-width: 820px;
     margin-inline: auto;

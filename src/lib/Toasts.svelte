@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon, { type IconName } from "./Icon.svelte";
   import { app, type ToastTone } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
 
   const iconFor: Record<ToastTone, IconName> = {
     ok: "check-circle",
@@ -10,34 +11,34 @@
   };
 </script>
 
-<div class="toasts" class:lifted={!!app.activeTask} role="region" aria-label="Notifications">
-  {#each app.toasts as t (t.id)}
+<div class="toasts" class:lifted={!!app.activeTask} role="region" aria-label={t("toasts.region")}>
+  {#each app.toasts as toast (toast.id)}
     <div
-      class="toast {t.tone}"
-      role={t.tone === "err" ? "alert" : "status"}
-      aria-live={t.tone === "err" ? "assertive" : "polite"}
+      class="toast {toast.tone}"
+      role={toast.tone === "err" ? "alert" : "status"}
+      aria-live={toast.tone === "err" ? "assertive" : "polite"}
       aria-atomic="true"
-      onmouseenter={() => app.pauseToast(t.id)}
-      onmouseleave={() => app.resumeToast(t.id)}
-      onfocusin={() => app.pauseToast(t.id)}
-      onfocusout={() => app.resumeToast(t.id)}
+      onmouseenter={() => app.pauseToast(toast.id)}
+      onmouseleave={() => app.resumeToast(toast.id)}
+      onfocusin={() => app.pauseToast(toast.id)}
+      onfocusout={() => app.resumeToast(toast.id)}
     >
       <span class="accent" aria-hidden="true"></span>
       <span class="glyph" aria-hidden="true">
-        <Icon name={iconFor[t.tone]} size={17} />
+        <Icon name={iconFor[toast.tone]} size={17} />
       </span>
       <div class="content">
-        <p class="msg">{t.message}</p>
-        {#if t.detail}
-          <p class="detail">{t.detail}</p>
+        <p class="msg">{toast.message}</p>
+        {#if toast.detail}
+          <p class="detail">{toast.detail}</p>
         {/if}
       </div>
-      {#if t.dismissible}
+      {#if toast.dismissible}
         <button
           type="button"
           class="dismiss"
-          aria-label="Dismiss notification"
-          onclick={() => app.dismissToast(t.id)}
+          aria-label={t("toasts.dismiss")}
+          onclick={() => app.dismissToast(toast.id)}
         >
           <Icon name="x" size={14} />
         </button>

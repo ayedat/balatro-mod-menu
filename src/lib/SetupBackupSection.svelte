@@ -2,6 +2,7 @@
   import { api, errText } from "./api";
   import Icon from "./Icon.svelte";
   import { app, timeAgo } from "./state.svelte";
+  import { i18n, t, tSplit } from "./i18n/index.svelte";
   import type {
     RestoreOptions,
     RestoreReport,
@@ -36,6 +37,8 @@
   let report = $state<RestoreReport | null>(null);
 
   const st = $derived(app.status);
+  const introParts = $derived(tSplit("setup.intro", "file"));
+  const chooseParts = $derived(tSplit("setup.chooseBody", "file"));
   const anyOptionSelected = $derived(
     options.restore_settings ||
       options.restore_configs ||
@@ -47,14 +50,14 @@
   );
 
   function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes < 1024) return `${i18n.number(bytes)} B`;
+    if (bytes < 1024 * 1024) return `${i18n.number(Math.max(1, Math.round(bytes / 1024)))} KB`;
+    return `${i18n.number(bytes / (1024 * 1024), { maximumFractionDigits: 1, minimumFractionDigits: 1 })} MB`;
   }
 
   function formatDate(unix: number): string {
-    if (!unix) return "unknown date";
-    return new Date(unix * 1000).toLocaleString();
+    if (!unix) return t("setup.unknownDate");
+    return i18n.date(unix * 1000, { dateStyle: "medium", timeStyle: "short" });
   }
 
   function bytesToBase64(bytes: Uint8Array): string {
@@ -71,7 +74,7 @@
     try {
       const res = await api.setupBackupExport(includeSaves);
       lastExport = res;
-      app.toast(`exported ${res.filename}`);
+      app.toast(t("setup.exported", { name: res.filename }));
     } catch (e) {
       app.toast(errText(e), "err");
     } finally {
@@ -147,12 +150,9 @@
       ]);
       onrestored?.();
       if (res.mods_failed.length) {
-        app.toast(
-          `backup restored, but ${res.mods_failed.length} mod${res.mods_failed.length === 1 ? "" : "s"} couldn't be installed`,
-          "err",
-        );
+        app.toast(t("setup.restoredSomeFailed", { count: res.mods_failed.length }), "err");
       } else {
-        app.toast("setup backup restored");
+        app.toast(t("setup.restored"));
       }
     } catch (e) {
       app.toast(errText(e), "err");
@@ -164,21 +164,20 @@
 
 <section class="section-card" aria-labelledby="sec-setup-backup">
   <h2 id="sec-setup-backup" class="section-title">
-    <Icon name="layers" size={14} />Setup backup
+    <Icon name="layers" size={14} />{t("setup.title")}
   </h2>
   <p class="muted small">
-    Pack your mod list, which mods are on, mod configs, modpacks, profiles, and favorites into one
-    <code>.bmmbackup</code> file. Game and Mods folder paths stay on this machine.
+    {introParts[0]}<code>.bmmbackup</code>{introParts[1]}
   </p>
 
   <div class="subcard">
     <div class="subhead">
-      <strong>Export full setup</strong>
-      <small>Machine-specific game and Mods folders are left out so a backup can move to another computer</small>
+      <strong>{t("setup.export")}</strong>
+      <small>{t("setup.exportBody")}</small>
     </div>
     <label class="check">
       <input type="checkbox" bind:checked={includeSaves} />
-      include Balatro save files
+      {t("setup.includeSaves")}
     </label>
     <div class="actions">
       <button
@@ -187,7 +186,7 @@
         disabled={exporting || !st?.paths.mods_dir}
         onclick={exportBackup}
       >
-        {#if exporting}<span class="spinner" aria-hidden="true"></span>Exporting…{:else}Export setup backup{/if}
+        {#if exporting}<span class="spinner" aria-hidden="true"></span>{t("setup.exporting")}{:else}{t("setup.exportBtn")}{/if}
       </button>
     </div>
     {#if lastExport}
@@ -195,10 +194,14 @@
         <div>
           <strong>{lastExport.filename}</strong>
           <small>
-            {formatBytes(lastExport.size_bytes)} · {lastExport.mod_count} mods · {lastExport.config_count}
-            configs · {lastExport.modpack_count} modpacks · {lastExport.profile_count} profiles{lastExport.includes_saves
-              ? " · saves included"
-              : ""}
+            {[
+              formatBytes(lastExport.size_bytes),
+              t("setup.nMods", { count: lastExport.mod_count }),
+              t("setup.nConfigs", { count: lastExport.config_count }),
+              t("setup.nModpacks", { count: lastExport.modpack_count }),
+              t("setup.nProfiles", { count: lastExport.profile_count }),
+              ...(lastExport.includes_saves ? [t("setup.savesIncluded")] : []),
+            ].join(" · ")}
           </small>
           <small class="path">{lastExport.path}</small>
         </div>
@@ -208,8 +211,8 @@
 
   <div class="subcard">
     <div class="subhead">
-      <strong>Import setup backup</strong>
-      <small>Choose a <code>.bmmbackup</code> file to preview it before restoring</small>
+      <strong>{t("setup.import")}</strong>
+      <small>{chooseParts[0]}<code>.bmmbackup</code>{chooseParts[1]}</small>
     </div>
 
     <input
@@ -227,10 +230,10 @@
         disabled={inspecting || restoring}
         onclick={triggerFilePicker}
       >
-        {inspecting ? "Reading backup…" : "Choose .bmmbackup file"}
+        {inspecting ? t("setup.reading") : t("setup.choose")}
       </button>
       {#if preview || inspectError || report}
-        <button type="button" class="btn ghost sm" disabled={restoring} onclick={clearImport}>Clear</button>
+        <button type="button" class="btn ghost sm" disabled={restoring} onclick={clearImport}>{t("bulk.clear")}</button>
       {/if}
     </div>
 
@@ -242,44 +245,47 @@
       <div class="preview">
         <div class="preview-head">
           <div>
-            <strong>{selectedFilename ?? "setup backup"}</strong>
+            <strong>{selectedFilename ?? t("setup.title")}</strong>
             <small>
-              created {formatDate(preview.created_at)} ({timeAgo(preview.created_at)}) · {formatBytes(
+              {t("setup.created", { date: formatDate(preview.created_at), ago: timeAgo(preview.created_at) })} · {formatBytes(
                 preview.archive_bytes,
               )}
               {#if preview.active_profile}
-                · active profile: {preview.active_profile}
+                · {t("setup.activeProfile", { name: preview.active_profile })}
               {/if}
             </small>
           </div>
           <span class="pill" class:warn={!preview.has_saves}>
-            {preview.has_saves ? "includes saves" : "no saves"}
+            {preview.has_saves ? t("setup.hasSaves") : t("setup.noSaves")}
           </span>
         </div>
 
         <div class="stats">
           <div class="stat">
-            <span class="k">mods</span>
+            <span class="k">{t("setup.mods")}</span>
             <span class="v">
-              {preview.total_mods} total ({preview.enabled_mods} on) · {preview.already_installed_mods}
-              installed
+              {t("setup.modsTotal", { total: preview.total_mods, on: preview.enabled_mods })} · {t("setup.modsInstalled", { count: preview.already_installed_mods })}
               {#if preview.missing_installable_mods.length}
-                · {preview.missing_installable_mods.length} to install
+                · {t("setup.toInstall", { count: preview.missing_installable_mods.length })}
               {/if}
             </span>
           </div>
           <div class="stat">
-            <span class="k">extras</span>
+            <span class="k">{t("setup.extras")}</span>
             <span class="v">
-              {preview.config_count} configs · {preview.profile_count} profiles · {preview.modpack_count}
-              modpacks · {preview.favorites_count} favorites
+              {[
+                t("setup.nConfigs", { count: preview.config_count }),
+                t("setup.nProfiles", { count: preview.profile_count }),
+                t("setup.nModpacks", { count: preview.modpack_count }),
+                t("setup.nFavorites", { count: preview.favorites_count }),
+              ].join(" · ")}
             </span>
           </div>
         </div>
 
         {#if preview.missing_installable_mods.length}
           <div class="pill-list">
-            <small class="muted">will install:</small>
+            <small class="muted">{t("setup.willInstall")}</small>
             {#each preview.missing_installable_mods as m (m)}
               <span class="pill ts">{m}</span>
             {/each}
@@ -288,7 +294,7 @@
 
         {#if preview.unlisted_mods.length}
           <div class="pill-list">
-            <small class="muted">unlisted (install manually):</small>
+            <small class="muted">{t("setup.unlisted")}</small>
             {#each preview.unlisted_mods as m (m)}
               <span class="pill warn">{m}</span>
             {/each}
@@ -298,7 +304,7 @@
         <div class="checks">
           <label class="check">
             <input type="checkbox" bind:checked={options.restore_settings} />
-            restore portable settings &amp; favorites ({preview.favorites_count})
+            {t("setup.optSettings", { count: preview.favorites_count })}
           </label>
           <label class="check">
             <input
@@ -306,7 +312,7 @@
               bind:checked={options.restore_configs}
               disabled={preview.config_count === 0}
             />
-            restore mod configs ({preview.config_count})
+            {t("setup.optConfigs", { count: preview.config_count })}
           </label>
           <label class="check">
             <input
@@ -314,7 +320,7 @@
               bind:checked={options.restore_modpacks}
               disabled={preview.modpack_count === 0}
             />
-            restore saved modpacks ({preview.modpack_count})
+            {t("setup.optModpacks", { count: preview.modpack_count })}
           </label>
           <label class="check">
             <input
@@ -322,7 +328,7 @@
               bind:checked={options.restore_profiles}
               disabled={preview.profile_count === 0}
             />
-            restore profiles ({preview.profile_count})
+            {t("setup.optProfiles", { count: preview.profile_count })}
           </label>
           <label class="check">
             <input
@@ -330,7 +336,7 @@
               bind:checked={options.install_missing_mods}
               disabled={preview.missing_installable_mods.length === 0}
             />
-            install missing mods ({preview.missing_installable_mods.length})
+            {t("setup.optMissing", { count: preview.missing_installable_mods.length })}
           </label>
           <label class="check">
             <input
@@ -338,7 +344,7 @@
               bind:checked={options.restore_enabled_states}
               disabled={preview.total_mods === 0}
             />
-            restore enabled/disabled mod states ({preview.total_mods})
+            {t("setup.optStates", { count: preview.total_mods })}
           </label>
           <label class="check" class:disabled={!preview.has_saves}>
             <input
@@ -346,11 +352,11 @@
               bind:checked={options.restore_saves}
               disabled={!preview.has_saves}
             />
-            restore Balatro save files
+            {t("setup.optSaves")}
           </label>
           {#if preview.has_saves && options.restore_saves}
             <small class="safety-note">
-              your current saves will be backed up automatically first, so you can undo anytime.
+              {t("setup.safety")}
             </small>
           {/if}
         </div>
@@ -362,7 +368,7 @@
             disabled={restoring || !anyOptionSelected || !st?.paths.mods_dir}
             onclick={restoreSelected}
           >
-            {#if restoring}<span class="spinner" aria-hidden="true"></span>Restoring…{:else}Restore selected{/if}
+            {#if restoring}<span class="spinner" aria-hidden="true"></span>{t("settings.restoring")}{:else}{t("setup.restoreSelected")}{/if}
           </button>
         </div>
       </div>
@@ -370,40 +376,38 @@
 
     {#if report}
       <div class="notice" class:ok={report.mods_failed.length === 0} class:warnbox={report.mods_failed.length > 0}>
-        <strong>restore complete</strong>
+        <strong>{t("setup.complete")}</strong>
         <ul class="summary">
           {#if report.mods_installed.length}
-            <li>installed {report.mods_installed.length} mod{report.mods_installed.length === 1 ? "" : "s"} ({report.mods_installed.join(", ")})</li>
+            <li>{t("setup.rInstalled", { count: report.mods_installed.length, names: report.mods_installed.join(", ") })}</li>
           {/if}
           {#if report.mods_failed.length}
-            <li>failed to install: {report.mods_failed.join(", ")}</li>
+            <li>{t("setup.rFailed", { names: report.mods_failed.join(", ") })}</li>
           {/if}
           {#if report.states_applied}
-            <li>applied enabled state to {report.states_applied} mod{report.states_applied === 1 ? "" : "s"}</li>
+            <li>{t("setup.rStates", { count: report.states_applied })}</li>
           {/if}
           {#if report.configs_restored}
-            <li>restored {report.configs_restored} mod config{report.configs_restored === 1 ? "" : "s"}</li>
+            <li>{t("setup.rConfigs", { count: report.configs_restored })}</li>
           {/if}
           {#if report.modpacks_restored}
-            <li>restored {report.modpacks_restored} modpack{report.modpacks_restored === 1 ? "" : "s"}</li>
+            <li>{t("setup.rModpacks", { count: report.modpacks_restored })}</li>
           {/if}
           {#if report.profiles_restored}
-            <li>restored {report.profiles_restored} profile{report.profiles_restored === 1 ? "" : "s"}</li>
+            <li>{t("setup.rProfiles", { count: report.profiles_restored })}</li>
           {/if}
           {#if report.settings_restored}
-            <li>restored portable settings &amp; favorites (local folder paths kept)</li>
+            <li>{t("setup.rSettings")}</li>
           {/if}
           {#if report.saves_restored}
             <li>
-              restored Balatro save files{report.safety_backup_created
-                ? " (safety backup created first)"
-                : ""}
+              {report.safety_backup_created ? t("setup.rSavesSafety") : t("setup.rSaves")}
             </li>
           {/if}
         </ul>
         {#if report.warnings.length}
           <div class="warnings">
-            <small class="muted">notes:</small>
+            <small class="muted">{t("setup.notes")}</small>
             <ul>
               {#each report.warnings as w, idx (idx)}
                 <li>{w}</li>

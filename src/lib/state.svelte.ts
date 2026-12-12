@@ -1,4 +1,5 @@
 import { api, errText, primeSettingsCache } from "./api";
+import { i18n, t } from "./i18n/index.svelte";
 import type {
   BrowseFilterOptions,
   Crash,
@@ -51,15 +52,15 @@ export function batchFraction(batch: BatchProgress): number {
 type SortKey = "updated" | "name" | "downloads";
 
 const WEEK_SECS = 7 * 86400;
-const TIME_UNITS: readonly [number, string][] = [
-  [31536000, "y"],
-  [2592000, "mo"],
-  [604800, "w"],
-  [86400, "d"],
-  [3600, "h"],
-  [60, "m"],
+const TIME_UNITS: readonly [number, Intl.RelativeTimeFormatUnit][] = [
+  [31536000, "year"],
+  [2592000, "month"],
+  [604800, "week"],
+  [86400, "day"],
+  [3600, "hour"],
+  [60, "minute"],
 ];
-const compactFormatter = new Intl.NumberFormat("en", { notation: "compact" });
+
 const titleCollator = new Intl.Collator();
 const EMPTY_MODS: ModEntry[] = [];
 const EMPTY_FAVS = new Set<string>();
@@ -81,16 +82,22 @@ export const depAlternatives = (dep: string) =>
 export function timeAgo(unix?: number): string {
   if (!unix) return "";
   const s = Date.now() / 1000 - unix;
-  for (let i = 0; i < TIME_UNITS.length; i++) {
-    const [n, u] = TIME_UNITS[i];
-    if (s >= n) return `${Math.floor(s / n)}${u} ago`;
+  if (s < 60) return t("time.justNow");
+  for (const [n, u] of TIME_UNITS) {
+    if (s >= n) {
+      try {
+        return new Intl.RelativeTimeFormat(i18n.locale, { numeric: "always", style: "narrow" }).format(-Math.floor(s / n), u);
+      } catch {
+        return `${Math.floor(s / n)} ${u}`;
+      }
+    }
   }
-  return "just now";
+  return t("time.justNow");
 }
 
 export function compact(n?: number): string {
   if (n == null) return "";
-  return compactFormatter.format(n);
+  return i18n.number(n, { notation: "compact" });
 }
 
 /**
@@ -99,14 +106,14 @@ export function compact(n?: number): string {
  */
 export function formatError(e: unknown): { message: string; detail?: string } {
   const raw = errText(e).trim();
-  if (!raw) return { message: "Something went wrong." };
+  if (!raw) return { message: t("common.somethingWrong") };
 
   const stripPrefixes = (s: string) =>
     s
       .replace(/^["']|["']$/g, "")
       .replace(/^(?:Error|TauriError|InvokeError|anyhow::Error|io error|IO error):\s*/i, "")
       .replace(/^failed to invoke\s+`?[\w-]+`?:\s*/i, "")
-      .replace(/^error sending request for url\s*\([^)]*\):\s*/i, "Network request failed: ")
+      .replace(/^error sending request for url\s*\([^)]*\):\s*/i, t("err.network"))
       .trim();
 
   const parts = raw
@@ -119,13 +126,13 @@ export function formatError(e: unknown): { message: string; detail?: string } {
 
   if (/\(os error 2\)/i.test(message)) {
     detail = detail ?? message;
-    message = message.replace(/\s*\(os error 2\)/i, "") + " (file or folder not found)";
+    message = message.replace(/\s*\(os error 2\)/i, "") + ` (${t("err.notFound")})`;
   } else if (/\(os error 5\)/i.test(message)) {
     detail = detail ?? message;
-    message = message.replace(/\s*\(os error 5\)/i, "") + " (access denied — try closing Balatro first)";
+    message = message.replace(/\s*\(os error 5\)/i, "") + ` (${t("err.denied")})`;
   } else if (/\(os error 32\)/i.test(message)) {
     detail = detail ?? message;
-    message = message.replace(/\s*\(os error 32\)/i, "") + " (file is in use — close Balatro and try again)";
+    message = message.replace(/\s*\(os error 32\)/i, "") + ` (${t("err.inUse")})`;
   }
 
   if (message.length > 160) {
@@ -452,10 +459,10 @@ class App {
       const count = total > 0 ? ` (${Math.min(current, total)}/${total})` : "";
       return currentItem ? `${label}${count}: ${currentItem}` : `${label}${count}`;
     }
-    if (this.lovelyBusy) return this.lovely === "update" ? "Updating Lovely..." : "Installing Lovely...";
+    if (this.lovelyBusy) return this.lovely === "update" ? t("task.updatingLovely") : t("task.installingLovely");
     const labels = Object.values(this.busyLabel);
     if (labels.length) return labels[0];
-    if (this.loadingIndex) return "Refreshing mod list...";
+    if (this.loadingIndex) return t("task.refreshing");
     return null;
   });
 
@@ -637,7 +644,7 @@ class App {
         if (wantToast) {
           this.toast(message, {
             tone: "err",
-            detail: this.index ? (detail ?? "Showing the last loaded mod list.") : detail,
+            detail: this.index ? (detail ?? t("toast.lastList")) : detail,
           });
         }
       } finally {
@@ -728,10 +735,7 @@ class App {
 
   async #maybeAutoUpdate() {
     if (this.settings?.auto_update_mods && this.updates.length) {
-      this.toast(
-        `Updating ${this.updates.length} mod${this.updates.length === 1 ? "" : "s"}...`,
-        "info",
-      );
+      this.toast(t("toast.autoUpdating", { count: this.updates.length }), "info");
       await this.updateAll();
     }
   }
@@ -801,12 +805,12 @@ class App {
 
   async switchProfile(name: string): Promise<boolean> {
     if (this.busy["profile"]) return false;
-    this.#setBusy("profile", `Switching to ${name}...`);
+    this.#setBusy("profile", t("task.switchingProfile", { name }));
     try {
       const off = await api.profileSwitch(name);
       this.toast(
-        `Switched to ${name}${off.length ? ` (turned off ${off.length} mod${off.length === 1 ? "" : "s"})` : ""}.`,
-        { tone: "ok", detail: "Your saves were backed up automatically first." },
+        off.length ? t("toast.switchedOff", { name, count: off.length }) : t("toast.switched", { name }),
+        { tone: "ok", detail: t("toast.savesBackedUp") },
       );
       return true;
     } catch (e) {
@@ -820,11 +824,11 @@ class App {
 
   async createProfile(name: string): Promise<boolean> {
     if (this.busy["profile"]) return false;
-    this.#setBusy("profile", `Creating ${name}...`);
+    this.#setBusy("profile", t("task.creatingProfile", { name }));
     let mirrored = false;
     try {
       const created = await api.profileCreate(name);
-      this.toast(`Created profile "${name}" from your current mods and saves.`, "ok");
+      this.toast(t("toast.profileCreated", { name }), "ok");
       if (created && created.name) {
         const prevActive = this.activeProfile;
         const updated = this.profiles
@@ -845,15 +849,15 @@ class App {
   }
 
   packReport(name: string, r: PackReport) {
-    const parts = [`Installed ${name}`];
-    if (r.installed.length) parts.push(`${r.installed.length} new`);
-    if (r.turned_off.length) parts.push(`turned off ${r.turned_off.length} other mod${r.turned_off.length === 1 ? "" : "s"}`);
+    const parts = [t("toast.packInstalled", { name })];
+    if (r.installed.length) parts.push(t("toast.packNew", { count: r.installed.length }));
+    if (r.turned_off.length) parts.push(t("toast.packTurnedOff", { count: r.turned_off.length }));
     this.toast(parts.join(", "), "ok");
     const lost = [...r.not_found, ...r.missing];
     if (lost.length) {
-      this.toast(`Couldn't find ${lost.join(", ")}.`, {
+      this.toast(t("toast.couldntFind", { names: i18n.list(lost) }), {
         tone: "warn",
-        detail: `You may need to install ${lost.length === 1 ? "it" : "them"} manually.`,
+        detail: t("toast.installManually", { count: lost.length }),
       });
     }
   }
@@ -866,8 +870,10 @@ class App {
       const s = await api.installLovely();
       if (this.status) this.status = { ...this.status, lovely: s };
       this.toast(
-        `Lovely ${wasUpdate ? "updated" : "installed"}${s.version ? ` (${s.version})` : ""}.`,
-        { tone: "ok", detail: "Mods will load next time you start Balatro." },
+        s.version
+          ? t(wasUpdate ? "toast.lovelyUpdatedV" : "toast.lovelyInstalledV", { version: s.version })
+          : t(wasUpdate ? "toast.lovelyUpdated" : "toast.lovelyInstalled"),
+        { tone: "ok", detail: t("toast.lovelyNextStart") },
       );
       if (s.launch_option) {
         writeStorage("lovelyLaunchDone", null);
@@ -886,9 +892,9 @@ class App {
     try {
       const s = await api.uninstallLovely();
       if (this.status) this.status = { ...this.status, lovely: s };
-      this.toast("Lovely removed.", {
+      this.toast(t("toast.lovelyRemoved"), {
         tone: "info",
-        detail: "Balatro will start without mods until you reinstall it.",
+        detail: t("toast.lovelyRemovedDetail"),
       });
     } catch (e) {
       this.toastError(e);
@@ -906,7 +912,7 @@ class App {
   async install(id: string, opts?: { quiet?: boolean; skipRefresh?: boolean }): Promise<boolean> {
     if (this.busy[id]) return false;
     const isUpdate = this.installedById.has(id);
-    this.#setBusy(id, isUpdate ? "Updating..." : "Installing...");
+    this.#setBusy(id, isUpdate ? t("common.updating") : t("common.installing"));
     try {
       this.report(await api.installMod(id), { quiet: opts?.quiet, updated: isUpdate });
       return true;
@@ -922,39 +928,39 @@ class App {
   report(r: InstallReport, opts?: { quiet?: boolean; updated?: boolean }) {
     const [main, ...extra] = r.installed;
     if (main && !opts?.quiet) {
-      const verb = opts?.updated ? "Updated" : "Installed";
+      const updated = !!opts?.updated;
       if (extra.length) {
-        this.toast(`${verb} ${main} + ${extra.length} dependenc${extra.length === 1 ? "y" : "ies"}`, {
+        this.toast(t(updated ? "toast.updatedWithDeps" : "toast.installedWithDeps", { name: main, count: extra.length }), {
           tone: "ok",
           detail: extra.join(", "),
         });
       } else {
-        this.toast(`${verb} ${main}`, "ok");
+        this.toast(t(updated ? "toast.updatedMod" : "toast.installedMod", { name: main }), "ok");
       }
     }
     if (r.replaced?.length) {
-      this.toast(`Turned off ${r.replaced.join(", ")}`, {
+      this.toast(t("toast.turnedOff", { names: i18n.list(r.replaced) }), {
         tone: "info",
-        detail: "Prevents clashes with the newer copy.",
+        detail: t("toast.turnedOffDetail"),
       });
     }
     for (const c of r.conflicts ?? []) {
-      this.toast(`Heads up: ${c}`, {
+      this.toast(t("toast.headsUp", { text: c }), {
         tone: "warn",
-        detail: "You may want to disable one of the conflicting mods.",
+        detail: t("toast.headsUpDetail"),
       });
     }
     if (r.missing.length) {
-      this.toast(`Missing dependenc${r.missing.length === 1 ? "y" : "ies"}: ${r.missing.join(", ")}`, {
+      this.toast(t("toast.missingDeps", { count: r.missing.length, names: r.missing.join(", ") }), {
         tone: "warn",
-        detail: `Not found in the index — you may need to install ${r.missing.length === 1 ? "it" : "them"} manually.`,
+        detail: t("toast.missingDepsDetail", { count: r.missing.length }),
       });
     }
   }
 
   async installFromUrl(url: string): Promise<boolean> {
     if (this.busy[url]) return false;
-    this.#setBusy(url, "Installing from link...");
+    this.#setBusy(url, t("task.installingLink"));
     try {
       this.report(await api.installFromUrl(url));
       return true;
@@ -1003,11 +1009,11 @@ class App {
 
   async uninstall(folder: string): Promise<boolean> {
     if (this.busy[folder]) return false;
-    this.#setBusy(folder, "Removing...");
+    this.#setBusy(folder, t("task.removing"));
     try {
       await api.uninstall(folder);
       this.installed = this.installed.filter((m) => m.folder !== folder);
-      this.toast(`Removed ${folder}`, "info");
+      this.toast(t("toast.removed", { name: folder }), "info");
       return true;
     } catch (e) {
       this.toastError(e);
@@ -1028,7 +1034,7 @@ class App {
     const first = queue[0];
     this.updatingAll = true;
     this.batch = {
-      label: "Updating mods",
+      label: t("task.updatingMods"),
       current: 1,
       total,
       currentItem: first.marker?.title ?? first.folder,
@@ -1040,7 +1046,7 @@ class App {
         if (!modId) continue;
         const title = item.marker?.title ?? item.folder;
         this.batch = {
-          label: "Updating mods",
+          label: t("task.updatingMods"),
           current: idx + 1,
           total,
           currentItem: title,
@@ -1059,14 +1065,14 @@ class App {
       this.updatingAll = false;
     }
     if (updated > 0 && failed === 0) {
-      this.toast(`Updated ${updated} mod${updated === 1 ? "" : "s"}`, "ok");
+      this.toast(t("toast.updatedMods", { count: updated }), "ok");
     } else if (updated > 0) {
-      this.toast(`Updated ${updated} of ${total} mods`, {
+      this.toast(t("toast.updatedSome", { updated, total }), {
         tone: "warn",
-        detail: `${failed} could not be updated.`,
+        detail: t("toast.updatedSomeDetail", { failed }),
       });
     } else if (failed > 0) {
-      this.toast(`Couldn't update ${failed} mod${failed === 1 ? "" : "s"}`, "err");
+      this.toast(t("toast.couldntUpdate", { count: failed }), "err");
     }
   }
 }

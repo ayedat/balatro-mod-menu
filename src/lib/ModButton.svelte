@@ -2,6 +2,7 @@
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
   import type { ModEntry } from "./types";
+  import { t } from "./i18n/index.svelte";
 
   interface Props {
     mod: ModEntry;
@@ -15,27 +16,27 @@
   const busy = $derived(!!app.busy[mod.id]);
   const blocked = $derived(!app.status?.paths.mods_dir);
   const busyText = $derived(
-    app.busyLabel[mod.id] ?? (st === "update" ? "Updating..." : "Installing..."),
+    app.busyLabel[mod.id] ?? (st === "update" ? t("common.updating") : t("common.installing")),
   );
 
   const label = $derived(
     busy
       ? busyText
       : st === "installed"
-        ? "Installed"
+        ? t("common.installed")
         : st === "update"
-          ? "Update"
-          : "Install",
+          ? t("common.update")
+          : t("common.install"),
   );
 
   const ariaLabel = $derived(
     busy
       ? `${busyText} ${mod.title}`
       : st === "installed"
-        ? `${mod.title} is installed`
+        ? t("modBtn.installedAria", { title: mod.title })
         : st === "update"
-          ? `Update ${mod.title} to ${mod.version}`
-          : `Install ${mod.title}`,
+          ? t("modBtn.updateAria", { title: mod.title, version: mod.version ?? "" })
+          : t("modBtn.installAria", { title: mod.title }),
   );
 
   const toneClass = $derived(
@@ -54,7 +55,7 @@
   disabled={busy || st === "installed" || blocked}
   aria-busy={busy}
   aria-label={ariaLabel}
-  title={blocked ? "Set your Mods folder in Settings first" : ""}
+  title={blocked ? t("modBtn.setModsFirst") : ""}
   onclick={(e) => {
     e.stopPropagation();
     app.install(mod.id);

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { updater } from "./updater.svelte";
+  import { t } from "./i18n/index.svelte";
 
   const pct = $derived(Math.round(updater.progress * 100));
   const determinate = $derived(updater.progress > 0);
@@ -14,20 +15,20 @@
 
     <div class="copy">
       <div class="headline">
-        <strong>Balatro Mod Menu {updater.update.version} is available</strong>
+        <strong>{t("appUpdate.available", { version: updater.update.version })}</strong>
         {#if updater.installing}
           <span class="pill warn mono">
-            {determinate ? `${pct}%` : "Downloading..."}
+            {determinate ? `${pct}%` : t("appUpdate.downloading")}
           </span>
         {/if}
       </div>
 
       {#if updater.installing}
-        <p class="sub">Downloading update — the app will restart automatically when ready.</p>
+        <p class="sub">{t("appUpdate.downloadingSub")}</p>
         <div
           class="progress-track bar"
           role="progressbar"
-          aria-label="Update download progress"
+          aria-label={t("appUpdate.progress")}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={determinate ? pct : undefined}
@@ -45,15 +46,15 @@
       <div class="actions">
         <button type="button" class="btn gold sm" onclick={() => updater.install()}>
           <Icon name="download" size={14} />
-          <span>Update &amp; restart</span>
+          <span>{t("appUpdate.install")}</span>
         </button>
         <button
           type="button"
           class="btn ghost sm"
-          aria-label="Dismiss update notice for now"
+          aria-label={t("appUpdate.dismiss")}
           onclick={() => (updater.update = null)}
         >
-          Later
+          {t("common.later")}
         </button>
       </div>
     {/if}

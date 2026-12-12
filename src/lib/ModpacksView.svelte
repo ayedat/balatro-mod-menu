@@ -4,8 +4,10 @@
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
+  import { t, tSplit } from "./i18n/index.svelte";
   import type { Modpack, PackMod } from "./types";
 
+  const introParts = $derived(tSplit("packs.intro", "code"));
   let packs = $state<Modpack[]>([]);
   let mode = $state<"list" | "edit" | "import">("list");
   let isEditingExisting = $state(false);
@@ -30,7 +32,7 @@
     try {
       packs = await api.packsList();
     } catch (e) {
-      app.toastError(e, "Couldn't load modpacks");
+      app.toastError(e, t("packs.loadFailed"));
     }
   }
 
@@ -42,7 +44,7 @@
         if (!cancelled) packs = list;
       })
       .catch((e) => {
-        if (!cancelled) app.toastError(e, "Couldn't load modpacks");
+        if (!cancelled) app.toastError(e, t("packs.loadFailed"));
       });
     return () => {
       cancelled = true;
@@ -60,7 +62,7 @@
       isEditingExisting = false;
       mode = "edit";
     } catch (e) {
-      app.toastError(e, "Couldn't create modpack");
+      app.toastError(e, t("packs.createFailed"));
     }
   }
 
@@ -90,12 +92,12 @@
       clean.description = clean.description.trim();
       clean.author = clean.author.trim();
       await api.packSave(clean);
-      app.toast(`Saved "${clean.name}"`, "ok");
+      app.toast(t("packs.saved", { name: clean.name }), "ok");
       mode = "list";
       draft = null;
       await refresh();
     } catch (e) {
-      app.toastError(e, "Couldn't save modpack");
+      app.toastError(e, t("packs.saveFailed"));
     } finally {
       saving = false;
     }
@@ -160,21 +162,21 @@
         copied = null;
         copiedTimer = null;
       }, 2500);
-      app.toast(`Copied BMM1- share code for "${p.name}"`, {
+      app.toast(t("packs.copiedCode", { name: p.name }), {
         tone: "ok",
-        detail: "Paste it in Discord or anywhere to share this modpack.",
+        detail: t("packs.copiedCodeDetail"),
       });
     } catch (e) {
-      app.toastError(e, "Couldn't copy share code");
+      app.toastError(e, t("packs.copyFailed"));
     }
   }
 
   async function exportFile(p: Modpack) {
     try {
       const path = await api.packExportFile($state.snapshot(p));
-      app.toast(`Exported "${p.name}"`, { tone: "ok", detail: path });
+      app.toast(t("packs.exported", { name: p.name }), { tone: "ok", detail: path });
     } catch (e) {
-      app.toastError(e, "Couldn't export modpack");
+      app.toastError(e, t("packs.exportFailed"));
     }
   }
 
@@ -199,14 +201,14 @@
     if (busy) return;
     busy = p.name;
     try {
-      const report = await app.track(`pack:${p.name}`, `Installing ${p.name}...`, () =>
+      const report = await app.track(`pack:${p.name}`, t("link.installingName", { name: p.name }), () =>
         api.packInstall($state.snapshot(p), exclusive),
       );
       app.packReport(p.name, report);
       mode = "list";
       preview = null;
     } catch (e) {
-      app.toastError(e, `Couldn't install "${p.name}"`);
+      app.toastError(e, t("packs.installFailed", { name: p.name }));
     } finally {
       busy = null;
       await app.refreshInstalled();
@@ -218,10 +220,10 @@
     confirmingDelete = null;
     try {
       await api.packDelete(p.name);
-      app.toast(`Deleted modpack "${p.name}"`, "info");
+      app.toast(t("packs.deleted", { name: p.name }), "info");
       await refresh();
     } catch (e) {
-      app.toastError(e, "Couldn't delete modpack");
+      app.toastError(e, t("packs.deleteFailed"));
     } finally {
       deleting = null;
     }
@@ -237,7 +239,7 @@
     } catch (e) {
       if (req === parseReq) {
         preview = null;
-        app.toastError(e, "Couldn't read modpack");
+        app.toastError(e, t("packs.readFailed"));
       }
     }
   }
@@ -249,12 +251,12 @@
       const snap = $state.snapshot(preview);
       await api.packSave(snap);
       await refresh();
-      app.toast(`Saved "${snap.name}" to your modpacks`, "ok");
+      app.toast(t("packs.savedToPacks", { name: snap.name }), "ok");
       preview = null;
       importText = "";
       mode = "list";
     } catch (e) {
-      app.toastError(e, "Couldn't save modpack");
+      app.toastError(e, t("packs.saveFailed"));
     } finally {
       saving = false;
     }
@@ -267,7 +269,7 @@
       try {
         await readImport(await f.text());
       } catch (err) {
-        app.toastError(err, "Couldn't read modpack");
+        app.toastError(err, t("packs.readFailed"));
       } finally {
         input.value = "";
       }
@@ -282,15 +284,15 @@
 {#if mode === "list"}
   <header class="bar">
     <div class="bar-copy">
-      <h2>Modpacks</h2>
-      <p class="muted">Bundle mods to install in one step or share as a <span class="mono">BMM1-</span> code.</p>
+      <h2>{t("nav.modpacks")}</h2>
+      <p class="muted">{introParts[0]}<span class="mono">BMM1-</span>{introParts[1]}</p>
     </div>
     <div class="actions">
       <button class="btn ghost" onclick={openImport}>
-        <Icon name="upload" size={15} />Import pack
+        <Icon name="upload" size={15} />{t("packs.import")}
       </button>
       <button class="btn red" disabled={!hasModsDir} onclick={newPack}>
-        <Icon name="plus" size={15} />New modpack
+        <Icon name="plus" size={15} />{t("packs.new")}
       </button>
     </div>
   </header>
@@ -298,14 +300,14 @@
   {#if packs.length === 0}
     <EmptyState
       icon="layers"
-      title="No modpacks yet"
-      description="Create a pack from your currently enabled mods, or import a BMM1- share code or .bmmpack file from a friend."
+      title={t("packs.empty")}
+      description={t("packs.emptyBody")}
     >
       <button class="btn red" disabled={!hasModsDir} onclick={newPack}>
-        <Icon name="plus" size={15} />New modpack
+        <Icon name="plus" size={15} />{t("packs.new")}
       </button>
       <button class="btn ghost" onclick={openImport}>
-        <Icon name="upload" size={15} />Import pack
+        <Icon name="upload" size={15} />{t("packs.import")}
       </button>
     </EmptyState>
   {:else}
@@ -324,12 +326,12 @@
                 <h3>{p.name}</h3>
                 <span class="pill" class:ok={allIn}>
                   {#if allIn}<Icon name="check" size={11} />{/if}
-                  {total} {total === 1 ? "mod" : "mods"}
+                  {t("profiles.mods", { count: total })}
                 </span>
               </div>
               {#if p.author}
                 <span class="author">
-                  <Icon name="user" size={12} />by {p.author}
+                  <Icon name="user" size={12} />{t("card.by", { author: p.author })}
                 </span>
               {/if}
             </div>
@@ -341,7 +343,7 @@
 
           <div class="progress-block">
             <div class="progress-meta">
-              <span class="muted">Installed</span>
+              <span class="muted">{t("common.installed")}</span>
               <span class="mono count" class:ok={allIn}>{have} / {total}</span>
             </div>
             <div
@@ -350,14 +352,14 @@
               aria-valuemin="0"
               aria-valuemax={total}
               aria-valuenow={have}
-              aria-label="{have} of {total} mods installed"
+              aria-label={t("packs.haveOf", { have, total })}
             >
               <div class="progress-fill" class:green={allIn} style="width: {pct}%"></div>
             </div>
           </div>
 
           {#if p.mods.length > 0}
-            <div class="mod-tags" aria-label="Included mods">
+            <div class="mod-tags" aria-label={t("packs.included")}>
               {#each p.mods.slice(0, 4) as m (m.id)}
                 <span class="mod-tag" class:have={isInstalled(m)}>
                   {#if isInstalled(m)}<Icon name="check" size={11} />{/if}
@@ -365,22 +367,22 @@
                 </span>
               {/each}
               {#if p.mods.length > 4}
-                <span class="mod-tag more">+{p.mods.length - 4} more</span>
+                <span class="mod-tag more">{t("installed.plusMore", { count: p.mods.length - 4 })}</span>
               {/if}
             </div>
           {/if}
 
           <div class="pack-footer">
             {#if confirmingDelete === p.name}
-              <div class="confirm-bar" role="alertdialog" aria-label="Confirm deleting {p.name}" tabindex="-1" onkeydown={onConfirmKeydown}>
+              <div class="confirm-bar" role="alertdialog" aria-label={t("packs.confirmDeleteAria", { name: p.name })} tabindex="-1" onkeydown={onConfirmKeydown}>
                 <span class="confirm-q">
-                  <Icon name="alert-triangle" size={14} />Delete this modpack?
+                  <Icon name="alert-triangle" size={14} />{t("packs.confirmDelete")}
                 </span>
                 <div class="confirm-btns">
                   <button type="button" class="btn danger sm" disabled={isDeleting} onclick={() => remove(p)}>
-                    {#if isDeleting}<span class="spinner" aria-hidden="true"></span>Deleting…{:else}<Icon name="trash" size={13} />Confirm delete{/if}
+                    {#if isDeleting}<span class="spinner" aria-hidden="true"></span>{t("packs.deleting")}{:else}<Icon name="trash" size={13} />{t("packs.confirmDeleteBtn")}{/if}
                   </button>
-                  <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirmingDelete = null)}>Cancel</button>
+                  <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirmingDelete = null)}>{t("common.cancel")}</button>
                 </div>
               </div>
             {:else}
@@ -392,34 +394,34 @@
                   onclick={() => install(p)}
                 >
                   {#if isInstalling}
-                    <span class="spinner" aria-hidden="true"></span>Installing…
+                    <span class="spinner" aria-hidden="true"></span>{t("common.installing")}
                   {:else}
-                    <Icon name="download" size={14} />{allIn ? "Reinstall" : "Install"}
+                    <Icon name="download" size={14} />{allIn ? t("lovely.reinstall") : t("common.install")}
                   {/if}
                 </button>
                 <button class="btn blue sm" disabled={isDeleting} onclick={() => share(p)}>
                   {#if copied === p.name}
-                    <Icon name="check" size={14} />Copied code
+                    <Icon name="check" size={14} />{t("packs.copiedCodeBtn")}
                   {:else}
-                    <Icon name="copy" size={14} />Share code
+                    <Icon name="copy" size={14} />{t("packs.shareCode")}
                   {/if}
                 </button>
                 <div class="row secondary-row">
-                  <button class="btn ghost sm" title="Export .bmmpack file" disabled={isDeleting} onclick={() => exportFile(p)}>
-                    <Icon name="save" size={14} />Export
+                  <button class="btn ghost sm" title={t("packs.exportTitle")} disabled={isDeleting} onclick={() => exportFile(p)}>
+                    <Icon name="save" size={14} />{t("packs.export")}
                   </button>
                   <button class="btn ghost sm" disabled={isDeleting} onclick={() => editPack(p)}>
-                    <Icon name="sliders" size={14} />Edit
+                    <Icon name="sliders" size={14} />{t("packs.edit")}
                   </button>
                   <button
                     type="button"
                     class="btn ghost sm"
                     data-confirm-return
                     disabled={isDeleting || isInstalling}
-                    aria-label="Delete {p.name}"
+                    aria-label={t("packs.deleteAria", { name: p.name })}
                     onclick={() => (confirmingDelete = p.name)}
                   >
-                    <Icon name="trash" size={14} />Delete
+                    <Icon name="trash" size={14} />{t("common.delete")}
                   </button>
                 </div>
               </div>
@@ -440,8 +442,8 @@
         <span></span>
       </label>
       <div class="exclusive-copy">
-        <strong>Exclusive install mode</strong>
-        <span class="muted">When installing a modpack, turn off other mods that aren't in it (nothing is deleted).</span>
+        <strong>{t("packs.exclusive")}</strong>
+        <span class="muted">{t("packs.exclusiveBody")}</span>
       </div>
     </div>
   {/if}
@@ -449,37 +451,37 @@
   <div class="editor-shell">
     <div class="sub-header">
       <button class="btn ghost sm" onclick={() => (mode = "list")}>
-        <Icon name="chevron-left" size={15} />Back
+        <Icon name="chevron-left" size={15} />{t("common.back")}
       </button>
-      <h2>{isEditingExisting ? "Edit modpack" : "New modpack"}</h2>
+      <h2>{isEditingExisting ? t("packs.editTitle") : t("packs.new")}</h2>
     </div>
 
     <div class="editor card-surface">
       <div class="field-grid">
         <label class="field">
-          <span class="field-label">Name <span class="req">*</span></span>
-          <input bind:value={draft.name} placeholder="My Cryptid run" />
+          <span class="field-label">{t("packs.name")} <span class="req">*</span></span>
+          <input bind:value={draft.name} placeholder={t("packs.namePlaceholder")} />
         </label>
         <label class="field">
-          <span class="field-label">Author</span>
-          <input bind:value={draft.author} placeholder="Optional" />
+          <span class="field-label">{t("packs.author")}</span>
+          <input bind:value={draft.author} placeholder={t("packs.optional")} />
         </label>
       </div>
       <label class="field">
-        <span class="field-label">Description</span>
-        <input bind:value={draft.description} placeholder="Optional summary of what this pack is for" />
+        <span class="field-label">{t("detail.description")}</span>
+        <input bind:value={draft.description} placeholder={t("packs.descPlaceholder")} />
       </label>
 
       <div class="section-head">
-        <h3 class="section-title">Included mods ({draft.mods.length})</h3>
+        <h3 class="section-title">{t("packs.includedN", { count: draft.mods.length })}</h3>
       </div>
 
       {#if draft.mods.length === 0}
         <EmptyState
           compact
           icon="package"
-          title="No mods in this pack yet"
-          description="Use the search box below to add mods from the index."
+          title={t("packs.noMods")}
+          description={t("packs.noModsBody")}
         />
       {:else}
         <ul class="mod-list">
@@ -489,15 +491,15 @@
                 <span class="mod-row-title">{m.title}</span>
                 {#if m.version}<span class="mono muted small">{m.version}</span>{/if}
                 {#if !known(m)}
-                  <span class="pill warn"><Icon name="alert-triangle" size={11} />Not in index</span>
+                  <span class="pill warn"><Icon name="alert-triangle" size={11} />{t("packs.notInIndex")}</span>
                 {/if}
               </div>
               <button
                 class="btn ghost sm"
-                aria-label="Remove {m.title} from modpack"
+                aria-label={t("packs.removeMod", { title: m.title })}
                 onclick={() => draft!.mods.splice(i, 1)}
               >
-                <Icon name="x" size={13} />Remove
+                <Icon name="x" size={13} />{t("common.remove")}
               </button>
             </li>
           {/each}
@@ -507,12 +509,12 @@
       {#if skipped.length}
         <div class="banner info skipped-note">
           <Icon name="info" size={16} />
-          <span>Skipped manually added mods (no download URL): {skipped.join(", ")}</span>
+          <span>{t("packs.skipped", { names: skipped.join(", ") })}</span>
         </div>
       {/if}
 
       <div class="add">
-        <label class="field-label" for="pack-mod-search">Add a mod</label>
+        <label class="field-label" for="pack-mod-search">{t("packs.addMod")}</label>
         <div class="search-wrap">
           <Icon name="search" size={15} class="s-ico" />
           <input
@@ -524,7 +526,7 @@
             aria-expanded={results.length > 0}
             aria-controls="pack-mod-results"
             aria-activedescendant={activeIdx >= 0 && results[activeIdx] ? `pack-opt-${results[activeIdx].id}` : undefined}
-            placeholder="Search the mod index by name or author…"
+            placeholder={t("packs.searchPlaceholder")}
             bind:value={search}
             onkeydown={onSearchKeydown}
           />
@@ -532,7 +534,7 @@
             <button
               type="button"
               class="clear-btn"
-              aria-label="Clear mod search"
+              aria-label={t("packs.clearSearch")}
               onclick={() => {
                 search = "";
                 activeIdx = -1;
@@ -543,7 +545,7 @@
           {/if}
         </div>
         {#if results.length}
-          <div id="pack-mod-results" class="results" role="listbox" aria-label="Matching mods">
+          <div id="pack-mod-results" class="results" role="listbox" aria-label={t("packs.matching")}>
             {#each results as r, idx (r.id)}
               <button
                 type="button"
@@ -555,17 +557,17 @@
                 onclick={() => addMod(r.id)}
               >
                 <span class="res-title">{r.title}</span>
-                <small class="res-meta">by {r.author} · {r.version}</small>
+                <small class="res-meta">{t("card.by", { author: r.author })} · {r.version}</small>
               </button>
             {/each}
           </div>
         {:else if search.trim()}
-          <p class="muted small search-hint">No matching mods found in the index (or already in this pack).</p>
+          <p class="muted small search-hint">{t("packs.noResults")}</p>
         {/if}
       </div>
 
       <div class="row end editor-actions">
-        <button class="btn ghost" disabled={saving} onclick={() => (mode = "list")}>Cancel</button>
+        <button class="btn ghost" disabled={saving} onclick={() => (mode = "list")}>{t("common.cancel")}</button>
         <button
           class="btn red"
           disabled={saving || !draft.name.trim() || !draft.mods.length}
@@ -573,9 +575,9 @@
           onclick={save}
         >
           {#if saving}
-            <span class="spinner" aria-hidden="true"></span>Saving…
+            <span class="spinner" aria-hidden="true"></span>{t("common.saving")}
           {:else}
-            <Icon name="save" size={15} />Save modpack
+            <Icon name="save" size={15} />{t("packs.save")}
           {/if}
         </button>
       </div>
@@ -585,28 +587,28 @@
   <div class="editor-shell">
     <div class="sub-header">
       <button class="btn ghost sm" onclick={() => (mode = "list")}>
-        <Icon name="chevron-left" size={15} />Back
+        <Icon name="chevron-left" size={15} />{t("common.back")}
       </button>
-      <h2>Import a modpack</h2>
+      <h2>{t("packs.importTitle")}</h2>
     </div>
 
     <div class="editor card-surface">
       <label class="field">
-        <span class="field-label">Share code</span>
+        <span class="field-label">{t("packs.shareCodeLabel")}</span>
         <textarea
           rows="3"
-          placeholder="Paste a share code (starts with BMM1-…)"
+          placeholder={t("packs.codePlaceholder")}
           bind:value={importText}
         ></textarea>
       </label>
 
       <div class="row import-controls">
         <button class="btn blue" disabled={!importText.trim()} onclick={() => readImport(importText)}>
-          <Icon name="sparkles" size={15} />Read code
+          <Icon name="sparkles" size={15} />{t("packs.readCode")}
         </button>
-        <span class="muted small">or</span>
+        <span class="muted small">{t("packs.or")}</span>
         <label class="file btn ghost">
-          <Icon name="folder-open" size={15} />Open .bmmpack file
+          <Icon name="folder-open" size={15} />{t("packs.openFile")}
           <input class="sr-only" type="file" accept=".bmmpack,.json" onchange={onFile} />
         </label>
       </div>
@@ -618,10 +620,10 @@
         <div class="preview-card">
           <div class="pack-title-row">
             <h3>{preview.name}</h3>
-            <span class="pill">{prevTotal} {prevTotal === 1 ? "mod" : "mods"}</span>
+            <span class="pill">{t("profiles.mods", { count: prevTotal })}</span>
           </div>
           {#if preview.author}
-            <span class="author"><Icon name="user" size={12} />by {preview.author}</span>
+            <span class="author"><Icon name="user" size={12} />{t("card.by", { author: preview.author })}</span>
           {/if}
           {#if preview.description}
             <p class="desc">{preview.description}</p>
@@ -629,7 +631,7 @@
 
           <div class="progress-block">
             <div class="progress-meta">
-              <span class="muted">Already installed</span>
+              <span class="muted">{t("packs.alreadyInstalled")}</span>
               <span class="mono count">{prevHave} / {prevTotal}</span>
             </div>
             <div class="progress-track">
@@ -642,9 +644,9 @@
               <li>
                 <span class="mod-row-title">{m.title}</span>
                 {#if isInstalled(m)}
-                  <span class="pill ok"><Icon name="check" size={11} />Installed</span>
+                  <span class="pill ok"><Icon name="check" size={11} />{t("common.installed")}</span>
                 {:else if !known(m)}
-                  <span class="pill warn"><Icon name="alert-triangle" size={11} />Can't find</span>
+                  <span class="pill warn"><Icon name="alert-triangle" size={11} />{t("packs.cantFind")}</span>
                 {:else if m.version}
                   <span class="mono muted small">{m.version}</span>
                 {/if}
@@ -657,15 +659,15 @@
               <input type="checkbox" role="switch" aria-checked={exclusive} bind:checked={exclusive} />
               <span></span>
             </label>
-            <span class="muted small">Turn off mods that aren't in this pack (nothing is deleted)</span>
+            <span class="muted small">{t("packs.exclusiveInline")}</span>
           </div>
 
           <div class="row end">
             <button class="btn ghost" disabled={saving || busy !== null} aria-busy={saving} onclick={savePreview}>
               {#if saving}
-                <span class="spinner" aria-hidden="true"></span>Saving…
+                <span class="spinner" aria-hidden="true"></span>{t("common.saving")}
               {:else}
-                <Icon name="save" size={14} />Just save it
+                <Icon name="save" size={14} />{t("packs.justSave")}
               {/if}
             </button>
             <button
@@ -675,9 +677,9 @@
               onclick={() => install(preview!)}
             >
               {#if busy}
-                <span class="spinner" aria-hidden="true"></span>Installing…
+                <span class="spinner" aria-hidden="true"></span>{t("common.installing")}
               {:else}
-                <Icon name="download" size={15} />Install {preview.mods.length} {preview.mods.length === 1 ? "mod" : "mods"}
+                <Icon name="download" size={15} />{t("packs.installN", { count: preview.mods.length })}
               {/if}
             </button>
           </div>
