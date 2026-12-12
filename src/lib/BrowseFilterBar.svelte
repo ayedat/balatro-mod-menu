@@ -21,10 +21,10 @@
   let expanded = $state(false);
 
   const installOptions: { value: InstallFilter; label: string }[] = [
-    { value: "all", label: "all" },
-    { value: "installed", label: "installed" },
-    { value: "not_installed", label: "not installed" },
-    { value: "needs_update", label: "needs update" },
+    { value: "all", label: "All" },
+    { value: "installed", label: "Installed" },
+    { value: "not_installed", label: "Not installed" },
+    { value: "needs_update", label: "Needs update" },
   ];
 
   const visibleCategories = $derived.by(() => {
@@ -69,15 +69,15 @@
       class="chip"
       class:on={compatibleOnly}
       aria-pressed={compatibleOnly}
-      title="hide mods that conflict with your currently enabled mods"
+      title="Hide mods that conflict with your currently enabled mods"
       onclick={() => (compatibleOnly = !compatibleOnly)}
     >
-      compatible only
+      Compatible only
     </button>
 
     {#if hasActive}
       <button type="button" class="btn ghost sm clear" onclick={onclear}>
-        clear filters
+        Clear filters
       </button>
     {/if}
   </div>
@@ -91,7 +91,7 @@
         aria-pressed={selectedTags.length === 0}
         onclick={() => (selectedTags = [])}
       >
-        all tags
+        All tags
       </button>
       {#each visibleCategories as c (c)}
         {@const active = selectedTags.includes(c)}
@@ -111,11 +111,11 @@
           class="chip more"
           onclick={() => (expanded = !expanded)}
         >
-          {expanded ? "fewer tags" : `+ ${hiddenCount} more tags`}
+          {expanded ? "Fewer tags" : `+ ${hiddenCount} more tags`}
         </button>
       {/if}
       {#if selectedTags.length > 1}
-        <span class="tag-note muted">matching all {selectedTags.length} tags</span>
+        <span class="tag-note muted">Matching all {selectedTags.length} tags</span>
       {/if}
     </div>
   {/if}
@@ -125,8 +125,7 @@
   .filter-bar {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin: 10px 0 12px;
+    gap: var(--space-2);
   }
   .row {
     display: flex;

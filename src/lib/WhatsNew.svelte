@@ -33,8 +33,8 @@
   const label = $derived.by(() => {
     const installed = installedVersion?.trim();
     const latest = latestVersion?.trim();
-    if (installed && latest && installed !== latest) return `what's new in ${latest}`;
-    return "what's new";
+    if (installed && latest && installed !== latest) return `What's new in ${latest}`;
+    return "What's new";
   });
 
   function heading(note: ChangeNote): { version: string; title: string | null } {
@@ -105,19 +105,19 @@
     {label}
   </button>
   {#if open}
-    <div class="panel" class:pop={compact} id={panelId} role="region" aria-label="what's new" aria-busy={loading}>
+    <div class="panel" class:pop={compact} id={panelId} role="region" aria-label="What's new" aria-busy={loading}>
       {#if loading && !changelog}
-        <p class="muted">loading changes...</p>
+        <p class="muted">Loading changes…</p>
       {:else if activeError && !changelog}
         <p class="muted">{activeError}</p>
-        <button class="btn ghost sm" type="button" onclick={() => load(modId)}>retry</button>
+        <button class="btn ghost sm" type="button" onclick={() => load(modId)}>Retry</button>
       {:else if changelog}
         {#if changelog.notes.length === 0}
           <p class="muted">
-            {installedVersion?.trim() ? "no changes since this version." : "no release notes yet."}
+            {installedVersion?.trim() ? "No changes since this version." : "No release notes yet."}
           </p>
         {:else}
-          <p class="kind">{changelog.source === "commits" ? "recent commits" : "release notes"}</p>
+          <p class="kind">{changelog.source === "commits" ? "Recent commits" : "Release notes"}</p>
           {#each changelog.notes as note, i (note.url ?? `${note.version ?? note.title}-${i}`)}
             {@const head = heading(note)}
             <article>
@@ -136,7 +136,7 @@
         {/if}
         {#if changelog.url}
           <button class="gh" type="button" onclick={() => changelog.url && api.openUrl(changelog.url)}>
-            view on github ↗
+            View on GitHub
           </button>
         {/if}
       {/if}
@@ -164,22 +164,24 @@
     width: 100%;
     max-height: 360px;
     overflow: auto;
-    background: var(--bg);
+    background: var(--bg-2);
     border: 1px solid var(--line-hi);
-    border-radius: 12px;
-    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
     text-align: left;
+    box-shadow: var(--shadow-md);
   }
   .panel.pop {
     position: absolute;
-    z-index: 20;
-    top: calc(100% + 6px);
+    z-index: var(--z-popover);
+    top: calc(100% + 8px);
     right: 0;
     width: 360px;
     max-width: calc(100vw - 24px);
     max-height: 320px;
     overflow: auto;
-    box-shadow: 0 16px 40px rgb(0 0 0 / 0.45);
+    box-shadow: var(--shadow-lg), inset 0 1px 0 rgb(255 255 255 / 0.06);
+    animation: bmm-modal-in var(--dur-fast) var(--ease-out) both;
   }
   .kind {
     margin: 0;
@@ -199,7 +201,7 @@
     align-items: baseline;
   }
   .ver {
-    color: var(--gold);
+    color: var(--gold-text);
     font-weight: 700;
     overflow-wrap: anywhere;
   }

@@ -1,16 +1,17 @@
 <script lang="ts">
-  import { api, errText } from "./api";
+  import { api } from "./api";
+  import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
   import type { FolderTarget } from "./types";
 
   let open = $state(false);
   let wrap = $state<HTMLDivElement | null>(null);
 
-  const items: { label: string; hint: string; target: FolderTarget }[] = [
-    { label: "mods folder", hint: "Mods", target: { kind: "mods" } },
-    { label: "lovely logs", hint: "lovely/log", target: { kind: "logs" } },
-    { label: "game folder", hint: "Balatro", target: { kind: "game" } },
-    { label: "saves & config", hint: "slots & .jkr", target: { kind: "saves" } },
+  const items: { label: string; hint: string; icon: "folder" | "info" | "package" | "save"; target: FolderTarget }[] = [
+    { label: "Mods folder", hint: "Mods", icon: "folder", target: { kind: "mods" } },
+    { label: "Lovely logs", hint: "lovely/log", icon: "info", target: { kind: "logs" } },
+    { label: "Game folder", hint: "Balatro", icon: "package", target: { kind: "game" } },
+    { label: "Saves and config", hint: "slots and .jkr", icon: "save", target: { kind: "saves" } },
   ];
 
   function onWindowClick(e: MouseEvent) {
@@ -30,7 +31,7 @@
     try {
       await api.openFolder(target);
     } catch (e) {
-      app.toast(errText(e), "err");
+      app.toastError(e);
     }
   }
 </script>
@@ -41,11 +42,14 @@
   <button
     type="button"
     class="btn ghost"
+    class:open
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={() => (open = !open)}
   >
-    folders ▾
+    <Icon name="folder-open" size={15} />
+    Folders
+    <Icon name="chevron-down" size={14} class="caret" />
   </button>
   {#if open}
     <div class="menu" role="menu">
@@ -56,7 +60,7 @@
           role="menuitem"
           onclick={() => openTarget(item.target)}
         >
-          <span>{item.label}</span>
+          <span class="item-label"><Icon name={item.icon} size={14} />{item.label}</span>
           <small>{item.hint}</small>
         </button>
       {/each}
@@ -68,42 +72,57 @@
   .wrap {
     position: relative;
   }
+  .wrap :global(.caret) {
+    color: var(--muted);
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+  button.open :global(.caret) {
+    transform: rotate(180deg);
+  }
   .menu {
     position: absolute;
     right: 0;
-    top: calc(100% + 6px);
-    width: 240px;
+    top: calc(100% + 8px);
+    width: 260px;
     background: var(--bg-2);
     border: 1px solid var(--line-hi);
-    border-radius: 12px;
-    padding: 6px;
-    z-index: 30;
-    box-shadow: 0 10px 30px rgb(0 0 0 / 0.5);
+    border-radius: var(--radius-md);
+    padding: 8px;
+    z-index: var(--z-popover);
+    box-shadow: var(--shadow-lg), inset 0 1px 0 rgb(255 255 255 / 0.06);
     display: flex;
     flex-direction: column;
     gap: 2px;
+    animation: bmm-modal-in var(--dur-fast) var(--ease-out) both;
   }
   .item {
     background: none;
-    border: none;
+    border: 1px solid transparent;
     color: var(--text);
     text-align: left;
     padding: 8px 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     font: inherit;
+    font-size: 0.88rem;
     cursor: pointer;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 8px;
   }
+  .item-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
   .item:hover,
   .item:focus-visible {
-    background: var(--panel);
+    background: var(--surface-elevated);
+    border-color: var(--line-hi);
     outline: none;
   }
   .item small {
     color: var(--muted);
-    font-size: 0.78rem;
+    font-size: 0.75rem;
   }
 </style>

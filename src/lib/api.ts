@@ -1,5 +1,6 @@
 import type {
   Backup,
+  BootstrapData,
   BulkReport,
   Crash,
   ModChangelog,
@@ -15,6 +16,7 @@ import type {
   PackFromFoldersResult,
   PackReport,
   Profile,
+  ProfilesInfo,
   RestoreOptions,
   RestoreReport,
   Settings,
@@ -25,24 +27,119 @@ import type {
 
 export const inTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+type InvokeFn = typeof import("@tauri-apps/api/core").invoke;
+type MockFn = typeof import("./mock").mock;
+
+let invokeFn: InvokeFn | null = null;
+let invokePromise: Promise<InvokeFn> | null = null;
+let mockFn: MockFn | null = null;
+let mockPromise: Promise<MockFn> | null = null;
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (inTauriApp) {
-    const { invoke } = await import("@tauri-apps/api/core");
+    if (invokeFn) return invokeFn<T>(cmd, args);
+    if (!invokePromise) {
+      invokePromise = import("@tauri-apps/api/core")
+        .then((m) => (invokeFn = m.invoke))
+        .catch((err) => {
+          invokePromise = null;
+          throw err;
+        });
+    }
+    const invoke = await invokePromise;
     return invoke<T>(cmd, args);
   }
   // Plain browser (pnpm dev without tauri): use a fake backend so the UI can be worked on.
-  const { mock } = await import("./mock");
+  if (mockFn) return mockFn<T>(cmd, args);
+  if (!mockPromise) {
+    mockPromise = import("./mock")
+      .then((m) => (mockFn = m.mock))
+      .catch((err) => {
+        mockPromise = null;
+        throw err;
+      });
+  }
+  const mock = await mockPromise;
   return mock<T>(cmd, args);
 }
 
+// In-flight deduplication for concurrent read-only IPC calls.
+const inflight = new Map<string, Promise<unknown>>();
+
+function dedup<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const existing = inflight.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const p = fn().finally(() => {
+    if (inflight.get(key) === p) inflight.delete(key);
+  });
+  inflight.set(key, p);
+  return p;
+}
+
+// Bounded LRU cache for fetched mod descriptions (avoids re-fetching on detail reopen).
+const MAX_DESC_CACHE = 64;
+const descCache = new Map<string, string>();
+
+function getCachedDesc(id: string): string | undefined {
+  const hit = descCache.get(id);
+  if (hit === undefined) return undefined;
+  descCache.delete(id);
+  descCache.set(id, hit);
+  return hit;
+}
+
+function setCachedDesc(id: string, text: string): void {
+  if (descCache.size >= MAX_DESC_CACHE) {
+    const oldest = descCache.keys().next().value;
+    if (oldest !== undefined) descCache.delete(oldest);
+  }
+  descCache.set(id, text);
+}
+
+// Short-lived settings cache so opening SettingsView doesn't repeat get_settings IPC.
+let settingsCache: Settings | null = null;
+const cloneSettings = (s: Settings): Settings => ({ ...s, favorites: [...s.favorites] });
+
+export function primeSettingsCache(s: Settings): void {
+  settingsCache = cloneSettings(s);
+}
+
+export function clearDescriptionCache(): void {
+  descCache.clear();
+}
+
 export const api = {
-  status: () => call<Status>("status"),
-  getSettings: () => call<Settings>("get_settings"),
-  saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
-  loadIndex: (force = false) => call<ModIndex>("load_index", { force }),
-  getDescription: (id: string) => call<string>("get_description", { id }),
-  listInstalled: () => call<InstalledMod[]>("list_installed"),
+  bootstrap: () => dedup("bootstrap", () => call<BootstrapData>("bootstrap")),
+  loadCachedIndex: () => dedup("load_cached_index", () => call<ModIndex | null>("load_cached_index")),
+  status: () => dedup("status", () => call<Status>("status")),
+  getSettings: (): Promise<Settings> => {
+    if (settingsCache) return Promise.resolve(cloneSettings(settingsCache));
+    return dedup("get_settings", () =>
+      call<Settings>("get_settings").then((s) => {
+        settingsCache = cloneSettings(s);
+        return cloneSettings(s);
+      }),
+    );
+  },
+  saveSettings: async (settings: Settings): Promise<void> => {
+    await call<void>("save_settings", { settings });
+    settingsCache = cloneSettings(settings);
+  },
+  loadIndex: (force = false) => {
+    if (force) descCache.clear();
+    return dedup(`load_index:${force ? "1" : "0"}`, () => call<ModIndex>("load_index", { force }));
+  },
+  getDescription: (id: string): Promise<string> => {
+    const cached = getCachedDesc(id);
+    if (cached !== undefined) return Promise.resolve(cached);
+    return dedup(`get_description:${id}`, () =>
+      call<string>("get_description", { id }).then((text) => {
+        setCachedDesc(id, text);
+        return text;
+      }),
+    );
+  },
+  listInstalled: () => dedup("list_installed", () => call<InstalledMod[]>("list_installed")),
   installMod: (id: string) => call<InstallReport>("install_mod", { id }),
   installFromUrl: (url: string) => call<InstallReport>("install_from_url", { url }),
   setEnabled: (folder: string, enabled: boolean) => call<void>("set_enabled", { folder, enabled }),
@@ -52,12 +149,12 @@ export const api = {
   bulkUninstall: (folders: string[]) => call<BulkReport>("bulk_uninstall", { folders }),
   installLovely: () => call<LovelyStatus>("install_lovely"),
   uninstallLovely: () => call<LovelyStatus>("uninstall_lovely"),
-  lovelyLatest: () => call<string | null>("lovely_latest"),
+  lovelyLatest: () => dedup("lovely_latest", () => call<string | null>("lovely_latest")),
   openModsFolder: () => call<void>("open_mods_folder"),
   openFolder: (target: FolderTarget) => call<void>("open_folder", { target }),
   openUrl: (url: string) => call<void>("open_url", { url }),
   launchGame: (vanilla = false) => call<void>("launch_game", { vanilla }),
-  packsList: () => call<Modpack[]>("packs_list"),
+  packsList: () => dedup("packs_list", () => call<Modpack[]>("packs_list")),
   packSave: (pack: Modpack) => call<void>("pack_save", { pack }),
   packDelete: (name: string) => call<void>("pack_delete", { name }),
   packFromInstalled: (name: string, onlyEnabled: boolean) =>
@@ -68,21 +165,25 @@ export const api = {
   packParse: (text: string) => call<Modpack>("pack_parse", { text }),
   packInstall: (pack: Modpack, exclusive: boolean) => call<PackReport>("pack_install", { pack, exclusive }),
   packExportFile: (pack: Modpack) => call<string>("pack_export_file", { pack }),
-  backupsList: () => call<Backup[]>("backups_list"),
+  backupsList: () => dedup("backups_list", () => call<Backup[]>("backups_list")),
   backupNow: () => call<Backup>("backup_now"),
   backupRestore: (file: string) => call<void>("backup_restore", { file }),
   setupBackupExport: (includeSaves: boolean) =>
     call<SnapshotExportResult>("setup_backup_export", { includeSaves }),
   setupBackupInspect: (dataB64: string) => call<SnapshotPreview>("setup_backup_inspect", { dataB64 }),
-  setupBackupRestore: (dataB64: string, options: RestoreOptions) =>
-    call<RestoreReport>("setup_backup_restore", { dataB64, options }),
-  profilesList: () => call<{ profiles: Profile[]; active?: string | null }>("profiles_list"),
+  setupBackupRestore: async (dataB64: string, options: RestoreOptions) => {
+    const report = await call<RestoreReport>("setup_backup_restore", { dataB64, options });
+    settingsCache = null;
+    return report;
+  },
+  profilesList: () => dedup("profiles_list", () => call<ProfilesInfo>("profiles_list")),
   profileCreate: (name: string) => call<Profile>("profile_create", { name }),
   profileSwitch: (name: string) => call<string[]>("profile_switch", { name }),
   profileDelete: (name: string) => call<void>("profile_delete", { name }),
   modConfigGet: (folder: string) => call<ModConfig>("mod_config_get", { folder }),
   modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
-  lastCrash: () => call<Crash | null>("last_crash"),
+  lastCrash: () => dedup("last_crash", () => call<Crash | null>("last_crash")),
+  takePendingDeepLinks: () => call<string[]>("take_pending_deep_links"),
   modChangelog: (id: string) => call<ModChangelog>("mod_changelog", { id }),
   runDiagnostics: (lovelyLatest?: string | null) =>
     call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),

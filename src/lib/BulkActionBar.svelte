@@ -133,26 +133,26 @@
   }
 </script>
 
-<div class="bulk" role="region" aria-label="bulk mod actions">
+<div class="bulk" role="region" aria-label="Bulk mod actions">
   <div class="row">
     <div class="left">
       <strong class="count">{selectedFolders.length} selected</strong>
       {#if !allVisibleSelected}
-        <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onselectall}>select all</button>
+        <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onselectall}>Select all</button>
       {/if}
-      <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onclear}>clear</button>
+      <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onclear}>Clear</button>
     </div>
 
     <div class="right">
       <button type="button" class="btn ghost sm" disabled={!!busy} onclick={() => setEnabled(true)}>
-        {busy === "enable" ? "enabling..." : "enable"}
+        {busy === "enable" ? "Enabling…" : "Enable"}
       </button>
       <button type="button" class="btn ghost sm" disabled={!!busy} onclick={() => setEnabled(false)}>
-        {busy === "disable" ? "disabling..." : "disable"}
+        {busy === "disable" ? "Disabling…" : "Disable"}
       </button>
       {#if updatableIds.length > 0}
         <button type="button" class="btn gold sm" disabled={!!busy} onclick={updateSelected}>
-          {busy === "update" ? "updating..." : `update (${updatableIds.length})`}
+          {busy === "update" ? "Updating…" : `Update (${updatableIds.length})`}
         </button>
       {/if}
       <button
@@ -165,26 +165,26 @@
           confirmingRemove = false;
         }}
       >
-        export pack
+        Export pack
       </button>
       {#if confirmingRemove}
-        <button type="button" class="btn red sm" disabled={!!busy} onclick={removeSelected}>
-          {busy === "remove" ? "removing..." : "confirm remove"}
+        <button type="button" class="btn danger sm" disabled={!!busy} onclick={removeSelected}>
+          {busy === "remove" ? "Removing…" : "Confirm remove"}
         </button>
         <button type="button" class="btn ghost sm" disabled={!!busy} onclick={() => (confirmingRemove = false)}>
-          cancel
+          Cancel
         </button>
       {:else}
         <button
           type="button"
-          class="btn ghost sm danger"
+          class="btn danger sm"
           disabled={!!busy}
           onclick={() => {
             confirmingRemove = true;
             exporting = false;
           }}
         >
-          remove
+          Remove
         </button>
       {/if}
     </div>
@@ -193,23 +193,23 @@
   {#if exporting}
     <form class="export-row" onsubmit={exportPack}>
       <input
-        placeholder="modpack name..."
+        placeholder="Modpack name"
         bind:value={packName}
         disabled={busy === "export"}
         aria-label="modpack name"
       />
       <button type="submit" class="btn blue sm" disabled={!packName.trim() || busy === "export"}>
-        {busy === "export" ? "saving..." : "save pack"}
+        {busy === "export" ? "Saving…" : "Save pack"}
       </button>
-      <button type="button" class="btn ghost sm" onclick={() => (exporting = false)}>cancel</button>
+      <button type="button" class="btn ghost sm" onclick={() => (exporting = false)}>Cancel</button>
     </form>
   {:else if savedPack}
     <div class="saved-row">
       <span class="muted">saved "{savedPack.name}" to your modpacks.</span>
       <button type="button" class="btn blue sm" onclick={copyShareCode}>
-        {copiedCode ? "copied ✓" : "copy share code"}
+        {copiedCode ? "Copied" : "Copy share code"}
       </button>
-      <button type="button" class="btn ghost sm" onclick={() => (savedPack = null)}>dismiss</button>
+      <button type="button" class="btn ghost sm" onclick={() => (savedPack = null)}>Dismiss</button>
     </div>
   {/if}
 </div>
@@ -221,13 +221,13 @@
     z-index: 15;
     background: var(--bg-2);
     border: 1px solid var(--line-hi);
-    border-radius: 12px;
-    padding: 10px 14px;
-    margin-bottom: 12px;
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+    border-radius: var(--radius-md);
+    padding: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-3);
+    box-shadow: var(--shadow-md), inset 0 1px 0 rgb(255 255 255 / 0.05);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-2);
   }
   .row {
     display: flex;
@@ -246,9 +246,6 @@
   .count {
     font-size: 0.9rem;
     margin-right: 4px;
-  }
-  .danger {
-    color: var(--red);
   }
   .export-row,
   .saved-row {

@@ -926,27 +926,31 @@ fn write_rel_file(root: &Path, segments: &[String], data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Restore selected items from a `.bmmbackup` archive.
-/// Returns the detailed report plus the updated `Settings` (preserving existing
-/// machine-specific `game_dir` and `mods_dir`).
-pub async fn restore_snapshot(
-    client: &reqwest::Client,
-    bytes: &[u8],
-    dirs: &SnapshotDirs,
-    index: &ModIndex,
-    current_settings: &Settings,
-    options: &RestoreOptions,
-) -> Result<(RestoreReport, Settings)> {
-    // Validate the whole archive before touching disk.
-    let parsed = parse_snapshot_archive(bytes)?;
+async fn block_on_fs<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::msg(format!("background task failed: {e}")))?
+}
+
+/// Parse the archive and write configs, modpacks, and profiles. No network.
+fn apply_snapshot_files(
+    bytes: Vec<u8>,
+    dirs: SnapshotDirs,
+    current_settings: Settings,
+    options: RestoreOptions,
+) -> Result<(ParsedSnapshot, RestoreReport, Settings, bool)> {
+    let parsed = parse_snapshot_archive(&bytes)?;
     let mut report = RestoreReport::default();
 
     // 1. Portable settings (preserve machine-specific game_dir & mods_dir)
     let updated_settings = if options.restore_settings {
         report.settings_restored = true;
-        parsed.manifest.portable_settings.apply_to(current_settings)
+        parsed
+            .manifest
+            .portable_settings
+            .apply_to(&current_settings)
     } else {
-        current_settings.clone()
+        current_settings
     };
 
     // 2. Mod configs (Balatro/config/*.jkr)
@@ -1025,11 +1029,99 @@ pub async fn restore_snapshot(
         }
     }
 
-    // 5. Install missing mods
-    if options.install_missing_mods && !parsed.manifest.mods.is_empty() {
-        std::fs::create_dir_all(&dirs.mods_dir)?;
+    Ok((
+        parsed,
+        report,
+        updated_settings,
+        restored_profile_saves,
+    ))
+}
+
+/// Enabled states and live save slots. No network.
+fn finish_snapshot_restore(
+    parsed: &ParsedSnapshot,
+    dirs: &SnapshotDirs,
+    options: &RestoreOptions,
+    mut report: RestoreReport,
+    restored_profile_saves: bool,
+) -> Result<RestoreReport> {
+    if options.restore_enabled_states && !parsed.manifest.mods.is_empty() {
+        let installed = install::list_installed(&dirs.mods_dir)?;
         for sm in &parsed.manifest.mods {
-            let installed = install::list_installed(&dirs.mods_dir)?;
+            let Some(inst) = find_matching_installed(sm, &installed) else {
+                continue;
+            };
+            if inst.enabled != sm.enabled {
+                match install::set_enabled(&dirs.mods_dir, &inst.folder, sm.enabled) {
+                    Ok(()) => report.states_applied += 1,
+                    Err(e) => report.warnings.push(format!(
+                        "couldn't update enabled state for '{}': {e}",
+                        inst.folder
+                    )),
+                }
+            } else {
+                report.states_applied += 1;
+            }
+        }
+    }
+
+    if options.restore_saves && !parsed.active_saves.is_empty() {
+        saves::backup_to(
+            &dirs.backups_dir,
+            &dirs.mods_dir,
+            "before restoring setup backup",
+        )?;
+        report.safety_backup_created = true;
+
+        let save_root = saves::save_root(&dirs.mods_dir)?;
+        for slot in SLOTS {
+            let slot_dir = save_root.join(slot);
+            if slot_dir.exists() {
+                std::fs::remove_dir_all(&slot_dir)?;
+            }
+        }
+        for (rel, data) in &parsed.active_saves {
+            write_rel_file(&save_root, rel, data)?;
+        }
+        report.saves_restored = true;
+    } else if restored_profile_saves {
+        report.saves_restored = true;
+    }
+
+    Ok(report)
+}
+
+/// Restore selected items from a `.bmmbackup` archive.
+/// Returns the detailed report plus the updated `Settings` (preserving existing
+/// machine-specific `game_dir` and `mods_dir`).
+/// Blocking filesystem work runs on the blocking pool; downloads stay async.
+pub async fn restore_snapshot(
+    client: &reqwest::Client,
+    bytes: &[u8],
+    dirs: &SnapshotDirs,
+    index: &ModIndex,
+    current_settings: &Settings,
+    options: &RestoreOptions,
+) -> Result<(RestoreReport, Settings)> {
+    let bytes = bytes.to_vec();
+    let dirs_files = dirs.clone();
+    let settings_in = current_settings.clone();
+    let options_files = options.clone();
+    let (parsed, mut report, updated_settings, restored_profile_saves) = block_on_fs(move || {
+        apply_snapshot_files(bytes, dirs_files, settings_in, options_files)
+    })
+    .await?;
+
+    if options.install_missing_mods && !parsed.manifest.mods.is_empty() {
+        let mods_dir = dirs.mods_dir.clone();
+        block_on_fs(move || {
+            std::fs::create_dir_all(&mods_dir)?;
+            Ok(())
+        })
+        .await?;
+        for sm in &parsed.manifest.mods {
+            let mods_dir = dirs.mods_dir.clone();
+            let installed = block_on_fs(move || install::list_installed(&mods_dir)).await?;
             if find_matching_installed(sm, &installed).is_some() {
                 continue;
             }
@@ -1067,50 +1159,18 @@ pub async fn restore_snapshot(
         }
     }
 
-    // 6. Apply enabled/disabled (.lovelyignore) states
-    if options.restore_enabled_states && !parsed.manifest.mods.is_empty() {
-        let installed = install::list_installed(&dirs.mods_dir)?;
-        for sm in &parsed.manifest.mods {
-            let Some(inst) = find_matching_installed(sm, &installed) else {
-                continue;
-            };
-            if inst.enabled != sm.enabled {
-                match install::set_enabled(&dirs.mods_dir, &inst.folder, sm.enabled) {
-                    Ok(()) => report.states_applied += 1,
-                    Err(e) => report.warnings.push(format!(
-                        "couldn't update enabled state for '{}': {e}",
-                        inst.folder
-                    )),
-                }
-            } else {
-                report.states_applied += 1;
-            }
-        }
-    }
-
-    // 7. Restore active Balatro saves (always create a safety backup first!)
-    if options.restore_saves && !parsed.active_saves.is_empty() {
-        saves::backup_to(
-            &dirs.backups_dir,
-            &dirs.mods_dir,
-            "before restoring setup backup",
-        )?;
-        report.safety_backup_created = true;
-
-        let save_root = saves::save_root(&dirs.mods_dir)?;
-        for slot in SLOTS {
-            let slot_dir = save_root.join(slot);
-            if slot_dir.exists() {
-                std::fs::remove_dir_all(&slot_dir)?;
-            }
-        }
-        for (rel, data) in &parsed.active_saves {
-            write_rel_file(&save_root, rel, data)?;
-        }
-        report.saves_restored = true;
-    } else if restored_profile_saves {
-        report.saves_restored = true;
-    }
+    let dirs_tail = dirs.clone();
+    let options_tail = options.clone();
+    let report = block_on_fs(move || {
+        finish_snapshot_restore(
+            &parsed,
+            &dirs_tail,
+            &options_tail,
+            report,
+            restored_profile_saves,
+        )
+    })
+    .await?;
 
     Ok((report, updated_settings))
 }

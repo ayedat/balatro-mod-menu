@@ -1,10 +1,14 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
 import type {
+  Backup,
+  BootstrapData,
   DiagnosticIssue,
   DiagnosticReport,
   FolderTarget,
   InstalledMod,
   ModIndex,
+  Modpack,
+  Profile,
   RestoreOptions,
   RestoreReport,
   Settings,
@@ -21,9 +25,13 @@ let settings: Settings = {
   auto_update_mods: false,
   favorites: [],
 };
-let packs: any[] = [];
-let profiles: any[] = [{ name: "main", enabled: [], created_at: 1 }];
-let active = "main";
+let packs: Modpack[] = [];
+let profiles: Profile[] = [{ name: "main", enabled: [], created_at: 1 }];
+let active: string | null = "main";
+let backups: Backup[] = [
+  { file: "1.zip", created_at: Math.floor(Date.now() / 1000) - 3600, label: "before installing Cryptid", size: 40960 },
+  { file: "2.zip", created_at: Math.floor(Date.now() / 1000) - 86400, label: "made by hand", size: 39000 },
+];
 let index: ModIndex | null = null;
 let lovely: { installed: boolean; version?: string; launch_option?: string } = { installed: false };
 
@@ -32,21 +40,39 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(150);
   const r = (v: unknown) => v as T;
+  const makeStatus = (): Status => ({
+    paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
+    game_found: true,
+    lovely,
+    version: "0.1.0-dev",
+  });
+  const makeCrash = () =>
+    location.hash === "#crash"
+      ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) }
+      : null;
+
   switch (cmd) {
-    case "status":
+    case "bootstrap":
       return r({
-        paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
-        game_found: true,
-        lovely,
-        version: "0.1.0-dev",
-      } satisfies Status);
+        status: makeStatus(),
+        settings: structuredClone(settings),
+        installed: structuredClone(installed),
+        profiles: { profiles: structuredClone(profiles), active },
+        crash: makeCrash(),
+        cached_index: index ? structuredClone(index) : null,
+        index_fresh: !!index,
+      } satisfies BootstrapData);
+    case "load_cached_index":
+      return r(index ? structuredClone(index) : null);
+    case "status":
+      return r(makeStatus());
     case "get_settings":
-      return r(settings);
+      return r(structuredClone(settings));
     case "save_settings":
-      settings = args.settings as Settings;
+      settings = structuredClone(args.settings as Settings);
       return r(undefined);
     case "load_index": {
-      if (!index) {
+      if (!index || args.force) {
         const res = await fetch("/dev-index.json");
         index = res.ok ? await res.json() : { generated_at: 0, mods: [] };
       }
@@ -57,7 +83,7 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(m?.description ?? m?.summary ?? "");
     }
     case "list_installed":
-      return r(installed);
+      return r(structuredClone(installed));
     case "install_mod": {
       const m = index?.mods.find((m) => m.id === args.id);
       if (!m) throw "unknown mod";
@@ -73,14 +99,15 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       installed.push({ folder: m.folder_name ?? m.title, path: "", enabled: true, marker: { id: m.id, title: m.title, version: m.version, source: m.source, installed_at: 0 } });
       titles.unshift(m.title);
       await wait(600);
-      return r({ installed: titles, missing: m.deps?.some((d) => d.startsWith("Nope")) ? ["Nope"] : [] });
+      return r({ installed: titles, missing: m.deps?.some((d) => d.startsWith("Nope")) ? ["Nope"] : [], conflicts: [], replaced: [] });
     }
     case "install_from_url": {
-      const url = String(args.url);
+      const url = String(args.url).trim();
+      if (!/^https:\/\//i.test(url)) throw "paste a full https:// link to a github repo or a .zip file";
       const name = url.replace(/\/+$/, "").split("/").pop()!.replace(/\.zip$/i, "");
       installed.push({ folder: name, path: "", enabled: true, marker: { id: `url:${url}`, title: name, version: "latest", source: "url", installed_at: 0 } });
       await wait(600);
-      return r({ installed: [name], missing: [] });
+      return r({ installed: [name], missing: [], conflicts: [], replaced: [] });
     }
     case "set_enabled":
       installed = installed.map((i) => (i.folder === args.folder ? { ...i, enabled: args.enabled as boolean } : i));
@@ -127,25 +154,37 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     case "install_lovely":
       await wait(700);
       lovely = { installed: true, version: "v0.9.0", ...(location.hash === "#linux" ? { launch_option: 'WINEDLLOVERRIDES="winmm=n,b" %command%' } : {}) };
-      return r(lovely);
+      return r({ ...lovely });
     case "uninstall_lovely":
       lovely = { installed: false };
-      return r(lovely);
+      return r({ ...lovely });
     case "lovely_latest":
       return r("v0.9.0");
     case "packs_list":
-      return r(packs);
-    case "pack_save":
-      packs = [...packs.filter((p) => p.name !== (args.pack as any).name), args.pack];
+      return r(structuredClone(packs));
+    case "pack_save": {
+      const pack = structuredClone(args.pack as Modpack);
+      packs = [...packs.filter((p) => p.name !== pack.name), pack];
       return r(undefined);
+    }
     case "pack_delete":
       packs = packs.filter((p) => p.name !== args.name);
       return r(undefined);
-    case "pack_from_installed":
+    case "pack_from_installed": {
+      const onlyEnabled = Boolean(args.onlyEnabled);
+      const list = installed.filter((i) => !onlyEnabled || i.enabled);
       return r({
-        pack: { name: args.name, description: "", author: "", created_at: Date.now() / 1000, mods: installed.filter((i) => i.marker).map((i) => ({ id: i.marker!.id, title: i.marker!.title, version: i.marker!.version })) },
-        skipped: ["SomeHandMod"],
+        pack: {
+          format: "balatro-mod-menu/modpack@1",
+          name: String(args.name ?? ""),
+          description: "",
+          author: "",
+          created_at: Math.floor(Date.now() / 1000),
+          mods: list.filter((i) => i.marker).map((i) => ({ id: i.marker!.id, title: i.marker!.title, version: i.marker!.version })),
+        },
+        skipped: list.filter((i) => !i.marker).map((i) => i.folder),
       });
+    }
     case "pack_from_folders": {
       const wanted = new Set((args.folders as string[]) ?? []);
       const picked = installed.filter((i) => wanted.has(i.folder));
@@ -169,8 +208,22 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     case "pack_install":
       await wait(500);
       return r({ installed: ["a", "b"], missing: [], not_found: [], turned_off: ["Old"] });
+    case "pack_export_file": {
+      const pack = args.pack as Modpack;
+      return r(`${pack.name || "modpack"}.bmmpack`);
+    }
     case "backups_list":
-      return r([{ file: "1.zip", created_at: Date.now() / 1000 - 3600, label: "before installing Cryptid", size: 40960 }, { file: "2.zip", created_at: Date.now() / 1000 - 86400, label: "made by hand", size: 39000 }]);
+      return r(structuredClone(backups));
+    case "backup_now": {
+      const b: Backup = {
+        file: `${Math.floor(Date.now() / 1000)}_made-by-hand.zip`,
+        created_at: Math.floor(Date.now() / 1000),
+        label: "made by hand",
+        size: 40960,
+      };
+      backups = [b, ...backups];
+      return r(structuredClone(b));
+    }
     case "setup_backup_export": {
       const includeSaves = Boolean(args.includeSaves);
       const now = Math.floor(Date.now() / 1000);
@@ -226,16 +279,31 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       } satisfies RestoreReport);
     }
     case "profiles_list":
-      return r({ profiles, active });
-    case "profile_create":
-      profiles.push({ name: args.name, enabled: installed.map((i) => i.folder), created_at: 2 });
-      active = String(args.name);
-      return r(undefined);
+      return r({ profiles: structuredClone(profiles), active });
+    case "profile_create": {
+      const name = String(args.name ?? "").trim();
+      if (!name) throw "give the profile a name";
+      if (profiles.some((p) => p.name === name)) throw "there's already a profile with that name";
+      const created: Profile = {
+        name,
+        enabled: installed.filter((i) => i.enabled).map((i) => i.folder),
+        created_at: Math.floor(Date.now() / 1000),
+      };
+      profiles.push(created);
+      active = name;
+      return r(structuredClone(created));
+    }
     case "profile_switch":
       active = String(args.name);
       return r(["Old"]);
+    case "profile_delete":
+      profiles = profiles.filter((p) => p.name !== args.name);
+      if (active === args.name) active = null;
+      return r(undefined);
     case "last_crash":
-      return r(location.hash === "#crash" ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) } : null);
+      return r(makeCrash());
+    case "take_pending_deep_links":
+      return r([]);
     case "mod_changelog":
       return r({
         repo: "MathIsFun0/Cryptid",
@@ -260,15 +328,8 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
           },
         ],
       });
-    case "mod_config_get":
-      return r({ mod_id: "x", is_default: false, config: { type: "table", value: [
-        { key: "enabled_jokers", value: { type: "bool", value: true } },
-        { key: "speed", value: { type: "number", value: 2 } },
-        { key: "nickname", value: { type: "string", value: "jimbo" } },
-        { key: "extras", value: { type: "table", value: [{ key: "show_badges", value: { type: "bool", value: false } }] } },
-      ] } });
     case "clean_duplicate_lovely":
-      return r(lovely);
+      return r({ ...lovely });
     case "run_diagnostics": {
       const issues: DiagnosticIssue[] = [];
       const latest = typeof args.lovelyLatest === "string" ? args.lovelyLatest : null;
@@ -277,8 +338,8 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
           id: "lovely:missing",
           severity: "error",
           kind: "lovely_missing",
-          title: "lovely injector is not installed",
-          detail: "mods won't load without lovely. install it into your Balatro folder to enable modding.",
+          title: "Lovely injector is not installed",
+          detail: "Mods won't load without Lovely. Install it into your Balatro folder to enable modding.",
           fix: { kind: "install_lovely" },
         });
       } else if (lovely.version && latest && lovely.version !== latest) {
@@ -286,128 +347,14 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
           id: "lovely:outdated",
           severity: "warning",
           kind: "lovely_outdated",
-          title: `lovely is outdated (${lovely.version} → ${latest})`,
-          detail: `lovely ${latest} is available (you have ${lovely.version}).`,
+          title: `Lovely is outdated (${lovely.version} → ${latest})`,
+          detail: `Lovely ${latest} is available (you have ${lovely.version}).`,
           fix: { kind: "install_lovely" },
         });
       }
-
-      const normStr = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-      const enabledMods = installed.filter((m) => m.enabled);
-      const smodsId = "bmi:Steamodded@smods";
-      const isSmods = (m: InstalledMod) =>
-        m.marker?.id === smodsId ||
-        m.folder.toLowerCase().startsWith("smods") ||
-        m.folder.toLowerCase().startsWith("steamodded");
-
-      const smodsEnabled = enabledMods.some(isSmods);
-      const smodsDisabled = installed.find((m) => !m.enabled && isSmods(m));
-      const needsSmods = enabledMods.filter((m) => {
-        if (isSmods(m)) return false;
-        const entry = m.marker && index?.mods.find((x) => x.id === m.marker!.id);
-        return !entry || entry.requires.includes(smodsId);
-      });
-
-      if (needsSmods.length > 0 && !smodsEnabled) {
-        if (smodsDisabled) {
-          issues.push({
-            id: "steamodded:disabled",
-            severity: "error",
-            kind: "steamodded_disabled",
-            title: "steamodded is disabled",
-            detail: `${needsSmods.length} enabled mod${needsSmods.length === 1 ? "" : "s"} need steamodded, but ${smodsDisabled.folder} is turned off.`,
-            mod_folder: smodsDisabled.folder,
-            mod_title: smodsDisabled.marker?.title ?? smodsDisabled.folder,
-            fix: { kind: "enable_mod", folder: smodsDisabled.folder, title: smodsDisabled.marker?.title ?? smodsDisabled.folder },
-          });
-        } else {
-          issues.push({
-            id: "steamodded:missing",
-            severity: "error",
-            kind: "steamodded_missing",
-            title: "steamodded is not installed",
-            detail: `${needsSmods.length} enabled mod${needsSmods.length === 1 ? "" : "s"} need steamodded, which isn't installed yet.`,
-            fix: { kind: "install_mod", id: smodsId, title: "Steamodded" },
-          });
-        }
-      }
-
-      for (const m of enabledMods) {
-        const entry = m.marker && index?.mods.find((x) => x.id === m.marker!.id);
-        if (!entry) continue;
-        for (const reqId of entry.requires) {
-          if (reqId === smodsId) continue;
-          const reqEntry = index?.mods.find((x) => x.id === reqId);
-          if (!reqEntry) continue;
-          const depInstalled = installed.find((i) => i.marker?.id === reqId);
-          if (depInstalled && !depInstalled.enabled) {
-            issues.push({
-              id: `dep:disabled:${m.folder}:${depInstalled.folder}`,
-              severity: "error",
-              kind: "disabled_dependency",
-              title: `${entry.title} needs ${reqEntry.title}, which is disabled`,
-              detail: `${entry.title} depends on ${reqEntry.title}, but ${depInstalled.folder} is turned off.`,
-              mod_folder: m.folder,
-              mod_title: entry.title,
-              fix: { kind: "enable_mod", folder: depInstalled.folder, title: reqEntry.title },
-            });
-          } else if (!depInstalled) {
-            issues.push({
-              id: `dep:missing:${m.folder}:${reqId}`,
-              severity: "error",
-              kind: "missing_dependency",
-              title: `${entry.title} is missing dependency ${reqEntry.title}`,
-              detail: `${entry.title} requires ${reqEntry.title}, which isn't installed yet.`,
-              mod_folder: m.folder,
-              mod_title: entry.title,
-              fix: { kind: "install_mod", id: reqEntry.id, title: reqEntry.title },
-            });
-          }
-        }
-        if (m.marker && entry.version && entry.version !== m.marker.version) {
-          issues.push({
-            id: `outdated:${m.folder}`,
-            severity: entry.id === smodsId ? "warning" : "info",
-            kind: "outdated_mod",
-            title: `${entry.title} update available`,
-            detail: `installed ${m.marker.version} → ${entry.version} is available.`,
-            mod_folder: m.folder,
-            mod_title: entry.title,
-            fix: { kind: "install_mod", id: entry.id, title: entry.title },
-          });
-        }
-      }
-
-      for (let i = 0; i < enabledMods.length; i++) {
-        for (let j = i + 1; j < enabledMods.length; j++) {
-          const a = enabledMods[i];
-          const b = enabledMods[j];
-          const ea = a.marker && index?.mods.find((x) => x.id === a.marker!.id);
-          const eb = b.marker && index?.mods.find((x) => x.id === b.marker!.id);
-          const aNames = new Set([normStr(a.folder), normStr(a.marker?.title ?? "")]);
-          const bNames = new Set([normStr(b.folder), normStr(b.marker?.title ?? "")]);
-          const clash =
-            (ea?.conflicts ?? []).some((c) => bNames.has(normStr(c))) ||
-            (eb?.conflicts ?? []).some((c) => aNames.has(normStr(c)));
-          if (clash) {
-            const aTitle = a.marker?.title ?? a.folder;
-            const bTitle = b.marker?.title ?? b.folder;
-            issues.push({
-              id: `conflict:${a.folder}:${b.folder}`,
-              severity: "error",
-              kind: "conflict",
-              title: `${aTitle} conflicts with ${bTitle}`,
-              detail: `${aTitle} and ${bTitle} are both enabled, but they're marked as incompatible.`,
-              mod_folder: a.folder,
-              mod_title: aTitle,
-              fix: { kind: "disable_mod", folder: b.folder, title: bTitle },
-            });
-          }
-        }
-      }
-
-      const rank = { error: 0, warning: 1, info: 2 };
+      const rank = { error: 0, warning: 1, info: 2 } as const;
       issues.sort((a, b) => rank[a.severity] - rank[b.severity]);
+      const enabledMods = installed.filter((m) => m.enabled);
       return r({
         checked_at: Math.floor(Date.now() / 1000),
         summary: {
@@ -420,6 +367,13 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         issues,
       } satisfies DiagnosticReport);
     }
+    case "mod_config_get":
+      return r({ mod_id: "x", is_default: false, config: { type: "table", value: [
+        { key: "enabled_jokers", value: { type: "bool", value: true } },
+        { key: "speed", value: { type: "number", value: 2 } },
+        { key: "nickname", value: { type: "string", value: "jimbo" } },
+        { key: "extras", value: { type: "table", value: [{ key: "show_badges", value: { type: "bool", value: false } }] } },
+      ] } });
     default:
       return r(undefined);
   }

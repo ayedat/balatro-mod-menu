@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, errText } from "./api";
+  import Icon from "./Icon.svelte";
+  import { backdropClose, modal } from "./modal";
   import { app } from "./state.svelte";
   import type { DiagnosticFixAction, DiagnosticIssue, DiagnosticReport, DiagnosticSeverity } from "./types";
 
@@ -48,17 +50,17 @@
   function fixLabel(issue: DiagnosticIssue, fix: DiagnosticFixAction): string {
     switch (fix.kind) {
       case "install_lovely":
-        return issue.kind === "lovely_outdated" ? "update lovely" : "install lovely";
+        return issue.kind === "lovely_outdated" ? "Update Lovely" : "Install Lovely";
       case "clean_lovely_dll":
-        return "remove duplicate dll";
+        return "Remove duplicate DLL";
       case "install_mod":
-        return issue.kind === "outdated_mod" ? `update ${fix.title}` : `install ${fix.title}`;
+        return issue.kind === "outdated_mod" ? `Update ${fix.title}` : `Install ${fix.title}`;
       case "enable_mod":
-        return `enable ${fix.title}`;
+        return `Enable ${fix.title}`;
       case "disable_mod":
-        return `disable ${fix.title}`;
+        return `Disable ${fix.title}`;
       case "open_folder":
-        return "open folder";
+        return "Open folder";
     }
   }
 
@@ -118,25 +120,26 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
-
-<div class="backdrop" onclick={onclose} role="presentation">
+<div
+  class="modal-backdrop"
+  role="presentation"
+  use:backdropClose={{ onclose, canClose: () => !fixingId }}
+>
   <div
-    class="sheet"
-    onclick={(e) => e.stopPropagation()}
-    onkeydown={(e) => e.key !== "Escape" && e.stopPropagation()}
+    class="modal-sheet sheet"
     role="dialog"
     aria-modal="true"
-    aria-label="mod health check"
+    aria-labelledby="health-title"
     tabindex="-1"
+    use:modal={{ onclose, canClose: () => !fixingId }}
   >
     <div class="head">
       <div class="title-block">
-        <h2>mod health check</h2>
+        <h2 id="health-title">Mod health check</h2>
         {#if report}
           <div class="summary">
             {#if report.issues.length === 0}
-              <span class="pill ok">all clear</span>
+              <span class="pill ok"><Icon name="check" size={11} />All clear</span>
             {:else}
               {#if report.summary.errors > 0}
                 <span class="pill err">{report.summary.errors} {report.summary.errors === 1 ? "error" : "errors"}</span>
@@ -155,10 +158,12 @@
         {/if}
       </div>
       <div class="head-actions">
-        <button class="btn ghost sm" disabled={loading || !!fixingId} onclick={scan}>
-          {loading ? "scanning..." : "re-scan"}
+        <button type="button" class="btn ghost sm" disabled={loading || !!fixingId} onclick={scan}>
+          {#if loading}<span class="spinner" aria-hidden="true"></span>Scanning…{:else}<Icon name="refresh" size={14} />Re-scan{/if}
         </button>
-        <button class="close" onclick={onclose} aria-label="close">✕</button>
+        <button type="button" class="btn ghost sm icon-only" onclick={onclose} aria-label="Close" data-autofocus>
+          <Icon name="x" size={16} />
+        </button>
       </div>
     </div>
 
@@ -198,6 +203,7 @@
                   {#if issue.fix}
                     <div class="issue-action">
                       <button
+                        type="button"
                         class={fixBtnClass(issue, issue.fix)}
                         disabled={!!fixingId || loading}
                         onclick={() => applyFix(issue)}
@@ -220,32 +226,18 @@
     </div>
 
     <div class="foot">
-      <button class="btn ghost" onclick={onclose}>close</button>
+      <button type="button" class="btn ghost" onclick={onclose}>Close</button>
     </div>
   </div>
 </div>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgb(0 0 0 / 0.6);
-    backdrop-filter: blur(3px);
-    display: grid;
-    place-items: center;
-    z-index: 40;
-    padding: 24px;
-  }
   .sheet {
-    background: var(--bg-2);
-    border: 1px solid var(--line-hi);
-    border-radius: 16px;
-    width: min(680px, 100%);
-    max-height: 100%;
+    width: min(720px, 100%);
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 20px;
+    gap: var(--space-3);
+    padding: var(--space-5);
     overflow: hidden;
   }
   .head {
@@ -298,10 +290,10 @@
     min-height: 80px;
   }
   .state-box {
-    background: var(--panel);
+    background: var(--bg-subtle);
     border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 22px 16px;
+    border-radius: var(--radius-md);
+    padding: var(--space-5) var(--space-4);
     text-align: center;
   }
   .state-box p {
@@ -309,14 +301,16 @@
     font-size: 0.9rem;
   }
   .ok-box {
-    border-color: rgb(63 191 116 / 0.4);
+    border-color: var(--green-border);
+    background: var(--green-soft);
   }
   .ok-box strong {
-    color: var(--green);
+    color: var(--green-text);
   }
   .err-box {
-    border-color: rgb(229 72 77 / 0.5);
-    color: #ffb3b5;
+    border-color: var(--red-border);
+    background: var(--red-soft);
+    color: var(--red-text);
   }
   .group {
     display: flex;
@@ -331,13 +325,13 @@
     color: var(--muted);
   }
   .group-title.error {
-    color: #ff9c9f;
+    color: var(--red-text);
   }
   .group-title.warning {
-    color: #ffd39a;
+    color: var(--gold-text);
   }
   .group-title.info {
-    color: #a9c6ff;
+    color: var(--blue-text);
   }
   .issues {
     list-style: none;
@@ -355,7 +349,7 @@
     background: var(--panel);
     border: 1px solid var(--line);
     border-left: 3px solid var(--line-hi);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     padding: 12px 14px;
   }
   .issue.error {
@@ -397,32 +391,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-  .pill.ok {
-    background: rgb(63 191 116 / 0.2);
-    color: #8bf0b3;
-  }
-  .pill.err {
-    background: rgb(229 72 77 / 0.22);
-    color: #ffb3b5;
-  }
-  .pill.info {
-    background: rgb(75 156 245 / 0.2);
-    color: #a9c6ff;
-  }
-  .spinner {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 2px solid currentColor;
-    border-top-color: transparent;
-    display: inline-block;
-    animation: spin 0.7s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
   .foot {
     display: flex;

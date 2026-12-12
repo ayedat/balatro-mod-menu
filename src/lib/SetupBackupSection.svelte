@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, errText } from "./api";
+  import Icon from "./Icon.svelte";
   import { app, timeAgo } from "./state.svelte";
   import type {
     RestoreOptions,
@@ -161,17 +162,19 @@
   }
 </script>
 
-<section>
-  <h2>setup backup &amp; restore</h2>
+<section class="section-card" aria-labelledby="sec-setup-backup">
+  <h2 id="sec-setup-backup" class="section-title">
+    <Icon name="layers" size={14} />Setup backup
+  </h2>
   <p class="muted small">
-    pack your mods list, enabled states, mod configs, modpacks, profiles, and favorites into one
-    <code>.bmmbackup</code> file to back up or move to another machine.
+    Pack your mod list, which mods are on, mod configs, modpacks, profiles, and favorites into one
+    <code>.bmmbackup</code> file. Game and Mods folder paths stay on this machine.
   </p>
 
   <div class="subcard">
     <div class="subhead">
-      <strong>export full setup</strong>
-      <small>machine-specific game/mods folders are left out so backups travel cleanly</small>
+      <strong>Export full setup</strong>
+      <small>Machine-specific game and Mods folders are left out so a backup can move to another computer</small>
     </div>
     <label class="check">
       <input type="checkbox" bind:checked={includeSaves} />
@@ -179,11 +182,12 @@
     </label>
     <div class="actions">
       <button
+        type="button"
         class="btn blue sm"
         disabled={exporting || !st?.paths.mods_dir}
         onclick={exportBackup}
       >
-        {exporting ? "exporting..." : "export setup backup"}
+        {#if exporting}<span class="spinner" aria-hidden="true"></span>Exporting…{:else}Export setup backup{/if}
       </button>
     </div>
     {#if lastExport}
@@ -204,8 +208,8 @@
 
   <div class="subcard">
     <div class="subhead">
-      <strong>import setup backup</strong>
-      <small>pick a <code>.bmmbackup</code> file to preview what's inside before restoring</small>
+      <strong>Import setup backup</strong>
+      <small>Choose a <code>.bmmbackup</code> file to preview it before restoring</small>
     </div>
 
     <input
@@ -218,14 +222,15 @@
 
     <div class="actions">
       <button
+        type="button"
         class="btn ghost sm"
         disabled={inspecting || restoring}
         onclick={triggerFilePicker}
       >
-        {inspecting ? "reading backup..." : "choose .bmmbackup file"}
+        {inspecting ? "Reading backup…" : "Choose .bmmbackup file"}
       </button>
       {#if preview || inspectError || report}
-        <button class="btn ghost sm" disabled={restoring} onclick={clearImport}>clear</button>
+        <button type="button" class="btn ghost sm" disabled={restoring} onclick={clearImport}>Clear</button>
       {/if}
     </div>
 
@@ -352,11 +357,12 @@
 
         <div class="actions">
           <button
+            type="button"
             class="btn red sm"
             disabled={restoring || !anyOptionSelected || !st?.paths.mods_dir}
             onclick={restoreSelected}
           >
-            {restoring ? "restoring..." : "restore selected"}
+            {#if restoring}<span class="spinner" aria-hidden="true"></span>Restoring…{:else}Restore selected{/if}
           </button>
         </div>
       </div>
@@ -412,42 +418,35 @@
 
 <style>
   section {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    max-width: 720px;
+    gap: var(--space-3);
   }
   h2 {
-    margin: 0;
-    font-size: 0.85rem;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
   .small {
     font-size: 0.85rem;
     margin: 0;
   }
   code {
-    background: var(--bg-2);
+    background: var(--bg-subtle);
     padding: 0.08rem 0.35rem;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     font-size: 0.82rem;
+    font-family: var(--font-mono);
     color: var(--text-2);
   }
   .subcard {
-    background: var(--bg-2);
+    background: var(--bg-subtle);
     border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    padding: var(--space-3) var(--space-4);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-3);
   }
   .subhead {
     display: flex;
@@ -529,19 +528,19 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 8px 10px;
+    padding: var(--space-2) var(--space-3);
     background: var(--panel);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
   }
   .safety-note {
-    color: var(--gold);
+    color: var(--gold-text);
     font-size: 0.8rem;
     padding-left: 24px;
   }
   .notice {
-    border-radius: 10px;
-    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
     background: var(--panel);
     border: 1px solid var(--line);
     display: flex;
@@ -550,10 +549,12 @@
     font-size: 0.85rem;
   }
   .notice.ok {
-    border-color: rgb(63 191 116 / 0.4);
+    border-color: var(--green-border);
+    background: var(--green-soft);
   }
   .notice.warnbox {
-    border-color: rgb(242 185 59 / 0.45);
+    border-color: var(--gold-border);
+    background: var(--gold-soft);
   }
   .notice div {
     display: flex;
@@ -565,7 +566,7 @@
     overflow-wrap: anywhere;
   }
   .notice .path {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     font-size: 0.78rem;
   }
   .summary {
@@ -583,12 +584,12 @@
   .warnings ul {
     margin: 4px 0 0;
     padding-left: 18px;
-    color: var(--gold);
+    color: var(--gold-text);
     font-size: 0.82rem;
   }
   .err-text {
     margin: 0;
-    color: var(--red);
+    color: var(--red-text);
     font-size: 0.85rem;
   }
 </style>
