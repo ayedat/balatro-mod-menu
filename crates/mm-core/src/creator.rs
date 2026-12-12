@@ -1096,7 +1096,7 @@ fn emit_dollar_bonus(buf: &mut Buf, buckets: &[Bucket], seed_prefix: &str) {
     }
     // `~= 0` so a negative payout still returns. The spec's `d > 0` is the
     // positive case of the same function.
-    buf.line(2, "if d ~= 0 then return d end");
+    buf.line(2, "if d > 0 then return d end");
     buf.line(1, "end,");
 }
 
@@ -2125,7 +2125,86 @@ mod tests {
         assert_eq!(v["author"][0], "ayedat");
         assert_eq!(v["badge_colour"], "E5484D");
         syntax_check(lua);
+        run_in_fake_game(lua);
     }
+
+    /// Loads the generated mod in a tiny stand-in for Balatro + Steamodded and
+    /// calls every hook, so a runtime error (nil index, bad merge) fails the
+    /// test. Skipped when no lua interpreter is on PATH.
+    fn run_in_fake_game(source: &str) {
+        let Some(bin) = ["lua", "lua5.4", "lua5.1", "luajit"]
+            .into_iter()
+            .find(|b| tool_on_path(b))
+        else {
+            eprintln!("skipping fake game run; lua not on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.lua");
+        std::fs::write(&main, source).unwrap();
+        let harness = dir.path().join("harness.lua");
+        std::fs::write(&harness, FAKE_GAME).unwrap();
+        let out = std::process::Command::new(bin)
+            .arg(&harness)
+            .arg(&main)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "fake game run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expect = [
+            "joker_main\tchips=10,dollars=1,mult=4,xmult=2",
+            "joker_main_4\tmult=2",
+            "scored\tchips=20",
+            "held\txmult=1.5",
+            "held_eor\tnil",
+            "retrigger\trepetitions=1",
+            "discard\tdollars=2",
+            "blind\tdollars=3",
+            "dollar_bonus\t3",
+            "unrelated\tnil",
+        ];
+        for line in expect {
+            assert!(
+                stdout.lines().any(|l| l == line),
+                "missing {line:?} in:\n{stdout}"
+            );
+        }
+    }
+
+    const FAKE_GAME: &str = r#"
+local J
+SMODS = { Atlas = function(t) end, Joker = function(t) J = t end }
+G = { play = "play", hand = "hand", GAME = { probabilities = { normal = 1 }, current_round = { discards_left = 0 } } }
+function pseudorandom(s) return 0.01 end
+dofile(arg[1])
+local card = { ability = { extra = J.config.extra } }
+local function pc(suit, id, face)
+  return { is_suit = function(_, s) return s == suit end, get_id = function() return id end, is_face = function() return face end }
+end
+local function show(t)
+  if type(t) ~= "table" then return tostring(t) end
+  local o = {}
+  for k, v in pairs(t) do o[#o + 1] = k .. "=" .. tostring(v) end
+  table.sort(o)
+  return table.concat(o, ",")
+end
+local function p(name, v) print(name .. "\t" .. show(v)) end
+assert(#J.loc_vars(J, {}, card).vars == 4)
+p("joker_main", J.calculate(J, card, { joker_main = true, poker_hands = { Flush = { 1 } }, full_hand = { 1, 2 } }))
+p("joker_main_4", J.calculate(J, card, { joker_main = true, poker_hands = { Flush = {} }, full_hand = { 1, 2, 3, 4 } }))
+p("scored", J.calculate(J, card, { individual = true, cardarea = "play", other_card = pc("Hearts", 13, true), scoring_name = "Three of a Kind" }))
+p("held", J.calculate(J, card, { individual = true, cardarea = "hand", other_card = pc("Spades", 5, false) }))
+p("held_eor", J.calculate(J, card, { individual = true, cardarea = "hand", end_of_round = true, other_card = pc("Spades", 5, false) }))
+p("retrigger", J.calculate(J, card, { repetition = true, cardarea = "play", other_card = pc("Clubs", 14, false), poker_hands = { Pair = { 1 } } }))
+p("discard", J.calculate(J, card, { discard = true, other_card = pc("Diamonds", 12, true) }))
+p("blind", J.calculate(J, card, { setting_blind = true }))
+p("dollar_bonus", J.calc_dollar_bonus(J, card))
+p("unrelated", J.calculate(J, card, { before = true }))
+"#;
 
     #[test]
     fn rules_with_the_same_trigger_merge_numbers() {
