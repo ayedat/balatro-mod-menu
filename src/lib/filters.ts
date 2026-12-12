@@ -1,7 +1,7 @@
 import type { InstalledMod, ModEntry } from "./types";
 
 export type InstallFilter = "all" | "installed" | "not_installed" | "needs_update";
-export type BrowseViewMode = "all" | "favorites" | "fresh" | "recent" | "popular";
+export type BrowseViewMode = "all" | "favorites" | "fresh" | "recent" | "popular" | "community";
 export type SourceFilter = "all" | "bmi" | "thunderstore" | "github";
 export type SortMode = "updated" | "name" | "downloads";
 
@@ -139,6 +139,7 @@ export function filterMods(mods: ModEntry[], opts: FilterModsOptions): ModEntry[
     if (opts.view === "fresh" && (m.updated_at ?? 0) <= now - WEEK_SECS) return false;
     if (opts.view === "recent" && (m.updated_at ?? 0) <= now - MONTH_SECS) return false;
     if (opts.view === "popular" && (m.downloads ?? 0) <= 0) return false;
+    if (opts.view === "community" && !m.made_with_app) return false;
 
     if (opts.source !== "all" && m.source !== opts.source) return false;
 

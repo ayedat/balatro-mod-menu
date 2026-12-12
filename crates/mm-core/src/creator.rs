@@ -2955,6 +2955,17 @@ impl Store {
         Ok(path)
     }
 
+    /// The mod's files as Install writes them (paths relative to the mod
+    /// folder), minus the creator's own marker, for sharing (see `share`).
+    #[allow(clippy::type_complexity)]
+    pub fn shareable_files(&self, id: &str) -> Result<(CreatorMod, Vec<(String, Vec<u8>)>)> {
+        let m = self.load_normalised(id)?;
+        let project = std::fs::read(self.project_path(id))?;
+        let mut files = render_files(&m, &project, &self.art_dir(id))?;
+        files.retain(|(p, _)| p != MARKER_FILE);
+        Ok((m, files))
+    }
+
     fn load_normalised(&self, id: &str) -> Result<CreatorMod> {
         let mut m = self.load(id)?;
         normalise(&mut m)?;

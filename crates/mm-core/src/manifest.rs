@@ -89,6 +89,7 @@ pub fn skip_json(name: &str) -> bool {
         || name.eq_ignore_ascii_case("jsconfig.json")
         || name.eq_ignore_ascii_case(".luarc.json")
         || name.eq_ignore_ascii_case(".mm.json")
+        || name.eq_ignore_ascii_case(crate::share::PROJECT_FILE)
 }
 
 fn is_file_entry(entry: &std::fs::DirEntry, ft: Option<std::fs::FileType>) -> bool {

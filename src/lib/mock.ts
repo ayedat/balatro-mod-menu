@@ -8,6 +8,7 @@ import type {
   DiagnosticReport,
   FolderTarget,
   InstalledMod,
+  ModEntry,
   ModIndex,
   Modpack,
   Profile,
@@ -246,6 +247,7 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       if (!index || args.force) {
         const res = await fetch("/dev-index.json");
         index = res.ok ? await res.json() : { generated_at: 0, mods: [] };
+        index!.mods.push(...mockCreations());
       }
       return r(index);
     }
@@ -619,7 +621,91 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         { key: "nickname", value: { type: "string", value: "jimbo" } },
         { key: "extras", value: { type: "table", value: [{ key: "show_badges", value: { type: "bool", value: false } }] } },
       ] } });
+    case "share_status": {
+      const id = args.id ? String(args.id) : null;
+      return r({
+        github_login: mockShare.github,
+        device_flow: true,
+        thunderstore_team: mockShare.team,
+        shared: id ? (mockShare.shared[id] ?? null) : null,
+      });
+    }
+    case "share_github_device_start":
+      mockShare.polls = 0;
+      return r({ device_code: "dev", user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 });
+    case "share_github_device_poll":
+      if (++mockShare.polls < 2) return r({ status: "pending" });
+      mockShare.github = "you";
+      return r({ status: "done", login: "you" });
+    case "share_github_token":
+      mockShare.github = "you";
+      return r({ github_login: "you", device_flow: true, thunderstore_team: mockShare.team, shared: null });
+    case "share_github_sign_out":
+      mockShare.github = null;
+      return r(undefined);
+    case "share_publish": {
+      const req = args.req as { id: string; repo: string };
+      await new Promise((ok) => setTimeout(ok, 900));
+      const mod = creatorById(req.id);
+      const created = !mockShare.shared[req.id]?.github_repo;
+      const repo_url = `https://github.com/${mockShare.github}/${req.repo}`;
+      mockShare.shared[req.id] = { ...mockShare.shared[req.id], github_repo: repo_url, github_version: mod.version };
+      return r({ repo_url, release_url: `${repo_url}/releases/tag/v${mod.version}`, version: mod.version, created, unchanged: false });
+    }
+    case "share_thunderstore_sign_in":
+      mockShare.team = String(args.team ?? "");
+      return r({ github_login: mockShare.github, device_flow: true, thunderstore_team: mockShare.team, shared: null });
+    case "share_thunderstore_sign_out":
+      mockShare.team = null;
+      return r(undefined);
+    case "share_thunderstore_export": {
+      const req = args.req as { name: string };
+      return r({ path: `C:/Users/you/Downloads/${req.name}-1.0.0-thunderstore.zip` });
+    }
+    case "share_thunderstore_publish": {
+      const req = args.req as { name: string };
+      await new Promise((ok) => setTimeout(ok, 900));
+      return r({ package_url: `https://thunderstore.io/c/balatro/p/${mockShare.team}/${req.name}/`, version: "1.0.0" });
+    }
+    case "share_remix": {
+      seedCreator();
+      const base = creatorMods[0];
+      const copy = saveCreatorMod({ ...structuredClone(base), id: `${base.id}_remix`, name: `${base.name} (remix)` });
+      return r(structuredClone(copy));
+    }
     default:
       return r(undefined);
   }
+}
+
+const mockShare: {
+  github: string | null;
+  team: string | null;
+  polls: number;
+  shared: Record<string, { github_repo?: string; github_version?: string }>;
+} = { github: null, team: null, polls: 0, shared: {} };
+
+function mockCreations(): ModEntry[] {
+  const now = Math.floor(Date.now() / 1000);
+  const mk = (owner: string, repo: string, title: string, summary: string, ago: number): ModEntry => ({
+    id: `gh:${owner}/${repo}`,
+    source: "github",
+    title,
+    author: owner,
+    summary,
+    categories: ["Joker"],
+    version: "v1.0.0",
+    download_url: `https://github.com/${owner}/${repo}/releases/latest/download/${repo}.zip`,
+    repo: `https://github.com/${owner}/${repo}`,
+    folder_name: repo,
+    updated_at: now - ago,
+    requires: [],
+    deps: ["Steamodded (>=1.0.0~BETA)"],
+    made_with_app: true,
+  });
+  return [
+    mk("jimbofan", "snowball-jokers", "Snowball Jokers", "Jokers that grow every round you don't reroll.", 3600 * 5),
+    mk("pixelqueen", "royal-flush-pack", "Royal Flush Pack", "Three face-card jokers and a spectral card that gilds a hand.", 86400 * 2),
+    mk("mult_enjoyer", "chip-stacker", "Chip Stacker", "One joker, one idea: every played 2 stacks +15 chips.", 86400 * 6),
+  ];
 }
