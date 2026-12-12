@@ -841,19 +841,40 @@ function setLabel(set: string, mod?: CreatorMod): string {
 export function describeBooster(booster: Booster, mod?: CreatorMod): string[] {
   const set = setLabel(booster.contents?.set ?? "Joker", mod);
   const only = booster.contents?.only_mod ? " from this mod" : "";
+  // Saved text keeps #1# and #2#. SMODS.Booster loc_vars supplies choose, then config.extra (the pack size).
   const lines = [`Choose ${attention("#1#")} of up to ${attention("#2#")} ${attention(set)}${only}`];
   if (booster.draw_hand) lines.push("You can play cards from your hand");
   return lines;
 }
 
+function fillLocVars(lines: string[], vars: readonly string[]): string[] {
+  return lines.map((line) => vars.reduce((text, value, index) => text.replaceAll(`#${index + 1}#`, value), line));
+}
+
+/** Preview of the booster text. The saved description still uses #1# (choose) and #2# (size). */
+export function boosterPreviewLines(booster: Booster, mod?: CreatorMod): string[] {
+  const lines = booster.description_auto ? describeBooster(booster, mod) : (booster.description ?? []);
+  const choose = Math.min(Math.max(1, booster.choose || 1), Math.max(1, booster.size || 1));
+  const size = Math.max(1, booster.size || 1);
+  return fillLocVars(lines, [String(choose), String(size)]);
+}
+
 export function describeEnhancement(card: Enhancement): string[] {
   const lines = [...effectLines(card.scored ?? [], "scored"), ...effectLines(card.held ?? [], "held")];
+  // #1# is the probability numerator and #2# the denominator, matching loc_vars { num, den }.
   if (card.destroy_chance) lines.push(`{C:green}#1# in #2#{} chance to be destroyed`);
   if (card.replace_base) lines.push("No base chips");
   if (card.no_rank) lines.push("No rank");
   if (card.no_suit) lines.push("No suit");
   if (card.always_scores) lines.push("Always scores");
   return lines;
+}
+
+/** Preview of the enhancement text. The saved description still uses #1# in #2# when it can shatter. */
+export function enhancementPreviewLines(card: Enhancement): string[] {
+  const lines = card.description_auto ? describeEnhancement(card) : (card.description ?? []);
+  if (!card.destroy_chance) return lines;
+  return fillLocVars(lines, ["1", String(card.destroy_chance)]);
 }
 
 export function describeSeal(seal: Seal): string[] {

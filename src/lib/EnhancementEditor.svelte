@@ -4,7 +4,7 @@
   import EditorFrame from "./EditorFrame.svelte";
   import EffectList from "./EffectList.svelte";
   import EnhancementCard from "./EnhancementCard.svelte";
-  import { artSize, describeEnhancement, type FieldError } from "./creator";
+  import { artSize, describeEnhancement, enhancementPreviewLines, type FieldError } from "./creator";
   import type { Enhancement } from "./types";
 
   interface Props {
@@ -23,7 +23,7 @@
 
   let { modId, index, card, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
   const size = artSize("enhancement");
-  const lines = $derived(describeEnhancement(card));
+  const lines = $derived(enhancementPreviewLines(card));
 
   function err(suffix: string): string | null {
     if (!fieldError) return null;
