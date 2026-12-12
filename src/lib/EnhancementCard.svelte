@@ -1,6 +1,6 @@
 <script lang="ts">
   import BalatroText from "./BalatroText.svelte";
-  import { cssHex, describeEnhancement } from "./creator";
+  import { cssHex, enhancementPreviewLines } from "./creator";
   import type { Enhancement } from "./types";
 
   interface Props {
@@ -10,7 +10,7 @@
   }
 
   let { card, artUrl = null, compact = false }: Props = $props();
-  const lines = $derived(card.description_auto ? describeEnhancement(card) : card.description);
+  const lines = $derived(enhancementPreviewLines(card));
   const bg = $derived(cssHex(card.placeholder.bg, "4A2418"));
   const fg = $derived(cssHex(card.placeholder.fg, "F6C07A"));
 </script>

@@ -107,6 +107,7 @@ export {
   BOOSTER_SET_CHOICES,
   EDITION_LOOKS,
   blindTemplateChoices,
+  boosterPreviewLines,
   boosterTemplateChoices,
   defaultDebuff,
   describeBlind,
@@ -115,6 +116,7 @@ export {
   describeEnhancement,
   describeSeal,
   editionTemplateChoices,
+  enhancementPreviewLines,
   enhancementPhrase,
   enhancementTemplateChoices,
   sealTemplateChoices,
@@ -524,7 +526,9 @@ export function isSteamoddedInstalled(installed: readonly InstalledMod[]): boole
 }
 
 export function cssHex(value: string, fallback = "1F232A"): string {
-  return /^[0-9a-fA-F]{6}$/.test(value) ? `#${value}` : `#${fallback}`;
+  const hex = /^[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
+  // input[type=color] only accepts a lowercase #rrggbb value.
+  return `#${hex.toLowerCase()}`;
 }
 
 export function stripDataUrl(url: string): string {

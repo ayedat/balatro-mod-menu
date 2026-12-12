@@ -1,6 +1,6 @@
 <script lang="ts">
   import BalatroText from "./BalatroText.svelte";
-  import { cssHex, describeBooster } from "./creator";
+  import { boosterPreviewLines, cssHex } from "./creator";
   import type { Booster, CreatorMod } from "./types";
 
   interface Props {
@@ -11,7 +11,7 @@
   }
 
   let { booster, mod, artUrl = null, compact = false }: Props = $props();
-  const lines = $derived(booster.description_auto ? describeBooster(booster, mod) : booster.description);
+  const lines = $derived(boosterPreviewLines(booster, mod));
   const colour = $derived(cssHex(booster.colour, "7A4E9A"));
   const bg = $derived(cssHex(booster.placeholder.bg, "3A2414"));
   const fg = $derived(cssHex(booster.placeholder.fg, "F2C48A"));

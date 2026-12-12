@@ -169,4 +169,21 @@
     align-items: center;
     gap: 8px;
   }
+
+  .hex input[type="color"] {
+    width: 42px;
+    height: 36px;
+    padding: 2px;
+    flex: none;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+  }
+
+  .hex input:not([type="color"]) {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+  }
 </style>

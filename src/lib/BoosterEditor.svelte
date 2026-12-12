@@ -3,7 +3,7 @@
   import BoosterCard from "./BoosterCard.svelte";
   import DescriptionField from "./DescriptionField.svelte";
   import EditorFrame from "./EditorFrame.svelte";
-  import { BOOSTER_SET_CHOICES, artSize, cssHex, describeBooster, type FieldError } from "./creator";
+  import { BOOSTER_SET_CHOICES, artSize, boosterPreviewLines, cssHex, describeBooster, type FieldError } from "./creator";
   import type { Booster, CreatorMod } from "./types";
 
   interface Props {
@@ -23,7 +23,7 @@
 
   let { mod, modId, index, booster, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
   const size = artSize("booster");
-  const lines = $derived(describeBooster(booster, mod));
+  const lines = $derived(boosterPreviewLines(booster, mod));
   const sets = $derived([
     ...BOOSTER_SET_CHOICES.map((item) => ({ id: item.id, label: item.label })),
     ...(mod.consumable_types ?? []).map((type) => ({ id: type.key, label: type.name })),
@@ -205,6 +205,23 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .hex input[type="color"] {
+    width: 42px;
+    height: 36px;
+    padding: 2px;
+    flex: none;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+  }
+
+  .hex input:not([type="color"]) {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    text-transform: uppercase;
   }
 
   .check {
