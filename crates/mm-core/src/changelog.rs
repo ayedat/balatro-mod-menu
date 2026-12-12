@@ -310,7 +310,7 @@ fn url_encode(s: &str) -> String {
 }
 
 /// `Ok(None)` is a 404, which callers turn into the commits fallback.
-async fn github_json<T: DeserializeOwned>(
+pub(crate) async fn github_json<T: DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<Option<T>> {
@@ -368,7 +368,7 @@ fn select_releases<'a>(
     }
 }
 
-fn cmp_release_newest(a: &GhRelease, b: &GhRelease) -> Ordering {
+pub(crate) fn cmp_release_newest(a: &GhRelease, b: &GhRelease) -> Ordering {
     let da = a.published_at.as_deref().and_then(parse_date);
     let db = b.published_at.as_deref().and_then(parse_date);
     match (da, db) {
@@ -442,7 +442,7 @@ fn split_message(message: &str) -> (String, String) {
     }
 }
 
-fn clean_body(body: &str) -> String {
+pub(crate) fn clean_body(body: &str) -> String {
     let stripped = strip_html_comments(body);
     let trimmed = stripped.trim();
     if trimmed.chars().count() <= BODY_LIMIT {
@@ -502,7 +502,7 @@ fn commit_matches(sha: &str, prefix: &str) -> bool {
     sha.starts_with(&prefix) || prefix.starts_with(&sha)
 }
 
-fn versions_match(installed: &str, tag: &str) -> bool {
+pub(crate) fn versions_match(installed: &str, tag: &str) -> bool {
     let installed = normalize_version(installed);
     let tag = normalize_version(tag);
     if installed.is_empty() || tag.is_empty() {

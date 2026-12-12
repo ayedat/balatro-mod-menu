@@ -473,3 +473,66 @@ export interface CreatorStatus {
 export interface CreatorExport {
   path: string;
 }
+
+export type LinkKind =
+  | "source"
+  | "issues"
+  | "releases"
+  | "discussions"
+  | "homepage"
+  | "thunderstore"
+  | "website"
+  | "index"
+  | "download";
+
+export interface PageLink {
+  kind: LinkKind;
+  label: string;
+  url: string;
+}
+
+export interface RepoStats {
+  repo: string;
+  stars: number;
+  forks: number;
+  open_issues: number;
+  license?: string;
+  topics: string[];
+  archived: boolean;
+  pushed_at?: number;
+  created_at?: number;
+}
+
+export interface VersionEntry {
+  version: string;
+  title?: string;
+  published_at?: number;
+  downloads?: number;
+  body: string;
+  url?: string;
+  prerelease: boolean;
+}
+
+/** Where relative paths in a GitHub markdown file point. */
+export interface DocBase {
+  raw: string;
+  web: string;
+}
+
+export interface Doc {
+  markdown: string;
+  url?: string;
+  base?: DocBase;
+}
+
+export interface ModPage {
+  links: PageLink[];
+  stats?: RepoStats;
+  versions: VersionEntry[];
+  versions_source?: "github_releases" | "thunderstore";
+  versions_url?: string;
+  changelog?: Doc;
+  readme?: Doc;
+  description_base?: DocBase;
+  notices: string[];
+}

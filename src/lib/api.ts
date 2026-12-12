@@ -4,6 +4,7 @@ import type {
   BulkReport,
   Crash,
   ModChangelog,
+  ModPage,
   FolderTarget,
   DiagnosticReport,
   InstalledMod,
@@ -191,6 +192,7 @@ export const api = {
   lastCrash: () => dedup("last_crash", () => call<Crash | null>("last_crash")),
   takePendingDeepLinks: () => call<string[]>("take_pending_deep_links"),
   modChangelog: (id: string) => call<ModChangelog>("mod_changelog", { id }),
+  modPage: (id: string) => dedup(`mod_page:${id}`, () => call<ModPage>("mod_page", { id })),
   runDiagnostics: (lovelyLatest?: string | null) =>
     call<DiagnosticReport>("run_diagnostics", { lovelyLatest: lovelyLatest ?? null }),
   cleanDuplicateLovely: () => call<LovelyStatus>("clean_duplicate_lovely"),

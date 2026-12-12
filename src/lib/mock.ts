@@ -251,7 +251,63 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     }
     case "get_description": {
       const m = index?.mods.find((m) => m.id === args.id);
-      return r(m?.description ?? m?.summary ?? "");
+      const text = m?.description ?? m?.summary ?? "";
+      // Sample screenshots and a badge, so the gallery has something to show.
+      return r(
+        `[![build](https://img.shields.io/badge/build-passing-green)](https://example.com)\n\n${text}\n\n` +
+          "## Screenshots\n\n![Run with the new jokers](https://mock.shots/1.png)\n\n![Collection page](https://mock.shots/2.png)\n",
+      );
+    }
+    case "mod_page": {
+      const m = index?.mods.find((m) => m.id === args.id);
+      await wait(400);
+      const now = Math.floor(Date.now() / 1000);
+      const gh = /github\.com\/([^/]+)\/([^/#?]+)/i.exec(m?.repo ?? "");
+      const repoUrl = gh ? `https://github.com/${gh[1]}/${gh[2]}` : null;
+      const latest = (m?.version ?? "1.0.0").replace(/^v/i, "");
+      const versions = [latest, "1.3.0", "1.2.1", "1.2.0", "1.1.0", "1.0.0"].map((v, i) => ({
+        version: /^\d/.test(v) ? `v${v}` : v,
+        title: i === 0 ? "The big joker update" : undefined,
+        published_at: now - 86400 * (i * 17 + 2),
+        downloads: 4200 - i * 600,
+        body:
+          i % 2 === 0
+            ? "### Added\n- 12 new jokers\n- a **Spectral** card that copies a seal\n\n### Fixed\n- crash when selling a negative joker"
+            : "",
+        url: repoUrl ? `${repoUrl}/releases/tag/v${v}` : undefined,
+        prerelease: i === 1,
+      }));
+      return r({
+        links: [
+          ...(repoUrl ? [{ kind: "source", label: "Source code", url: repoUrl }] : []),
+          ...(repoUrl ? [{ kind: "issues", label: "Report a bug", url: `${repoUrl}/issues` }] : []),
+          ...(repoUrl ? [{ kind: "releases", label: "Releases", url: `${repoUrl}/releases` }] : []),
+          ...(m?.source === "bmi"
+            ? [{ kind: "index", label: "Mod index entry", url: `https://github.com/skyline69/balatro-mod-index/tree/main/mods/${m.id.slice(4)}` }]
+            : []),
+          { kind: "download", label: "Direct download", url: m?.download_url ?? "https://example.com" },
+        ],
+        stats: repoUrl
+          ? { repo: `${gh![1]}/${gh![2]}`, stars: 1234, forks: 56, open_issues: 7, license: "GPL-3.0", topics: ["balatro"], archived: false, pushed_at: now - 3600 * 5 }
+          : undefined,
+        versions,
+        versions_source: "github_releases",
+        versions_url: repoUrl ? `${repoUrl}/releases` : undefined,
+        changelog: {
+          markdown:
+            "# Changelog\n\n## 1.3.0\n- new deck: **Gambler's Deck**\n- rebalanced Blueprint copies\n\n## 1.2.1\n- fixed the shop softlock\n\n## 1.2.0\n- first Thunderstore release",
+          url: repoUrl ? `${repoUrl}/blob/HEAD/CHANGELOG.md` : undefined,
+        },
+        readme: repoUrl
+          ? {
+              markdown:
+                "# " + (m?.title ?? "Mod") + "\n\nThe full README from GitHub.\n\n![Settings menu](docs/settings.png)\n\n## Install\n1. Get Steamodded\n2. Drop the folder in Mods",
+              url: `${repoUrl}/blob/HEAD/README.md`,
+              base: { raw: `https://mock.shots/raw/`, web: `${repoUrl}/blob/HEAD/` },
+            }
+          : undefined,
+        notices: [],
+      });
     }
     case "list_installed":
       return r(structuredClone(installed));
