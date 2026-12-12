@@ -342,6 +342,10 @@ export interface CreatorMod {
   enhancements: Enhancement[];
   seals: Seal[];
   editions: Edition[];
+  suits: CustomSuit[];
+  ranks: CustomRank[];
+  sounds: SoundAsset[];
+  textures: TexturePatch[];
   created_at: number;
   updated_at: number;
 }
@@ -426,8 +430,10 @@ export interface DeckStart {
   hand_size: number;
   joker_slots: number;
   consumable_slots: number;
-  suits: SuitName[] | null;
-  ranks: number[] | null;
+  /** Vanilla suit names, or bare keys of suits in this mod. Null keeps every suit in the pool. */
+  suits: string[] | null;
+  /** Vanilla ranks are 2..14. Strings are bare keys of ranks in this mod. Null keeps every rank in the pool. */
+  ranks: (number | string)[] | null;
   enhancement: ItemRef | null;
   jokers: ItemRef[];
   consumables: ItemRef[];
@@ -503,8 +509,64 @@ export interface Challenge {
     tags: ItemRef[];
     blinds: ItemRef[];
   };
-  suits: SuitName[] | null;
-  ranks: number[] | null;
+  suits: string[] | null;
+  ranks: (number | string)[] | null;
+}
+
+export type PoolMode = "always" | "deck_only";
+
+export interface CustomSuit {
+  key: string;
+  name: string;
+  glyph: string;
+  lc_colour: string;
+  hc_colour: string;
+  has_icon: boolean;
+  in_pool: PoolMode;
+}
+
+export interface CustomRank {
+  key: string;
+  name: string;
+  shorthand: string;
+  nominal: number;
+  face: boolean;
+  /** Vanilla 2..14, or another rank's bare key. Straights walk `next`, so this is the rank that points at this one. */
+  after: number | string;
+  straight_edge: boolean;
+  in_pool: PoolMode;
+}
+
+export type SoundKind = "replace" | "music";
+
+export type MusicWhen = "always" | "shop" | "boss" | "booster" | "main_menu";
+
+export interface SoundAsset {
+  key: string;
+  name: string;
+  kind: SoundKind;
+  replaces: string | null;
+  when: MusicWhen | null;
+  volume: number;
+  pitch: number;
+  has_file: boolean;
+}
+
+export interface TexturePatch {
+  key: string;
+  atlas: string;
+  x: number;
+  y: number;
+  has_art: boolean;
+}
+
+export interface AtlasInfo {
+  key: string;
+  path: string;
+  px: number;
+  py: number;
+  cols: number;
+  rows: number;
 }
 
 export type TagReward =
