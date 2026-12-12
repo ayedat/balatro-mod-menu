@@ -1,6 +1,6 @@
 [package]
 name = "balatro-mod-menu"
-version = "1.0.1"
+version = "1.1.0"
 description = "A modern mod manager for Balatro"
 authors = ["ayedat"]
 license = "MIT"

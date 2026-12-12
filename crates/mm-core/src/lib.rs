@@ -4,6 +4,7 @@
 pub mod bulk;
 pub mod changelog;
 pub mod config;
+pub mod creator;
 pub mod diagnostics;
 pub mod error;
 pub mod game;
@@ -46,10 +47,7 @@ pub(crate) fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<()> {
         .unwrap_or_else(|| std::path::Path::new("."));
     std::fs::create_dir_all(parent)?;
 
-    let base = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let pid = std::process::id();
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{base}.{pid}.{seq}.tmp"));

@@ -15,7 +15,7 @@
 
 <p align="center"><img src="docs/screenshot.png" width="800" alt="Browsing mods in Balatro Mod Menu"></p>
 
-Browse hundreds of community mods, install them in one click with every dependency, build and share modpacks, and keep everything up to date, all from one app.
+Browse hundreds of community mods, install them in one click with every dependency, build and share modpacks, make your own jokers and cards without writing code, and keep everything up to date, all from one app.
 
 Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was discontinued in September 2026. It is a clean rewrite and shares no code with the original project.
 
@@ -42,6 +42,17 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 - **Play vanilla** launches the game without mods, leaving your setup untouched.
 - **Crash helper.** After a crash, the app reads Lovely's log and points to the mod most likely responsible.
 - **Mod health check.** From Installed, **check health** scans for a missing or outdated Lovely injector, duplicate Lovely DLLs, missing or disabled dependencies (including Steamodded), conflicts, duplicate mod ids, broken manifests, nested or empty folders, and outdated mods. Each issue has a one-click fix where one is safe.
+
+### Making your own mods
+
+The **Create** tab builds Steamodded mods for you, no Lua needed.
+
+- **Custom jokers.** Set the name, rarity, cost, art (upload a picture or use a generated placeholder), and Blueprint, Eternal and Perishable compatibility. Effects are built from blocks that read like a sentence: *when* a hand or card is scored, a card is held, retriggered or discarded, a blind is selected or the round ends, *if* the hand type, suit, rank, face card, hand size, discards left or a 1 in N chance matches, *give* chips, mult, Xmult, money or retriggers.
+- **Scaling jokers.** Jokers can keep their own chips, mult, Xmult or money counters that grow, reset, or pay out, with a "(Currently …)" line on the card.
+- **Custom rarities** with their own name, colour and shop weight.
+- **Custom cards.** Make Tarot, Planet or Spectral style consumables, or your own card types with their own colours. Cards can enhance, change suit, rank up, add seals or editions, destroy or copy selected cards, give money, level up hands, or create cards and jokers.
+- **Live preview** of each card, with Balatro's coloured text, plus starter templates to begin from.
+- **Install or share.** Install the mod straight into your Mods folder, export it as a `.zip` anyone can install, or view the generated code.
 
 ### Setup and updates
 
