@@ -173,7 +173,12 @@ fn diagnose_inner(
         })
         .collect();
 
-    check_lovely(paths, lovely_installed_version, lovely_latest, &mut issues);
+    check_lovely(
+        paths,
+        lovely_installed_version,
+        lovely_latest,
+        &mut issues,
+    );
     check_steamodded(&mods, index, &mut issues);
     check_dependencies(&mods, index, &mut issues);
     check_conflicts(&mods, &mut issues);
@@ -184,18 +189,12 @@ fn diagnose_inner(
     issues.sort_by_key(|i| i.severity);
 
     let summary = DiagnosticSummary {
-        errors: issues
-            .iter()
-            .filter(|i| i.severity == Severity::Error)
-            .count(),
+        errors: issues.iter().filter(|i| i.severity == Severity::Error).count(),
         warnings: issues
             .iter()
             .filter(|i| i.severity == Severity::Warning)
             .count(),
-        info: issues
-            .iter()
-            .filter(|i| i.severity == Severity::Info)
-            .count(),
+        info: issues.iter().filter(|i| i.severity == Severity::Info).count(),
         mods_checked: mods.len(),
         enabled_count: mods.iter().filter(|m| m.installed.enabled).count(),
     };
@@ -264,11 +263,7 @@ fn display_title(m: &InstalledMod, man: Option<&Manifest>) -> String {
     m.folder.clone()
 }
 
-fn mod_names(
-    m: &InstalledMod,
-    man: Option<&Manifest>,
-    entry: Option<&ModEntry>,
-) -> HashSet<String> {
+fn mod_names(m: &InstalledMod, man: Option<&Manifest>, entry: Option<&ModEntry>) -> HashSet<String> {
     let mut out = HashSet::new();
     out.insert(norm(&m.folder));
     if let Some(mk) = &m.marker {
@@ -300,7 +295,12 @@ fn mod_names(
 
 /// Returns true if `latest` represents a newer version than `installed`.
 fn is_newer_version(installed: &str, latest: &str) -> bool {
-    let clean = |s: &str| s.trim().trim_start_matches(['v', 'V']).trim().to_string();
+    let clean = |s: &str| {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .trim()
+            .to_string()
+    };
     let a = clean(installed);
     let b = clean(latest);
     if a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(&b) {
@@ -959,7 +959,8 @@ fn check_duplicate_ids(mods: &[ModInfo<'_>], issues: &mut Vec<DiagnosticIssue>) 
 
 fn is_ignored_fs_entry(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with('.') || matches!(lower.as_str(), "__macosx" | "thumbs.db" | "desktop.ini")
+    lower.starts_with('.')
+        || matches!(lower.as_str(), "__macosx" | "thumbs.db" | "desktop.ini")
 }
 
 fn dir_has_mod_content(dir: &Path, depth: usize) -> bool {
@@ -1038,7 +1039,10 @@ fn check_folders_and_manifests(mods: &[ModInfo<'_>], issues: &mut Vec<Diagnostic
                         severity: Severity::Warning,
                         kind: IssueKind::BrokenManifest,
                         title: format!("unreadable manifest in {}", m.title),
-                        detail: format!("couldn't read {name} in {} ({err}).", m.installed.folder),
+                        detail: format!(
+                            "couldn't read {name} in {} ({err}).",
+                            m.installed.folder
+                        ),
                         mod_folder: Some(m.installed.folder.clone()),
                         mod_title: Some(m.title.clone()),
                         fix: Some(FixAction::OpenFolder {
@@ -1239,11 +1243,7 @@ mod tests {
         let (_tmp, paths, index) = setup_healthy();
         let installed = list_installed(paths.mods_dir.as_deref().unwrap()).unwrap();
         let report = diagnose_inner(&paths, &index, &installed, Some("v0.9.0"), Some("v0.9.0"));
-        assert!(
-            report.issues.is_empty(),
-            "expected 0 issues, got: {:?}",
-            report.issues
-        );
+        assert!(report.issues.is_empty(), "expected 0 issues, got: {:?}", report.issues);
         assert_eq!(report.summary.errors, 0);
         assert_eq!(report.summary.warnings, 0);
         assert_eq!(report.summary.info, 0);
@@ -1318,11 +1318,7 @@ mod tests {
                 && matches!(&i.fix, Some(FixAction::EnableMod { folder, .. }) if folder == "smods")
         }));
         // Should not spam per-mod disabled dep for Steamodded
-        assert!(
-            !r.issues
-                .iter()
-                .any(|i| i.kind == IssueKind::DisabledDependency)
-        );
+        assert!(!r.issues.iter().any(|i| i.kind == IssueKind::DisabledDependency));
 
         // Remove Steamodded completely
         std::fs::remove_dir_all(mods.join("smods")).unwrap();
@@ -1344,11 +1340,7 @@ mod tests {
         let libx = mods.join("LibX");
         std::fs::create_dir_all(&libx).unwrap();
         std::fs::write(libx.join("main.lua"), "-- libx").unwrap();
-        std::fs::write(
-            libx.join("lib.json"),
-            r#"{"id":"LibX","name":"Lib X","main_file":"main.lua"}"#,
-        )
-        .unwrap();
+        std::fs::write(libx.join("lib.json"), r#"{"id":"LibX","name":"Lib X","main_file":"main.lua"}"#).unwrap();
         std::fs::write(libx.join(IGNORE), b"").unwrap();
 
         // Install Amulet enabled (satisfies Talisman | Amulet)
@@ -1404,11 +1396,7 @@ mod tests {
         assert!(!r.issues.iter().any(|i| i.title.contains("MissingAlt")));
         assert!(!r.issues.iter().any(|i| i.title.contains("Talisman")));
         // DisabledMod skipped
-        assert!(
-            !r.issues
-                .iter()
-                .any(|i| i.title.contains("TotallyMissingMod"))
-        );
+        assert!(!r.issues.iter().any(|i| i.title.contains("TotallyMissingMod")));
 
         // Remove LibX completely -> should now be MissingDependency with InstallMod fix from index
         std::fs::remove_dir_all(&libx).unwrap();
@@ -1456,16 +1444,9 @@ mod tests {
             .iter()
             .filter(|i| i.kind == IssueKind::Conflict)
             .collect();
-        assert_eq!(
-            conflict_issues.len(),
-            1,
-            "A<->B conflict should be deduplicated"
-        );
+        assert_eq!(conflict_issues.len(), 1, "A<->B conflict should be deduplicated");
         assert_eq!(conflict_issues[0].severity, Severity::Error);
-        assert!(matches!(
-            conflict_issues[0].fix,
-            Some(FixAction::DisableMod { .. })
-        ));
+        assert!(matches!(conflict_issues[0].fix, Some(FixAction::DisableMod { .. })));
 
         // Disabling Beta resolves the active conflict
         std::fs::write(mod_b.join(IGNORE), b"").unwrap();
@@ -1538,11 +1519,7 @@ mod tests {
         // Legitimate Lovely-only patch mod (only has lovely/ subdir) -> should NOT be flagged!
         let lovely_patch = mods.join("PatchMod");
         std::fs::create_dir_all(lovely_patch.join("lovely")).unwrap();
-        std::fs::write(
-            lovely_patch.join("lovely").join("patch.toml"),
-            "manifest = 1",
-        )
-        .unwrap();
+        std::fs::write(lovely_patch.join("lovely").join("patch.toml"), "manifest = 1").unwrap();
 
         let installed = list_installed(mods).unwrap();
         let r = diagnose_inner(&paths, &index, &installed, Some("v0.9.0"), Some("v0.9.0"));
@@ -1563,11 +1540,7 @@ mod tests {
                 && matches!(&i.fix, Some(FixAction::OpenFolder { folder }) if folder == "EmptyMod")
         }));
         // PatchMod must NOT trigger NestedModFolder or EmptyModFolder
-        assert!(
-            !r.issues
-                .iter()
-                .any(|i| i.mod_folder.as_deref() == Some("PatchMod"))
-        );
+        assert!(!r.issues.iter().any(|i| i.mod_folder.as_deref() == Some("PatchMod")));
     }
 
     #[test]

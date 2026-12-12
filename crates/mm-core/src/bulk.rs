@@ -163,9 +163,7 @@ pub fn resolve_folder(paths: &GamePaths, target: &FolderTarget) -> Result<PathBu
             if target_dir.parent() == Some(mods_dir.as_path()) && target_dir.is_dir() {
                 Ok(target_dir)
             } else {
-                Err(Error::msg(format!(
-                    "{folder} isn't an installed mod folder"
-                )))
+                Err(Error::msg(format!("{folder} isn't an installed mod folder")))
             }
         }
     }
@@ -244,7 +242,12 @@ mod tests {
 
         let report = bulk_uninstall(
             mods,
-            &["Drop".into(), "Drop".into(), "Ghost".into(), "..".into()],
+            &[
+                "Drop".into(),
+                "Drop".into(),
+                "Ghost".into(),
+                "..".into(),
+            ],
         );
         assert_eq!(report.succeeded, vec!["Drop"]);
         assert_eq!(report.failed.len(), 2);
@@ -258,22 +261,10 @@ mod tests {
     fn pack_from_folders_includes_indexed_and_skips_hand_installed() {
         let tmp = tempfile::tempdir().unwrap();
         let mods = tmp.path();
-        make_mod(
-            mods,
-            "Cryptid",
-            Some(sample_marker("bmi:Math@Cryptid", "Cryptid", "0.5")),
-        );
-        make_mod(
-            mods,
-            "Handy",
-            Some(sample_marker("ts:a-Handy", "Handy", "2.0")),
-        );
+        make_mod(mods, "Cryptid", Some(sample_marker("bmi:Math@Cryptid", "Cryptid", "0.5")));
+        make_mod(mods, "Handy", Some(sample_marker("ts:a-Handy", "Handy", "2.0")));
         make_mod(mods, "CustomLocal", None);
-        make_mod(
-            mods,
-            "NotSelected",
-            Some(sample_marker("bmi:x@y", "Other", "1.0")),
-        );
+        make_mod(mods, "NotSelected", Some(sample_marker("bmi:x@y", "Other", "1.0")));
 
         // Disable Handy to verify selection includes disabled mods too
         install::set_enabled(mods, "Handy", false).unwrap();
@@ -318,10 +309,7 @@ mod tests {
         assert!(resolve_folder(&no_game, &FolderTarget::Game).is_err());
 
         // Saves returns Balatro parent folder
-        assert_eq!(
-            resolve_folder(&paths, &FolderTarget::Saves).unwrap(),
-            balatro
-        );
+        assert_eq!(resolve_folder(&paths, &FolderTarget::Saves).unwrap(), balatro);
 
         // Logs errors before lovely exists, falls back to lovely/, prefers lovely/log/
         assert!(resolve_folder(&paths, &FolderTarget::Logs).is_err());
@@ -366,7 +354,12 @@ mod tests {
             "NonExistentMod",
         ];
         for bad in bad_inputs {
-            let res = resolve_folder(&paths, &FolderTarget::Mod { folder: bad.into() });
+            let res = resolve_folder(
+                &paths,
+                &FolderTarget::Mod {
+                    folder: bad.into(),
+                },
+            );
             assert!(res.is_err(), "expected error for {bad:?}");
         }
     }

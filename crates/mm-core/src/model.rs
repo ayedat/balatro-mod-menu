@@ -148,17 +148,18 @@ impl NormalizedMaps {
         let mut by_name: HashMap<String, usize> = HashMap::with_capacity(mods.len() * 2);
         let mut buf = String::new();
 
-        let insert_best = |map: &mut HashMap<String, usize>, key: &str, idx: usize, rank: u8| {
-            if let Some(&existing) = map.get(key) {
-                if rank < source_rank(mods[existing].source)
-                    && let Some(slot) = map.get_mut(key)
-                {
-                    *slot = idx;
+        let insert_best =
+            |map: &mut HashMap<String, usize>, key: &str, idx: usize, rank: u8| {
+                if let Some(&existing) = map.get(key) {
+                    if rank < source_rank(mods[existing].source)
+                        && let Some(slot) = map.get_mut(key)
+                    {
+                        *slot = idx;
+                    }
+                } else {
+                    map.insert(key.to_string(), idx);
                 }
-            } else {
-                map.insert(key.to_string(), idx);
-            }
-        };
+            };
 
         for (idx, m) in mods.iter().enumerate() {
             let rank = source_rank(m.source);
@@ -319,13 +320,7 @@ mod tests {
     use super::*;
     use crate::index::{STEAMODDED_ID, TALISMAN_ID};
 
-    fn entry(
-        id: &str,
-        title: &str,
-        folder: Option<&str>,
-        source: Source,
-        mod_ids: &[&str],
-    ) -> ModEntry {
+    fn entry(id: &str, title: &str, folder: Option<&str>, source: Source, mod_ids: &[&str]) -> ModEntry {
         ModEntry {
             id: id.into(),
             title: title.into(),
@@ -341,62 +336,14 @@ mod tests {
         let index = ModIndex {
             generated_at: 42,
             mods: vec![
-                entry(
-                    STEAMODDED_ID,
-                    "Steamodded",
-                    Some("smods"),
-                    Source::Bmi,
-                    &["Steamodded"],
-                ),
-                entry(
-                    TALISMAN_ID,
-                    "Amulet",
-                    Some("Talisman"),
-                    Source::Builtin,
-                    &["Amulet", "Talisman"],
-                ),
-                entry(
-                    "ts:a-Cryptid",
-                    "Cryptid",
-                    Some("a-Cryptid"),
-                    Source::Thunderstore,
-                    &["Cryptid"],
-                ),
-                entry(
-                    "gh:x/Cryptid",
-                    "Cryptid",
-                    Some("Cryptid"),
-                    Source::Github,
-                    &["Cryptid"],
-                ),
-                entry(
-                    "bmi:x@Cryptid",
-                    "Cryptid",
-                    Some("Cryptid"),
-                    Source::Bmi,
-                    &["Cryptid"],
-                ),
-                entry(
-                    "bmi:y@DupRank",
-                    "Same Title",
-                    Some("DupA"),
-                    Source::Bmi,
-                    &[],
-                ),
-                entry(
-                    "bmi:z@DupRank2",
-                    "Same Title",
-                    Some("DupB"),
-                    Source::Bmi,
-                    &[],
-                ),
-                entry(
-                    "ts:c-FolderOnly",
-                    "Fancy Display",
-                    Some("My_Folder"),
-                    Source::Thunderstore,
-                    &[],
-                ),
+                entry(STEAMODDED_ID, "Steamodded", Some("smods"), Source::Bmi, &["Steamodded"]),
+                entry(TALISMAN_ID, "Amulet", Some("Talisman"), Source::Builtin, &["Amulet", "Talisman"]),
+                entry("ts:a-Cryptid", "Cryptid", Some("a-Cryptid"), Source::Thunderstore, &["Cryptid"]),
+                entry("gh:x/Cryptid", "Cryptid", Some("Cryptid"), Source::Github, &["Cryptid"]),
+                entry("bmi:x@Cryptid", "Cryptid", Some("Cryptid"), Source::Bmi, &["Cryptid"]),
+                entry("bmi:y@DupRank", "Same Title", Some("DupA"), Source::Bmi, &[]),
+                entry("bmi:z@DupRank2", "Same Title", Some("DupB"), Source::Bmi, &[]),
+                entry("ts:c-FolderOnly", "Fancy Display", Some("My_Folder"), Source::Thunderstore, &[]),
             ],
         };
         let lookup = index.lookup();
@@ -414,25 +361,11 @@ mod tests {
             "unknown",
         ] {
             let linear = crate::manifest::find_by_mod_id(&index, q).map(|m| m.id.as_str());
-            assert_eq!(
-                lookup.find_by_mod_id(q).map(|m| m.id.as_str()),
-                linear,
-                "lookup mismatch for {q}"
-            );
-            assert_eq!(
-                indexed.find_by_mod_id(q).map(|m| m.id.as_str()),
-                linear,
-                "indexed mismatch for {q}"
-            );
+            assert_eq!(lookup.find_by_mod_id(q).map(|m| m.id.as_str()), linear, "lookup mismatch for {q}");
+            assert_eq!(indexed.find_by_mod_id(q).map(|m| m.id.as_str()), linear, "indexed mismatch for {q}");
         }
-        assert_eq!(
-            lookup.get("bmi:x@Cryptid").map(|m| m.id.as_str()),
-            Some("bmi:x@Cryptid")
-        );
-        assert_eq!(
-            indexed.get("bmi:x@Cryptid").map(|m| m.id.as_str()),
-            Some("bmi:x@Cryptid")
-        );
+        assert_eq!(lookup.get("bmi:x@Cryptid").map(|m| m.id.as_str()), Some("bmi:x@Cryptid"));
+        assert_eq!(indexed.get("bmi:x@Cryptid").map(|m| m.id.as_str()), Some("bmi:x@Cryptid"));
         assert!(lookup.contains(STEAMODDED_ID));
         assert!(!indexed.contains("missing"));
     }
