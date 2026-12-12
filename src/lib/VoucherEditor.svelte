@@ -16,12 +16,13 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onsave: () => Promise<boolean>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
   }
 
-  let { mod, modId, index, voucher, artUrl, fieldError, ondirty, onart, onrename, onremove, onback }: Props = $props();
+  let { mod, modId, index, voucher, artUrl, fieldError, ondirty, onart, onsave, onrename, onremove, onback }: Props = $props();
   const size = artSize("voucher");
   const lines = $derived(describeVoucher(voucher, mod));
 
@@ -112,7 +113,7 @@
   <section class="section-card">
     <h3 class="section-title">Art</h3>
     <p class="hint">Same size as a joker, {size.px}×{size.py}.</p>
-    <ArtEditor {modId} item={voucher} {artUrl} px={size.px} py={size.py} {onart} {ondirty} />
+    <ArtEditor {modId} item={voucher} {artUrl} px={size.px} py={size.py} {onart} {ondirty} {onsave} />
   </section>
 
   <section class="section-card">
