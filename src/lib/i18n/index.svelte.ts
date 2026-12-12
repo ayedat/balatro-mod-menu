@@ -15,7 +15,9 @@ export type MessageKey = keyof Messages;
 type PluralBase<K> = K extends `${infer B}_other` ? B : never;
 export type TKey = MessageKey | PluralBase<MessageKey>;
 export type Params = Record<string, string | number>;
-export type Dictionary = Partial<Record<MessageKey, string>>;
+/** Extra plural forms some languages need (Polish, Russian...). */
+type PluralKey = `${PluralBase<MessageKey>}_${"zero" | "two" | "few" | "many"}`;
+export type Dictionary = Partial<Record<MessageKey | PluralKey, string>>;
 
 export type LocaleInfo = {
   code: string;

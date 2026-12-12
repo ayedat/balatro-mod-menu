@@ -22,7 +22,6 @@ const en = {
   // shared words
   "common.cancel": "Cancel",
   "common.close": "Close",
-  "common.save": "Save",
   "common.delete": "Delete",
   "common.remove": "Remove",
   "common.later": "Later",
@@ -31,21 +30,11 @@ const en = {
   "common.update": "Update",
   "common.installing": "Installing...",
   "common.updating": "Updating...",
-  "common.loading": "Loading...",
   "common.retry": "Retry",
   "common.copy": "Copy",
   "common.copied": "Copied",
   "common.on": "On",
-  "common.off": "Off",
-  "common.yes": "Yes",
-  "common.no": "No",
-  "common.ok": "OK",
   "common.back": "Back",
-  "common.done": "Done",
-  "common.open": "Open",
-  "common.more": "More",
-  "common.none": "None",
-  "common.unknown": "Unknown",
   "common.somethingWrong": "Something went wrong.",
 
   // lovely pill in the header
@@ -80,7 +69,7 @@ const en = {
   "modBtn.setModsFirst": "Set your Mods folder in Settings first",
 
   // errors + toasts from the app state
-  "err.network": "Network request failed: ",
+  "err.network": "Network request failed:",
   "err.notFound": "file or folder not found",
   "err.denied": "access denied. Try closing Balatro first",
   "err.inUse": "file is in use. Close Balatro and try again",

@@ -113,7 +113,7 @@ export function formatError(e: unknown): { message: string; detail?: string } {
       .replace(/^["']|["']$/g, "")
       .replace(/^(?:Error|TauriError|InvokeError|anyhow::Error|io error|IO error):\s*/i, "")
       .replace(/^failed to invoke\s+`?[\w-]+`?:\s*/i, "")
-      .replace(/^error sending request for url\s*\([^)]*\):\s*/i, t("err.network"))
+      .replace(/^error sending request for url\s*\([^)]*\):\s*/i, `${t("err.network")} `)
       .trim();
 
   const parts = raw
