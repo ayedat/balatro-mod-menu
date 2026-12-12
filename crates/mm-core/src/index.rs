@@ -317,18 +317,43 @@ struct TsVersion {
     downloads: u64,
     #[serde(default)]
     website_url: Option<String>,
+    #[serde(default)]
+    date_created: String,
 }
 
 #[derive(Deserialize)]
 struct TsVersionDownloads {
     #[serde(default)]
+    version_number: String,
+    #[serde(default)]
     downloads: u64,
+    #[serde(default)]
+    date_created: String,
 }
+
+/// How many past versions of a Thunderstore package we remember for the
+/// version history on the mod page.
+pub const TS_HISTORY_CAP: usize = 30;
+
+/// One published version of a Thunderstore package, for the mod page.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TsVersionInfo {
+    pub version: String,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<i64>,
+    #[serde(default)]
+    pub downloads: u64,
+}
+
+/// Version history per Thunderstore entry id (`ts:Owner-Name`), newest first.
+pub type TsHistory = HashMap<String, Vec<TsVersionInfo>>;
 
 #[derive(Default)]
 struct TsVersionsSummary {
     first: Option<TsVersion>,
     total_downloads: u64,
+    history: Vec<TsVersionInfo>,
 }
 
 impl<'de> Deserialize<'de> for TsVersionsSummary {
@@ -346,10 +371,22 @@ impl<'de> Deserialize<'de> for TsVersionsSummary {
                 let mut summary = TsVersionsSummary::default();
                 if let Some(first) = seq.next_element::<TsVersion>()? {
                     summary.total_downloads = first.downloads;
+                    summary.history.push(TsVersionInfo {
+                        version: first.version_number.clone(),
+                        published_at: parse_date(&first.date_created),
+                        downloads: first.downloads,
+                    });
                     summary.first = Some(first);
                     while let Some(v) = seq.next_element::<TsVersionDownloads>()? {
                         summary.total_downloads =
                             summary.total_downloads.saturating_add(v.downloads);
+                        if summary.history.len() < TS_HISTORY_CAP && !v.version_number.is_empty() {
+                            summary.history.push(TsVersionInfo {
+                                published_at: parse_date(&v.date_created),
+                                version: v.version_number,
+                                downloads: v.downloads,
+                            });
+                        }
                     }
                 }
                 Ok(summary)
@@ -496,10 +533,11 @@ pub fn parse_date(s: &str) -> Option<i64> {
 }
 
 impl TsPackage {
-    fn into_mod_entry(self) -> Option<ModEntry> {
+    fn into_entry_and_history(self) -> Option<(ModEntry, Vec<TsVersionInfo>)> {
         if self.is_deprecated || self.has_nsfw_content || is_lovely(&self.name) {
             return None;
         }
+        let history = self.versions.history;
         let v = self.versions.first?;
         let mut requires = Vec::with_capacity(v.dependencies.len());
         for d in &v.dependencies {
@@ -519,7 +557,7 @@ impl TsPackage {
         } else {
             self.name
         };
-        Some(ModEntry {
+        let entry = ModEntry {
             id,
             source: Source::Thunderstore,
             title,
@@ -536,11 +574,12 @@ impl TsPackage {
             downloads: Some(self.versions.total_downloads),
             requires,
             ..Default::default()
-        })
+        };
+        Some((entry, history))
     }
 }
 
-struct TsPackageList(Vec<ModEntry>);
+struct TsPackageList(Vec<ModEntry>, TsHistory);
 
 impl<'de> Deserialize<'de> for TsPackageList {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
@@ -555,12 +594,16 @@ impl<'de> Deserialize<'de> for TsPackageList {
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(256));
+                let mut history = TsHistory::with_capacity(out.capacity());
                 while let Some(p) = seq.next_element::<TsPackage>()? {
-                    if let Some(entry) = p.into_mod_entry() {
+                    if let Some((entry, h)) = p.into_entry_and_history() {
+                        if !h.is_empty() {
+                            history.insert(entry.id.clone(), h);
+                        }
                         out.push(entry);
                     }
                 }
-                Ok(TsPackageList(out))
+                Ok(TsPackageList(out, history))
             }
         }
         deserializer.deserialize_seq(PkgListVisitor)
@@ -568,14 +611,20 @@ impl<'de> Deserialize<'de> for TsPackageList {
 }
 
 pub fn parse_thunderstore(json: &str) -> Result<Vec<ModEntry>> {
-    let TsPackageList(out) = serde_json::from_str(json)?;
+    let TsPackageList(out, _) = serde_json::from_str(json)?;
     Ok(out)
 }
 
 /// Parse Thunderstore JSON directly from raw response bytes without an intermediate UTF-8 copy.
 pub fn parse_thunderstore_bytes(bytes: &[u8]) -> Result<Vec<ModEntry>> {
-    let TsPackageList(out) = serde_json::from_slice(bytes)?;
+    let TsPackageList(out, _) = serde_json::from_slice(bytes)?;
     Ok(out)
+}
+
+/// Like [`parse_thunderstore_bytes`], plus each package's recent versions.
+pub fn parse_thunderstore_with_history(bytes: &[u8]) -> Result<(Vec<ModEntry>, TsHistory)> {
+    let TsPackageList(out, history) = serde_json::from_slice(bytes)?;
+    Ok((out, history))
 }
 
 pub async fn fetch_thunderstore(client: &reqwest::Client) -> Result<Vec<ModEntry>> {
@@ -982,6 +1031,19 @@ pub fn save_cache_to(dir: &Path, index: &ModIndex) -> Result<()> {
     atomic_write_json(&dir.join(CACHE_FILE), index, false)
 }
 
+/// Thunderstore version history, written next to `index.json` whenever the
+/// Thunderstore list is downloaded again.
+const TS_HISTORY_FILE: &str = "ts-versions.json";
+
+pub fn load_ts_history_from(dir: &Path) -> Option<TsHistory> {
+    let b = std::fs::read(dir.join(TS_HISTORY_FILE)).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+pub fn save_ts_history_to(dir: &Path, history: &TsHistory) -> Result<()> {
+    atomic_write_json(&dir.join(TS_HISTORY_FILE), history, false)
+}
+
 pub fn load_cache_meta_from(dir: &Path) -> Option<CacheMeta> {
     let b = std::fs::read(dir.join(CACHE_META_FILE)).ok()?;
     serde_json::from_slice(&b).ok()
@@ -1067,7 +1129,7 @@ async fn fetch_thunderstore_conditional(
     url: &str,
     etag: Option<&str>,
     last_modified: Option<&str>,
-) -> Result<ConditionalFetch<Vec<ModEntry>>> {
+) -> Result<ConditionalFetch<(Vec<ModEntry>, TsHistory)>> {
     let mut req = client.get(url).timeout(REQUEST_TIMEOUT);
     if let Some(tag) = etag {
         req = req.header(reqwest::header::IF_NONE_MATCH, tag);
@@ -1083,11 +1145,11 @@ async fn fetch_thunderstore_conditional(
     let new_etag = header_str(resp.headers(), "etag");
     let new_lm = header_str(resp.headers(), "last-modified");
     let bytes = resp.bytes().await?;
-    let mods = tokio::task::spawn_blocking(move || parse_thunderstore_bytes(&bytes))
+    let parsed = tokio::task::spawn_blocking(move || parse_thunderstore_with_history(&bytes))
         .await
         .map_err(|e| Error::msg(e.to_string()))??;
     Ok(ConditionalFetch::Modified {
-        data: mods,
+        data: parsed,
         etag: new_etag,
         last_modified: new_lm,
     })
@@ -1131,10 +1193,19 @@ async fn fetch_all_conditional_inner(
         _ => (None, None),
     };
     let (ts_etag, ts_lm) = match &meta {
-        Some(m) if have_cache && settings.use_thunderstore && m.use_thunderstore => (
-            m.thunderstore_etag.as_deref(),
-            m.thunderstore_last_modified.as_deref(),
-        ),
+        // Without the version history file (first run after updating), ask
+        // for the full list once so the mod pages get their history.
+        Some(m)
+            if have_cache
+                && settings.use_thunderstore
+                && m.use_thunderstore
+                && cache_dir.join(TS_HISTORY_FILE).is_file() =>
+        {
+            (
+                m.thunderstore_etag.as_deref(),
+                m.thunderstore_last_modified.as_deref(),
+            )
+        }
         _ => (None, None),
     };
 
@@ -1257,12 +1328,14 @@ async fn fetch_all_conditional_inner(
     let ts: Option<Vec<ModEntry>> = match ts_res {
         None => Some(vec![]),
         Some(Ok(ConditionalFetch::Modified {
-            data,
+            data: (data, history),
             etag,
             last_modified,
         })) => {
             new_meta.thunderstore_etag = etag;
             new_meta.thunderstore_last_modified = last_modified;
+            let dir = cache_dir.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || save_ts_history_to(&dir, &history)).await;
             Some(data)
         }
         Some(Ok(ConditionalFetch::NotModified)) => {
@@ -1639,6 +1712,39 @@ mod tests {
             Some("https://thunderstore.io/p/Bob/Cool_Mod/")
         );
         assert_eq!(mods[0].requires, vec!["ts:A-B"]);
+
+        let (with_hist, history) = parse_thunderstore_with_history(json.as_bytes()).unwrap();
+        assert_eq!(with_hist, mods);
+        assert_eq!(history.len(), 1);
+        let h = &history["ts:Bob-Cool_Mod"];
+        let versions: Vec<_> = h.iter().map(|v| v.version.as_str()).collect();
+        assert_eq!(versions, vec!["2.0.0", "1.0.0", "0.1.0"]);
+        assert_eq!(h[1].downloads, 25);
+    }
+
+    #[test]
+    fn ts_history_is_capped_and_round_trips_on_disk() {
+        let versions: Vec<String> = (0..(TS_HISTORY_CAP + 10))
+            .map(|i| {
+                format!(
+                    r#"{{"version_number":"1.{i}.0","download_url":"https://x/{i}","downloads":1,
+                        "date_created":"2026-01-02T03:04:05Z"}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"[{{"name":"M","full_name":"A-M","owner":"A","versions":[{}]}}]"#,
+            versions.join(",")
+        );
+        let (_, history) = parse_thunderstore_with_history(json.as_bytes()).unwrap();
+        let h = &history["ts:A-M"];
+        assert_eq!(h.len(), TS_HISTORY_CAP);
+        assert!(h[0].published_at.is_some());
+
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(load_ts_history_from(tmp.path()).is_none());
+        save_ts_history_to(tmp.path(), &history).unwrap();
+        assert_eq!(load_ts_history_from(tmp.path()).unwrap(), history);
     }
 
     #[test]
