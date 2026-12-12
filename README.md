@@ -47,6 +47,8 @@ Balatro Mod Menu is a tribute to skyline69's Balatro Mod Manager, which was disc
 
 The **Create** tab builds Steamodded mods for you, no Lua needed.
 
+New to it? Follow the [make your first joker guide](docs/first-joker.md), which takes about five minutes.
+
 - **Custom jokers.** Set the name, rarity, cost, art (upload a picture or use a generated placeholder), and Blueprint, Eternal and Perishable compatibility. Effects are built from blocks that read like a sentence: *when* a hand or card is scored, a card is held, retriggered or discarded, a blind is selected or the round ends, *if* the hand type, suit, rank, face card, hand size, discards left or a 1 in N chance matches, *give* chips, mult, Xmult, money or retriggers.
 - **Scaling jokers.** Jokers can keep their own chips, mult, Xmult or money counters that grow, reset, or pay out, with a "(Currently …)" line on the card.
 - **Custom rarities** with their own name, colour and shop weight.
