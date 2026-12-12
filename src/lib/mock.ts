@@ -211,9 +211,16 @@ function saveCreatorMod(input: CreatorMod): CreatorMod {
 export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(150);
   const r = (v: unknown) => v as T;
+  // #nogame: Balatro isn't found until a game folder is set (first-run guide testing).
+  const gameFound = location.hash !== "#nogame" || !!settings.game_dir;
   const makeStatus = (): Status => ({
-    paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
-    game_found: true,
+    paths: {
+      platform: "windows",
+      game_dir: gameFound ? (settings.game_dir ?? "C:/Steam/steamapps/common/Balatro") : null,
+      mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods",
+      proton: false,
+    },
+    game_found: gameFound,
     lovely,
     version: "0.1.0-dev",
   });

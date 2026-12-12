@@ -76,7 +76,8 @@
   }
 
   .ver {
-    color: var(--muted);
+    /* --muted only reaches 3.9:1 on the green tint; this one passes AA */
+    color: var(--text-2);
     font-weight: 600;
     font-size: 0.78rem;
   }
