@@ -4223,6 +4223,7 @@ p("unrelated", J.calculate(J, card, { before = true }))
 
     const SCALE_HARNESS: &str = r#"
 local J, R
+function HEX(s) return s end
 SMODS = {
   Atlas = function() end,
   Rarity = function(t) R = t end,
@@ -4435,6 +4436,7 @@ call("xskip", { joker_main = true, blueprint = 1 })
 
     const CARD_HARNESS: &str = r#"
 local cons, types = {}, {}
+function HEX(s) return s end
 SMODS = {
   Atlas = function() end,
   Rarity = function() end,
