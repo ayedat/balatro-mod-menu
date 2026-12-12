@@ -13,6 +13,7 @@
     contentCountLabel,
   } from "./creator";
   import type { CreatorMod, CreatorStatus } from "./types";
+  import { OPEN_CREATOR_EVENT, takePendingCreator } from "./share";
 
   let mods = $state<CreatorMod[]>([]);
   let statuses = $state<Record<string, CreatorStatus>>({});
@@ -43,7 +44,16 @@
     statuses = Object.fromEntries(pairs);
   }
 
+  // bumped when a remix lands while this view is already open
+  let reloadTick = $state(0);
   $effect(() => {
+    const onOpen = () => reloadTick++;
+    window.addEventListener(OPEN_CREATOR_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_CREATOR_EVENT, onOpen);
+  });
+
+  $effect(() => {
+    void reloadTick;
     let cancelled = false;
     loading = true;
     void api
@@ -51,6 +61,8 @@
       .then(async (list) => {
         if (cancelled) return;
         mods = list;
+        const want = takePendingCreator();
+        if (want && list.some((m) => m.id === want)) openId = want;
         await refreshStatuses(list);
         if (!cancelled) loadError = null;
       })

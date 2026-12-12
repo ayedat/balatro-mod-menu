@@ -330,6 +330,8 @@ pub struct Repo {
     pub archived: bool,
     pub owner: Owner,
     pub name: String,
+    #[serde(default)]
+    pub topics: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -348,6 +350,10 @@ pub struct RepoScan {
     pub manifest: Option<Manifest>,
     /// Has a lovely.toml or lovely/ folder (lovely-only mods have no manifest).
     pub lovely: bool,
+    /// Has the Create tab's project file: shared from this app.
+    pub made_with_app: bool,
+    /// Has a `thumbnail.png` at the top (shared creations do).
+    pub thumbnail: bool,
 }
 
 fn percent_encode(s: &str, keep_slash: bool) -> String {
@@ -485,6 +491,12 @@ impl Github {
             lovely: items
                 .iter()
                 .any(|i| i.name == "lovely.toml" || (i.name == "lovely" && i.kind == "dir")),
+            made_with_app: items
+                .iter()
+                .any(|i| i.kind == "file" && i.name == crate::share::PROJECT_FILE),
+            thumbnail: items
+                .iter()
+                .any(|i| i.kind == "file" && i.name == "thumbnail.png"),
             ..Default::default()
         };
         for item in items
@@ -624,6 +636,7 @@ pub async fn refresh_entry(gh: &Github, e: &mut ModEntry) -> Result<()> {
     }
     if let Ok(scan) = gh.scan_repo(&owner, &repo).await {
         apply_manifest(e, scan.manifest.as_ref());
+        apply_creation(e, &owner, &repo, &scan);
     }
     e.checked_at = Some(now_unix());
     Ok(())
@@ -640,6 +653,22 @@ fn apply_manifest(e: &mut ModEntry, m: Option<&Manifest>) {
         e.mod_ids = ids;
         e.deps = m.dependencies.clone();
         e.conflicts = m.conflicts.clone();
+    }
+}
+
+/// Mark mods shared from the Create tab, and use their own thumbnail.
+fn apply_creation(e: &mut ModEntry, owner: &str, repo: &str, scan: &RepoScan) {
+    if !scan.made_with_app {
+        return;
+    }
+    e.made_with_app = true;
+    if scan.thumbnail {
+        e.thumbnail_url = Some(format!(
+            "https://raw.githubusercontent.com/{owner}/{repo}/HEAD/thumbnail.png"
+        ));
+    }
+    if e.deps.is_empty() {
+        e.deps = vec![crate::creator::STEAMODDED_DEPENDENCY.to_string()];
     }
 }
 
@@ -670,6 +699,27 @@ pub async fn discover(
 ) -> Vec<ModEntry> {
     let mut seen = known.clone();
     let mut candidates: Vec<Repo> = Vec::new();
+    // creations shared from the Create tab go first: they're new, so they
+    // have no stars yet and would never make the cut below
+    let mut creations: Vec<Repo> = Vec::new();
+    for page in 1..=3 {
+        let q = format!(
+            "topic:{} fork:false archived:false",
+            crate::share::CREATION_TOPIC
+        );
+        let Ok(items) = gh.search_repos(&q, page).await else {
+            break;
+        };
+        let n = items.len();
+        for r in items {
+            if seen.insert(r.full_name.to_lowercase()) {
+                creations.push(r);
+            }
+        }
+        if n < 100 {
+            break;
+        }
+    }
     // tagged repos first, then plain searches for the many mods that never
     // tag their repo (mods are lua, which keeps out most unrelated hits)
     let queries = DISCOVERY_TOPICS
@@ -695,6 +745,8 @@ pub async fn discover(
     }
     // most-starred first, so the budget goes to the mods people actually use
     candidates.sort_by_key(|r| std::cmp::Reverse(r.stargazers_count));
+    creations.append(&mut candidates);
+    let candidates = creations;
 
     let mut out = Vec::new();
     for r in candidates {
@@ -708,7 +760,8 @@ pub async fn discover(
         if scan.manifest.is_none() && !scan.lovely {
             continue;
         }
-        if let Some(e) = github_entry(gh, &r, scan.manifest.as_ref()).await {
+        if let Some(mut e) = github_entry(gh, &r, scan.manifest.as_ref()).await {
+            apply_creation(&mut e, &r.owner.login, &r.name, &scan);
             out.push(e);
         }
     }

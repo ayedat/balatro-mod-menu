@@ -52,7 +52,8 @@ The **Create** tab builds Steamodded mods for you, no Lua needed.
 - **Custom rarities** with their own name, colour and shop weight.
 - **Custom cards.** Make Tarot, Planet or Spectral style consumables, or your own card types with their own colours. Cards can enhance, change suit, rank up, add seals or editions, destroy or copy selected cards, give money, level up hands, or create cards and jokers.
 - **Live preview** of each card, with Balatro's coloured text, plus starter templates to begin from.
-- **Install or share.** Install the mod straight into your Mods folder, export it as a `.zip` anyone can install, or view the generated code.
+- **Install or export.** Install the mod straight into your Mods folder, export it as a `.zip` anyone can install, or view the generated code.
+- **Share it.** One click publishes your mod to a public GitHub repo with a ready-to-install release. It shows up for everyone under **Browse › Community creations**, where others can install it or **Remix** it into their own Create tab. You can also build a Thunderstore package or upload it straight to Thunderstore. See [docs/sharing.md](docs/sharing.md).
 
 ### Setup and updates
 

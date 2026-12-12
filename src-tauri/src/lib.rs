@@ -1259,8 +1259,11 @@ async fn load_index(state: State<'_, AppState>, force: bool) -> Result<Arc<ModIn
 
     let snapshot = st.settings();
     let client = st.inner.client.clone();
+    // shared creations the prebuilt index doesn't have yet (best effort)
+    let live = tauri::async_runtime::spawn(share_cmds::live_creations(client.clone()));
     match index::fetch_all(&client, &snapshot).await {
-        Ok(i) => {
+        Ok(mut i) => {
+            share_cmds::merge_live(&mut i, live.await.ok().flatten());
             let (arc, stored) = st.publish_fetched(&snapshot, i, force);
             if stored {
                 st.save_index_cache_background(arc.clone(), snapshot);
@@ -2056,6 +2059,8 @@ async fn clean_duplicate_lovely(state: State<'_, AppState>) -> Result<LovelyStat
     run_blocking_result(move || diagnostics::clean_duplicate_lovely(&st_bg.paths())).await
 }
 
+mod share_cmds;
+
 // ----- joker creator -----
 
 #[tauri::command]
@@ -2264,6 +2269,17 @@ pub fn run() {
             creator_uninstall,
             creator_status,
             creator_export,
+            share_cmds::share_status,
+            share_cmds::share_github_device_start,
+            share_cmds::share_github_device_poll,
+            share_cmds::share_github_token,
+            share_cmds::share_github_sign_out,
+            share_cmds::share_publish,
+            share_cmds::share_thunderstore_sign_in,
+            share_cmds::share_thunderstore_sign_out,
+            share_cmds::share_thunderstore_export,
+            share_cmds::share_thunderstore_publish,
+            share_cmds::share_remix,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

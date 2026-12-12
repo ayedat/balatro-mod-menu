@@ -30,6 +30,15 @@ import type {
   Status,
   PerfStatus,
 } from "./types";
+import type {
+  DeviceCode,
+  DevicePoll,
+  PublishRequest,
+  PublishResult,
+  ShareStatus,
+  ThunderstoreRequest,
+  ThunderstoreResult,
+} from "./share";
 
 export const inTauriApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -210,7 +219,27 @@ export const api = {
   creatorUninstall: (id: string) => call<void>("creator_uninstall", { id }),
   creatorStatus: (id: string) => call<CreatorStatus>("creator_status", { id }),
   creatorExport: (id: string) => call<CreatorExport>("creator_export", { id }),
+  shareStatus: (id?: string | null) => call<ShareStatus>("share_status", { id: id ?? null }),
+  shareGithubDeviceStart: () => call<DeviceCode>("share_github_device_start"),
+  shareGithubDevicePoll: (deviceCode: string) => call<DevicePoll>("share_github_device_poll", { deviceCode }),
+  shareGithubToken: (token: string) => call<ShareStatus>("share_github_token", { token }),
+  shareGithubSignOut: () => call<void>("share_github_sign_out"),
+  sharePublish: (req: PublishRequest) => call<PublishResult>("share_publish", { req }),
+  shareThunderstoreSignIn: (team: string, token: string) =>
+    call<ShareStatus>("share_thunderstore_sign_in", { team, token }),
+  shareThunderstoreSignOut: () => call<void>("share_thunderstore_sign_out"),
+  shareThunderstoreExport: (req: ThunderstoreRequest) => call<CreatorExport>("share_thunderstore_export", { req }),
+  shareThunderstorePublish: (req: ThunderstoreRequest) =>
+    call<ThunderstoreResult>("share_thunderstore_publish", { req }),
+  shareRemix: (repo: string) => call<CreatorMod>("share_remix", { repo }),
 };
+
+/** Progress lines from the share commands (Tauri event; no-op in the browser mock). */
+export async function onShareProgress(cb: (line: string) => void): Promise<() => void> {
+  if (!inTauriApp) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string>("share-progress", (e) => cb(e.payload));
+}
 
 export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);

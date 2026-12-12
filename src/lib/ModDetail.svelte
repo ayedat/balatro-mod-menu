@@ -36,6 +36,7 @@
 
 <script lang="ts">
   import { api } from "./api";
+  import { requestOpenCreator } from "./share";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { heavyReason, isHeavy } from "./perf";
@@ -50,6 +51,21 @@
   import type { ModEntry } from "./types";
 
   let { mod, onclose, onopen }: { mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void } = $props();
+
+  let remixing = $state(false);
+  async function remix() {
+    if (remixing || !mod.repo) return;
+    remixing = true;
+    try {
+      const copy = await api.shareRemix(mod.repo);
+      app.toast(`Made ${copy.name} in your Create tab`, "ok");
+      requestOpenCreator(copy.id);
+    } catch (e) {
+      app.toastError(e, "Couldn't remix");
+    } finally {
+      remixing = false;
+    }
+  }
 
   const titleId = "mod-detail-title";
 
@@ -341,6 +357,19 @@
                     {/if}
                   </button>
                 {/if}
+              {/if}
+
+              {#if mod.made_with_app && mod.repo}
+                <button
+                  type="button"
+                  class="btn ghost sm"
+                  disabled={remixing}
+                  title="Copy this mod into your Create tab to change it"
+                  onclick={() => void remix()}
+                >
+                  {#if remixing}<span class="spinner" aria-hidden="true"></span>{:else}<Icon name="sparkles" size={14} />{/if}
+                  <span>Remix</span>
+                </button>
               {/if}
 
               {#if mod.repo}
