@@ -28,7 +28,7 @@ pub const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 6;
 const EXTRACT_CONCURRENCY: usize = 4;
 const IO_BUF_SIZE: usize = 64 * 1024;
 /// Folders in Mods that aren't mods.
-const NOT_MODS: &[&str] = &["lovely", ".mm-tmp"];
+const NOT_MODS: &[&str] = &["lovely", ".mm-tmp", crate::creator::TEST_MOD_FOLDER];
 const MAX_ZIP_ENTRIES: usize = 20_000;
 const MAX_ZIP_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ZIP_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;

@@ -79,3 +79,47 @@ test("new blank joker shows no art error", async ({ app }) => {
   await app.waitForTimeout(1000);
   await expect(panel.getByRole("region", { name: "Art" }).getByRole("alert")).toHaveCount(0, { timeout: 1000 });
 });
+
+type PlanWindow = { __bmmLastTestPlan: () => { jokers: string[]; consumables: string[]; stake: number; dollars: number; deck: { key: string } | null } | null };
+
+test("test in game starts a run with the whole mod", async ({ app }) => {
+  await openTab(app, "Create");
+  const panel = app.getByRole("tabpanel", { name: "Create" });
+  await panel.getByRole("listitem").getByRole("button", { name: /Sample Jokers/ }).click();
+  await panel.getByRole("button", { name: "Test in game" }).click();
+  const dialog = app.getByRole("dialog", { name: /Test Sample Jokers in game/ });
+  await expect(dialog).toBeVisible();
+  const jokers = dialog.getByRole("group", { name: /Jokers/ }).getByRole("checkbox");
+  const jokerCount = await jokers.count();
+  expect(jokerCount).toBeGreaterThan(0);
+  for (const box of await jokers.all()) await expect(box).toBeChecked();
+  await dialog.getByRole("combobox", { name: "Stake" }).selectOption({ label: "Red Stake" });
+  await dialog.getByRole("combobox", { name: "Deck" }).selectOption({ label: "Blue Deck" });
+  await dialog.getByRole("spinbutton", { name: "Extra money" }).fill("50");
+  await dialog.getByRole("button", { name: "Install and start run" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(app.getByText("Starting a test run of Sample Jokers")).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Uninstall" })).toBeEnabled();
+  const plan = await app.evaluate(() => (window as unknown as PlanWindow).__bmmLastTestPlan());
+  expect(plan?.jokers).toHaveLength(jokerCount);
+  expect(plan?.stake).toBe(2);
+  expect(plan?.dollars).toBe(50);
+  expect(plan?.deck?.key).toBe("b_blue");
+});
+
+test("test in game from a joker picks just that joker", async ({ app }) => {
+  await openTab(app, "Create");
+  const panel = app.getByRole("tabpanel", { name: "Create" });
+  await panel.getByRole("listitem").getByRole("button", { name: /Sample Jokers/ }).click();
+  await panel.getByRole("tab", { name: /^Jokers/ }).click();
+  await panel.getByRole("button", { name: /^Edit / }).first().click();
+  await panel.getByRole("button", { name: "Test in game" }).click();
+  const dialog = app.getByRole("dialog", { name: /in game/ });
+  const checked = dialog.getByRole("checkbox", { checked: true });
+  await expect(checked).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Install and start run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const plan = await app.evaluate(() => (window as unknown as PlanWindow).__bmmLastTestPlan());
+  expect(plan?.jokers).toHaveLength(1);
+  expect(plan?.consumables).toHaveLength(0);
+});

@@ -37,6 +37,7 @@
   import VoucherCard from "./VoucherCard.svelte";
   import VoucherEditor from "./VoucherEditor.svelte";
   import ShareDialog from "./ShareDialog.svelte";
+  import TestRunDialog, { type TestFocus } from "./TestRunDialog.svelte";
   import {
     blankBlind,
     blankBooster,
@@ -782,6 +783,39 @@
   }
 
   let sharing = $state(false);
+  let testing = $state<{ focus: TestFocus } | null>(null);
+
+  function currentFocus(): TestFocus {
+    const pick = (kind: string, index: number | null, list: { key: string }[]) =>
+      index !== null && list[index] ? { kind, key: list[index].key } : null;
+    return (
+      pick("joker", jokerIndex, draft.jokers) ??
+      pick("card", cardIndex, draft.consumables) ??
+      pick("voucher", voucherIndex, draft.vouchers) ??
+      pick("tag", tagIndex, draft.tags) ??
+      pick("booster", boosterIndex, draft.boosters) ??
+      pick("enhancement", enhancementIndex, draft.enhancements) ??
+      pick("seal", sealIndex, draft.seals) ??
+      pick("edition", editionIndex, draft.editions) ??
+      pick("deck", deckIndex, draft.decks) ??
+      pick("challenge", challengeIndex, draft.challenges) ??
+      pick("blind", blindIndex, draft.blinds)
+    );
+  }
+
+  async function openTest() {
+    if (busy) return;
+    if (!(await flush())) return;
+    testing = { focus: currentFocus() };
+  }
+
+  async function afterTest() {
+    try {
+      onstatus(await api.creatorStatus(draft.id));
+    } catch {
+      // The badge catches up on the next status check.
+    }
+  }
 
   async function openShare() {
     if (busy) return;
@@ -864,6 +898,9 @@
       {#if busy === "install"}<span class="spinner" aria-hidden="true"></span>{/if}
       <Icon name="download" size={16} />
       {installed ? "Reinstall" : "Install"}
+    </button>
+    <button type="button" class="btn gold" disabled={!!busy} onclick={() => void openTest()}>
+      <Icon name="play" size={16} /> Test in game
     </button>
     <button type="button" class="btn ghost" disabled={!installed || !!busy} onclick={() => void uninstall()}>
       Uninstall
@@ -2051,6 +2088,10 @@
 
 {#if sharing}
   <ShareDialog mod={draft} onclose={() => (sharing = false)} />
+{/if}
+
+{#if testing}
+  <TestRunDialog mod={draft} focus={testing.focus} onclose={() => (testing = null)} onlaunched={() => void afterTest()} />
 {/if}
 
 {#if codeOpen}
