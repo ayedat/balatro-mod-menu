@@ -18,6 +18,7 @@ use mm_core::lovely::{self, LovelyStatus};
 use mm_core::luatable::Lua;
 use mm_core::model::{ModEntry, ModIndex, now_unix};
 use mm_core::modpack::{self, Modpack};
+use mm_core::modpage::{self, ModPage};
 use mm_core::perf::{self, PerfStatus};
 use mm_core::saves::{self, Backup, Crash, ModConfig, Profile, Profiles};
 use mm_core::snapshot::{
@@ -615,6 +616,8 @@ struct StateInner {
     index_disk_dirty: AtomicBool,
     /// In-memory cache for remote mod descriptions keyed by `(mod_id, version)`.
     descriptions: Mutex<HashMap<(String, String), String>>,
+    /// Store page extras keyed by `(mod_id, version)`, with fetch time.
+    mod_pages: Mutex<HashMap<(String, String), CachedModPage>>,
     /// Cached latest lovely release tag + fetch timestamp.
     lovely_latest: Mutex<Option<(String, Instant)>>,
     /// Timestamp of the most recent backup observed/created in this session,
@@ -645,6 +648,7 @@ impl AppState {
                 index_fetch_lock: tauri::async_runtime::Mutex::new(()),
                 index_disk_dirty: AtomicBool::new(false),
                 descriptions: Mutex::new(HashMap::new()),
+                mod_pages: Mutex::new(HashMap::new()),
                 lovely_latest: Mutex::new(None),
                 last_backup_at: Mutex::new(None),
                 fs_lock: tauri::async_runtime::Mutex::new(()),
@@ -1297,6 +1301,96 @@ async fn get_description(state: State<'_, AppState>, id: String) -> Result<Strin
     let desc = index::fetch_description(&state.inner.client, &settings, &m).await?;
     state.put_cached_description(key, desc.clone());
     Ok(desc)
+}
+
+/// How long a loaded store page is reused. Pages that hit an error are
+/// retried sooner.
+const MOD_PAGE_TTL: Duration = Duration::from_secs(30 * 60);
+const MOD_PAGE_RETRY_TTL: Duration = Duration::from_secs(2 * 60);
+const MAX_MOD_PAGES: usize = 48;
+
+/// A loaded store page and when it was fetched.
+type CachedModPage = (Arc<ModPage>, Instant);
+
+impl AppState {
+    fn get_cached_mod_page(&self, key: &(String, String)) -> Option<Arc<ModPage>> {
+        let map = self
+            .inner
+            .mod_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (page, at) = map.get(key)?;
+        let ttl = if page.notices.is_empty() {
+            MOD_PAGE_TTL
+        } else {
+            MOD_PAGE_RETRY_TTL
+        };
+        (at.elapsed() < ttl).then(|| page.clone())
+    }
+
+    fn put_cached_mod_page(&self, key: (String, String), page: Arc<ModPage>) {
+        let mut map = self
+            .inner
+            .mod_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_MOD_PAGES
+            && !map.contains_key(&key)
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+        map.insert(key, (page, Instant::now()));
+    }
+}
+
+/// Store page extras for one mod: links, GitHub stats, version history,
+/// changelog and the full README. Parts that fail come back as notices.
+#[tauri::command]
+async fn mod_page(state: State<'_, AppState>, id: String) -> Result<Arc<ModPage>> {
+    let cached = state
+        .cached_index_entry()
+        .ok_or_else(|| Error::msg("mod list isn't loaded yet"))?;
+    let entry = cached
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| Error::msg("unknown mod"))?;
+    let key = (entry.id.clone(), entry.version.clone());
+    if let Some(hit) = state.get_cached_mod_page(&key) {
+        return Ok(hit);
+    }
+    let description = entry
+        .description
+        .clone()
+        .or_else(|| state.get_cached_description(&key));
+    let history = if entry.source == mm_core::model::Source::Thunderstore {
+        let id = entry.id.clone();
+        run_blocking(move || {
+            index::load_ts_history_from(&mm_core::config::cache_dir())
+                .and_then(|mut h| h.remove(&id))
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let settings = state.settings();
+    let page = Arc::new(
+        modpage::fetch_mod_page(
+            &state.inner.client,
+            &entry,
+            &settings.bmi_repo,
+            history.as_deref(),
+            description.as_deref(),
+        )
+        .await,
+    );
+    state.put_cached_mod_page(key, page.clone());
+    Ok(page)
 }
 
 #[tauri::command]
@@ -2106,8 +2200,11 @@ async fn creator_build(r#mod: creator::CreatorMod) -> Result<creator::GeneratedM
 #[tauri::command]
 async fn creator_install(state: State<'_, AppState>, id: String) -> Result<creator::InstallResult> {
     let st = state.inner().clone();
-    st.run_mods_blocking(move |mods| creator::Store::from_config().install(&id, &mods))
-        .await
+    let game_dir = st.paths().game_dir;
+    st.run_mods_blocking(move |mods| {
+        creator::Store::from_config().install_at(&id, &mods, game_dir.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2123,6 +2220,37 @@ async fn creator_status(state: State<'_, AppState>, id: String) -> Result<creato
     run_blocking_result(move || {
         let mods = st.mods_dir().ok();
         creator::Store::from_config().status(&id, mods.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_set_sound(id: String, key: String, data: String, ext: String) -> Result<()> {
+    run_blocking_result(move || creator::Store::from_config().set_sound(&id, &key, &data, &ext))
+        .await
+}
+
+#[tauri::command]
+async fn creator_get_sound(id: String, key: String) -> Result<Option<String>> {
+    run_blocking_result(move || creator::Store::from_config().get_sound(&id, &key)).await
+}
+
+#[tauri::command]
+async fn creator_list_atlases(state: State<'_, AppState>) -> Result<Vec<creator::AtlasInfo>> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let game = st.paths().game_dir;
+        creator::list_atlases(game.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn creator_atlas_image(state: State<'_, AppState>, key: String) -> Result<String> {
+    let st = state.inner().clone();
+    run_blocking_result(move || {
+        let game = st.paths().game_dir;
+        creator::atlas_image(game.as_deref(), &key)
     })
     .await
 }
@@ -2246,6 +2374,7 @@ pub fn run() {
             mod_config_get,
             mod_config_set,
             mod_changelog,
+            mod_page,
             last_crash,
             take_pending_deep_links,
             run_diagnostics,
@@ -2259,6 +2388,10 @@ pub fn run() {
             creator_delete,
             creator_set_art,
             creator_get_art,
+            creator_set_sound,
+            creator_get_sound,
+            creator_list_atlases,
+            creator_atlas_image,
             creator_build,
             creator_install,
             creator_uninstall,
@@ -2460,6 +2593,38 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .len();
         assert!(len <= MAX_CACHED_DESCRIPTIONS);
+    }
+
+    #[test]
+    fn mod_page_cache_keys_by_version_expires_errors_sooner_and_bounds_size() {
+        let state = AppState::new(Settings::default());
+        let k1 = ("ts:Owner-Mod".to_string(), "1.0.0".to_string());
+        let k2 = ("ts:Owner-Mod".to_string(), "2.0.0".to_string());
+        state.put_cached_mod_page(k1.clone(), Arc::new(ModPage::default()));
+        assert!(state.get_cached_mod_page(&k1).is_some());
+        assert!(state.get_cached_mod_page(&k2).is_none());
+
+        // A page with a notice is only reused for the short retry window.
+        let with_notice = Arc::new(ModPage {
+            notices: vec!["rate limited".into()],
+            ..ModPage::default()
+        });
+        state.inner.mod_pages.lock().unwrap().insert(
+            k2.clone(),
+            (
+                with_notice,
+                Instant::now() - MOD_PAGE_RETRY_TTL - Duration::from_secs(1),
+            ),
+        );
+        assert!(state.get_cached_mod_page(&k2).is_none());
+
+        for i in 0..=MAX_MOD_PAGES {
+            state.put_cached_mod_page(
+                (format!("mod-{i}"), "1.0".into()),
+                Arc::new(ModPage::default()),
+            );
+        }
+        assert!(state.inner.mod_pages.lock().unwrap().len() <= MAX_MOD_PAGES);
     }
 
     #[test]

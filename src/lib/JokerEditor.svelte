@@ -29,6 +29,7 @@
     fieldError: FieldError | null;
     ondirty: () => void;
     onart: (url: string) => void;
+    onsave: () => Promise<boolean>;
     onrename: (from: string, to: string) => void;
     onremove: () => void;
     onback: () => void;
@@ -43,6 +44,7 @@
     fieldError,
     ondirty,
     onart,
+    onsave,
     onrename,
     onremove,
     onback,
@@ -147,7 +149,7 @@
                 ondirty();
               }}
             />
-            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Unique across this mod's jokers and cards.</span>
+            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Unique across this mod's items.</span>
             {#if keyError}<span class="field-error" id="joker-key-error-{index}" role="alert">{keyError}</span>{/if}
           </label>
           <label class="field">
@@ -209,7 +211,7 @@
       <section class="section-card" aria-labelledby="art-{index}">
         <h3 id="art-{index}" class="section-title">Art</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
-        <ArtEditor {modId} item={joker} {artUrl} {onart} {ondirty} />
+        <ArtEditor {modId} item={joker} {artUrl} {onart} {ondirty} {onsave} />
       </section>
 
       <section class="section-card" aria-labelledby="effects-{index}">

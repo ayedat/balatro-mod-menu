@@ -39,6 +39,38 @@ let markedMod: MarkedMod | null = null;
 let purifyMod: PurifyMod | null = null;
 let loadPromise: Promise<void> | null = null;
 let hookInstalled = false;
+/** Base for relative links and images in the document being sanitized. */
+let currentBase: DocBase | null = null;
+
+/** Where relative paths in a GitHub markdown file point. */
+export interface DocBase {
+  /** For images, like `https://raw.githubusercontent.com/o/r/HEAD/`. */
+  raw: string;
+  /** For links, like `https://github.com/o/r/blob/HEAD/`. */
+  web: string;
+}
+
+function isRelativePath(v: string): boolean {
+  const t = v.trim();
+  if (!t || t.startsWith("#") || t.startsWith("//")) return false;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(t);
+}
+
+function resolveAgainst(v: string, base: string): string | null {
+  try {
+    const u = new URL(v.trim().replace(/^\.?\//, ""), base);
+    return u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `github.com/o/r/blob/x/img.png` shows an html page; ask for the file itself. */
+function rawGithubImage(src: string): string {
+  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/i.exec(src);
+  if (!m || /[?#]/.test(m[3])) return src;
+  return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
+}
 
 // Bounded LRU cache of rendered HTML keyed by raw markdown string.
 const renderCache = new Map<string, string>();
@@ -84,6 +116,18 @@ export function isSafeHttpsUrl(raw: string): boolean {
 function ensureHook() {
   if (hookInstalled || !purifyMod || !purifyMod.isSupported) return;
   hookInstalled = true;
+  // Resolve relative paths before the URI allowlist drops them.
+  purifyMod.addHook("uponSanitizeAttribute", (node, data) => {
+    if (!currentBase) return;
+    const name = data.attrName;
+    if (node.tagName === "IMG" && name === "src" && isRelativePath(data.attrValue)) {
+      const r = resolveAgainst(data.attrValue, currentBase.raw);
+      if (r) data.attrValue = r;
+    } else if (node.tagName === "A" && name === "href" && isRelativePath(data.attrValue)) {
+      const r = resolveAgainst(data.attrValue, currentBase.web);
+      if (r) data.attrValue = r;
+    }
+  });
   purifyMod.addHook("afterSanitizeAttributes", (node) => {
     if (node.tagName === "A") {
       const raw = node.getAttribute("href");
@@ -101,7 +145,7 @@ function ensureHook() {
       const raw = node.getAttribute("src");
       const parsed = raw ? parseHttpUrl(raw) : null;
       if (parsed) {
-        node.setAttribute("src", parsed.href);
+        node.setAttribute("src", rawGithubImage(parsed.href));
         node.setAttribute("loading", "lazy");
         node.setAttribute("decoding", "async");
         node.setAttribute("referrerpolicy", "no-referrer");
@@ -117,8 +161,17 @@ function ensureHook() {
   });
 }
 
-function sanitize(html: string): string {
+function sanitize(html: string, base: DocBase | null = null): string {
   ensureHook();
+  currentBase = base;
+  try {
+    return sanitizeWithHooks(html);
+  } finally {
+    currentBase = null;
+  }
+}
+
+function sanitizeWithHooks(html: string): string {
   return purifyMod!.sanitize(html, {
     ALLOWED_NAMESPACES: ["http://www.w3.org/1999/xhtml"],
     ALLOWED_TAGS,
@@ -143,12 +196,13 @@ function wrapTables(html: string): string {
     .replace(/<\/table>/gi, "</table></div>");
 }
 
-function renderWithLoaded(md: string): string {
-  const cached = cacheGet(md);
+function renderWithLoaded(md: string, base: DocBase | null = null): string {
+  const key = base ? `${base.raw}\u0000${base.web}\u0000${md}` : md;
+  const cached = cacheGet(key);
   if (cached !== undefined) return cached;
   const html = markedMod!.parse(md, { async: false, gfm: true }) as string;
-  const clean = wrapTables(sanitize(html));
-  cacheSet(md, clean);
+  const clean = wrapTables(sanitize(html, base));
+  cacheSet(key, clean);
   return clean;
 }
 
@@ -171,10 +225,56 @@ export function preloadMarkdown(): Promise<void> {
 }
 
 /** Render untrusted mod descriptions safely, lazily loading `marked` and `dompurify`. */
-export async function renderMarkdownAsync(md: string): Promise<string> {
+export async function renderMarkdownAsync(md: string, base: DocBase | null = null): Promise<string> {
   if (!md.trim()) return "";
   await preloadMarkdown();
-  return renderWithLoaded(md);
+  return renderWithLoaded(md, base);
+}
+
+const BADGE_HOSTS = [
+  "shields.io",
+  "badgen.net",
+  "badge.fury.io",
+  "forthebadge.com",
+  "ko-fi.com",
+  "buymeacoffee.com",
+  "contrib.rocks",
+  "star-history.com",
+  "api.star-history.com",
+  "codecov.io",
+  "app.codacy.com",
+  "visitor-badge",
+  "hits.seeyoufarm.com",
+  "komarev.com",
+  "discordapp.com/api/guilds",
+  "dcbadge",
+];
+
+/** True for badges, buttons and tiny icons that don't belong in a gallery. */
+export function isBadgeImage(src: string, width?: string | null, height?: string | null): boolean {
+  const lower = src.toLowerCase();
+  if (BADGE_HOSTS.some((h) => lower.includes(h))) return true;
+  if (/\/badge(s)?\b|badge\.svg|\/workflows\/.+\.svg|[?&]style=(flat|for-the-badge|plastic)/.test(lower)) return true;
+  if (/\.svg(\?|#|$)/.test(lower)) return true;
+  const w = width ? parseInt(width, 10) : NaN;
+  const h = height ? parseInt(height, 10) : NaN;
+  if ((!Number.isNaN(w) && w < 120) || (!Number.isNaN(h) && h < 80)) return true;
+  return false;
+}
+
+/** Screenshot-like images from rendered, sanitized html, in order, without duplicates. */
+export function galleryImages(html: string, limit = 12): string[] {
+  if (!html || !html.includes("<img") || typeof DOMParser === "undefined") return [];
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const out: string[] = [];
+  for (const img of Array.from(doc.querySelectorAll("img"))) {
+    const src = img.getAttribute("src");
+    if (!src || !isSafeHttpsUrl(src)) continue;
+    if (isBadgeImage(src, img.getAttribute("width"), img.getAttribute("height"))) continue;
+    if (!out.includes(src)) out.push(src);
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 /**
