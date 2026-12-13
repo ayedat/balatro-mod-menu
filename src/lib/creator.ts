@@ -631,7 +631,8 @@ export function createMod(name: string, existing: readonly CreatorMod[]): Creato
   return {
     id: uniqueToken(trimmed, ids, "mod"),
     name: trimmed,
-    author: "",
+    // The backend needs an author; reuse the last one, it's editable in the mod's settings.
+    author: existing.map((m) => m.author?.trim()).find((a) => !!a) ?? "Anonymous",
     description: "",
     version: "1.0.0",
     prefix: uniquePrefix(trimmed, prefixes),

@@ -526,7 +526,7 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
 }
 
 /// Strip lovely's `LEVEL - [G] ` prefix from a log line.
-fn strip_log_prefix(line: &str) -> &str {
+pub(crate) fn strip_log_prefix(line: &str) -> &str {
     let mut l = line.trim();
     for level in ["ERROR - ", "WARN - ", "INFO - ", "DEBUG - ", "TRACE - "] {
         if let Some(rest) = l.strip_prefix(level) {
@@ -815,6 +815,29 @@ INFO - [G] Additional Context:\nBalatro Version: 1.0.1o-FULL\nModded Version: 1.
                 CrashFix::Disable { folder: "CryptidFolder".into() },
             ]
         );
+    }
+
+    #[test]
+    fn error_text_in_stack_locals_does_not_move_the_start() {
+        let (_t, installed) = mods_with(&[
+            SMODS,
+            ("MyMod", r#"{"id":"bmm_test_13","name":"My Test","main_file":"main.lua"}"#),
+            ("CryptidFolder", r#"{"id":"Cryptid","name":"Cryptid","main_file":"c.lua"}"#),
+        ]);
+        let log = "INFO - [G] loading\n\
+ERROR - [G] Oops! The game crashed\n\
+[SMODS bmm_test_13 \"main.lua\"]:52: bmm test crash\n\
+Stack Traceback\n===============\n\
+(3) Lua method 'calculate' at file 'main.lua:52' (from mod with id bmm_test_13)\n\
+(4) Lua function 'handler' at file 'items/hooks.lua:9' (from mod with id Cryptid)\n\
+Local variables:\n\
+ msg = string: \"bmm test crash\"\n\
+ (*temporary) = string: \"Oops! The game crashed\\\n\
+(5) Lua function '?' at Steamodded file 'src/utils.lua:5'\n";
+        let info = explain(log, &installed);
+        assert_eq!(info.message, "bmm test crash");
+        assert_eq!(info.location.as_deref(), Some("[SMODS bmm_test_13 \"main.lua\"]:52"));
+        assert_eq!(info.culprits[0].folder, "MyMod");
     }
 
     #[test]

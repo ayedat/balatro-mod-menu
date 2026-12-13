@@ -431,7 +431,7 @@
 <main id="main-content" tabindex="-1" bind:this={mainEl}>
   <div role="tabpanel" id="panel-{tab}" aria-labelledby="tab-{tab}">
     <!-- keeps the heading outline h1 > h2 > h3 for screen readers; the tab already says it visually -->
-    <h2 class="sr-only">{TABS.find((t) => t.id === tab)?.label}</h2>
+    <h2 class="sr-only">{t(TABS.find((x) => x.id === tab)?.label ?? "nav.browse")}</h2>
     {#if tab === "browse"}
       <BrowseView onopen={openMod} />
     {:else if tab === "installed"}
