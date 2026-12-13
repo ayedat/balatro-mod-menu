@@ -39,7 +39,8 @@
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { heavyReason, isHeavy } from "./perf";
-  import { isSafeHttpsUrl, renderMarkdownAsync } from "./markdown";
+  import { galleryImages, isSafeHttpsUrl, renderMarkdown, renderMarkdownAsync, type DocBase } from "./markdown";
+  import ModGallery from "./ModGallery.svelte";
   import { backdropClose, modal } from "./modal";
   import ModButton from "./ModButton.svelte";
   import WhatsNew from "./WhatsNew.svelte";
@@ -47,7 +48,8 @@
   import Skeleton from "./Skeleton.svelte";
   import { app, compact, depAlternatives, formatError, norm, timeAgo } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
-  import type { ModEntry } from "./types";
+  import type { IconName } from "./Icon.svelte";
+  import type { LinkKind, ModEntry, ModPage, VersionEntry } from "./types";
 
   let { mod, onclose, onopen }: { mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void } = $props();
 
@@ -61,6 +63,40 @@
   let sheetEl = $state<HTMLElement | null>(null);
 
   const ver = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
+  const bareVer = (v: string | null | undefined) => (v ?? "").trim().replace(/^v(?=\d)/i, "").toLowerCase();
+
+  type Tab = "about" | "readme" | "changelog" | "versions";
+  let tab = $state<Tab>("about");
+  let page = $state<ModPage | null>(null);
+  let pageError = $state<string | null>(null);
+  let pageRetry = $state(0);
+  let readmeHtml = $state("");
+  let changelogHtml = $state("");
+  let openNotes = $state<string[]>([]);
+
+  /** Github and url mods show the repo README, whose relative paths point into the repo. */
+  function repoBase(m: ModEntry): DocBase | null {
+    if (m.source !== "github" && m.source !== "url") return null;
+    const match = /^https:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+)/i.exec(m.repo ?? "");
+    if (!match) return null;
+    const repo = match[2].replace(/\.git$/i, "");
+    return {
+      raw: `https://raw.githubusercontent.com/${match[1]}/${repo}/HEAD/`,
+      web: `https://github.com/${match[1]}/${repo}/blob/HEAD/`,
+    };
+  }
+
+  const LINK_ICONS: Record<LinkKind, IconName> = {
+    source: "github",
+    issues: "bug",
+    releases: "tag",
+    discussions: "message",
+    homepage: "globe",
+    thunderstore: "zap",
+    website: "globe",
+    index: "layers",
+    download: "download",
+  };
 
   const isFav = $derived(app.favorites.has(mod.id));
   const installedEntry = $derived(app.installedById.get(mod.id));
@@ -101,7 +137,7 @@
     descError = null;
     api
       .getDescription(id)
-      .then((md) => renderMarkdownAsync(md?.trim() ? md : summary))
+      .then((md) => renderMarkdownAsync(md?.trim() ? md : summary, repoBase(mod)))
       .then((rendered) => {
         if (cacheKey && indexRef === app.index) setCachedHtml(indexRef, cacheKey, rendered);
         if (!cancelled) html = rendered;
@@ -113,6 +149,67 @@
       cancelled = true;
     };
   });
+
+  $effect(() => {
+    const id = mod.id;
+    void pageRetry;
+    let cancelled = false;
+    page = null;
+    pageError = null;
+    readmeHtml = "";
+    changelogHtml = "";
+    openNotes = [];
+    tab = "about";
+    api
+      .modPage(id)
+      .then(async (p) => {
+        if (cancelled) return;
+        page = p;
+        const [readme, changes] = await Promise.all([
+          p.readme ? renderMarkdownAsync(p.readme.markdown, p.readme.base ?? null) : Promise.resolve(""),
+          p.changelog ? renderMarkdownAsync(p.changelog.markdown, p.changelog.base ?? null) : Promise.resolve(""),
+        ]);
+        if (cancelled) return;
+        readmeHtml = readme;
+        changelogHtml = changes;
+      })
+      .catch((e) => {
+        if (!cancelled) pageError = formatError(e).message;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  const gallery = $derived.by(() => {
+    const out: string[] = [];
+    for (const src of [...galleryImages(html ?? ""), ...galleryImages(readmeHtml)]) {
+      if (!out.includes(src)) out.push(src);
+    }
+    if (out.length && mod.thumbnail_url && isSafeHttpsUrl(mod.thumbnail_url) && !out.includes(mod.thumbnail_url)) {
+      out.unshift(mod.thumbnail_url);
+    }
+    return out.slice(0, 12);
+  });
+
+  const links = $derived(page?.links ?? []);
+  const stats = $derived(page?.stats ?? null);
+  const versions = $derived(page?.versions ?? []);
+  const installedVer = $derived(bareVer(installedEntry?.marker?.version));
+  const latestVer = $derived(bareVer(mod.version));
+
+  function noteKey(v: VersionEntry, i: number) {
+    return `${v.version}#${i}`;
+  }
+
+  function toggleNote(key: string) {
+    openNotes = openNotes.includes(key) ? openNotes.filter((k) => k !== key) : [...openNotes, key];
+  }
+
+  function fullDate(unix?: number) {
+    if (!unix) return "";
+    return new Date(unix * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
 
   const deps = $derived.by(() => {
     const out: { id: string; mod?: ModEntry }[] = [];
@@ -202,8 +299,12 @@
     </button>
 
     <div class="hero">
-      <div class="art">
-        <Thumb src={mod.thumbnail_url} title={mod.title} category={mod.categories[0]} big />
+      <div class="art" class:has-gallery={gallery.length > 0}>
+        {#if gallery.length}
+          <ModGallery images={gallery} title={mod.title} />
+        {:else}
+          <Thumb src={mod.thumbnail_url} title={mod.title} category={mod.categories[0]} big />
+        {/if}
       </div>
 
       <div class="detail-info">
@@ -247,6 +348,10 @@
             <span class="pill warn" title={heavyReason(mod)}><Icon name="flame" size={11} /> Heavy</span>
           {/if}
 
+          {#if stats?.archived}
+            <span class="pill warn" title="The author archived this project, so it won't get updates"><Icon name="alert-circle" size={11} /> Archived</span>
+          {/if}
+
           {#if installedEntry && !installedEntry.enabled}
             <span class="pill warn">Disabled</span>
           {:else if modState === "update"}
@@ -279,6 +384,18 @@
               <dd>{downloadsText}</dd>
             </div>
           {/if}
+          {#if stats}
+            <div class="meta-cell" title="{stats.stars} stars on GitHub">
+              <dt><Icon name="star" size={11} /> Stars</dt>
+              <dd>{compact(stats.stars)}</dd>
+            </div>
+            {#if stats.license}
+              <div class="meta-cell">
+                <dt><Icon name="scale" size={11} /> License</dt>
+                <dd>{stats.license}</dd>
+              </div>
+            {/if}
+          {/if}
         </dl>
 
         <WhatsNew
@@ -292,7 +409,7 @@
             <ModButton {mod} wide />
           </div>
 
-          {#if installedEntry || mod.repo}
+          {#if installedEntry || (mod.repo && !links.length)}
             <div class="secondary-actions">
               {#if installedEntry}
                 <button
@@ -343,7 +460,7 @@
                 {/if}
               {/if}
 
-              {#if mod.repo}
+              {#if mod.repo && !links.length}
                 <button
                   type="button"
                   class="btn ghost sm repo-btn"
@@ -369,6 +486,17 @@
             </div>
           {/if}
         </div>
+
+        {#if links.length}
+          <nav class="links" aria-label="Links">
+            {#each links as l (l.url)}
+              <button type="button" class="link-chip" title={l.url} onclick={() => openExternal(l.url)}>
+                <Icon name={LINK_ICONS[l.kind] ?? "external-link"} size={13} />
+                <span>{l.label}</span>
+              </button>
+            {/each}
+          </nav>
+        {/if}
       </div>
     </div>
 
@@ -432,12 +560,110 @@
       </div>
     {/if}
 
-    <section class="desc-section" aria-label="Description">
-      <div class="desc-head">
-        <h3 class="section-title">About this mod</h3>
+    <section class="desc-section" aria-label="Mod details">
+      <div class="tabs" role="tablist" aria-label="Mod page sections">
+        <button type="button" role="tab" class="tab" aria-selected={tab === "about"} onclick={() => (tab = "about")}>
+          <Icon name="info" size={14} /> About
+        </button>
+        {#if page?.readme}
+          <button type="button" role="tab" class="tab" aria-selected={tab === "readme"} onclick={() => (tab = "readme")}>
+            <Icon name="file-text" size={14} /> README
+          </button>
+        {/if}
+        {#if page?.changelog}
+          <button type="button" role="tab" class="tab" aria-selected={tab === "changelog"} onclick={() => (tab = "changelog")}>
+            <Icon name="sparkles" size={14} /> Changelog
+          </button>
+        {/if}
+        {#if versions.length}
+          <button type="button" role="tab" class="tab" aria-selected={tab === "versions"} onclick={() => (tab = "versions")}>
+            <Icon name="tag" size={14} /> Versions <span class="tab-count">{versions.length}</span>
+          </button>
+        {/if}
+        {#if !page && !pageError}
+          <span class="tabs-loading" aria-live="polite"><span class="spinner" aria-hidden="true"></span> Loading more info…</span>
+        {/if}
       </div>
 
-      <div class="desc" onclick={onLinkClick} onauxclick={onLinkClick} role="presentation">
+      {#if page?.notices.length}
+        <p class="notice"><Icon name="info" size={13} /> {page.notices.join(" ")}</p>
+      {:else if pageError}
+        <p class="notice">
+          <Icon name="alert-circle" size={13} /> Couldn't load links and versions ({pageError}).
+          <button type="button" class="text-btn" onclick={() => (pageRetry += 1)}>Retry</button>
+        </p>
+      {/if}
+
+      {#if tab === "readme" && page?.readme}
+        <div class="desc md-body" role="presentation" onclick={onLinkClick} onauxclick={onLinkClick}>
+          {@html readmeHtml}
+        </div>
+        {#if page.readme.url}
+          <button type="button" class="text-btn more" onclick={() => openExternal(page!.readme!.url!)}>
+            Open README on GitHub <Icon name="arrow-up-right" size={12} />
+          </button>
+        {/if}
+      {:else if tab === "changelog" && page?.changelog}
+        <div class="desc md-body" role="presentation" onclick={onLinkClick} onauxclick={onLinkClick}>
+          {@html changelogHtml}
+        </div>
+        {#if page.changelog.url}
+          <button type="button" class="text-btn more" onclick={() => openExternal(page!.changelog!.url!)}>
+            Open full changelog <Icon name="arrow-up-right" size={12} />
+          </button>
+        {/if}
+      {:else if tab === "versions" && versions.length}
+        <ol class="versions" aria-label="Version history">
+          {#each versions as v, i (noteKey(v, i))}
+            {@const key = noteKey(v, i)}
+            {@const isInstalled = !!installedVer && bareVer(v.version) === installedVer}
+            {@const isLatest = bareVer(v.version) === latestVer}
+            <li class="version" class:current={isLatest}>
+              <div class="version-row">
+                <div class="version-main">
+                  <span class="version-tag mono">{ver(v.version)}</span>
+                  {#if v.title}<span class="version-title">{v.title}</span>{/if}
+                  {#if isLatest}<span class="pill ok">Latest</span>{/if}
+                  {#if isInstalled}<span class="pill info">Installed</span>{/if}
+                  {#if v.prerelease}<span class="pill warn">Pre-release</span>{/if}
+                </div>
+                <div class="version-meta">
+                  {#if v.published_at}<span title={fullDate(v.published_at)}>{timeAgo(v.published_at)}</span>{/if}
+                  {#if v.downloads != null}
+                    <span title="{v.downloads} downloads"><Icon name="download" size={11} /> {compact(v.downloads)}</span>
+                  {/if}
+                  {#if v.body}
+                    <button
+                      type="button"
+                      class="text-btn"
+                      aria-expanded={openNotes.includes(key)}
+                      onclick={() => toggleNote(key)}
+                    >
+                      {openNotes.includes(key) ? "Hide notes" : "Notes"}
+                    </button>
+                  {/if}
+                  {#if v.url}
+                    <button type="button" class="icon-link" title="Open this version's page" aria-label="Open {v.version} page" onclick={() => openExternal(v.url!)}>
+                      <Icon name="arrow-up-right" size={13} />
+                    </button>
+                  {/if}
+                </div>
+              </div>
+              {#if v.body && openNotes.includes(key)}
+                <div class="version-notes md-body" onclick={onLinkClick} onauxclick={onLinkClick} role="presentation">
+                  {@html renderMarkdown(v.body)}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+        {#if page?.versions_url}
+          <button type="button" class="text-btn more" onclick={() => openExternal(page!.versions_url!)}>
+            See every version <Icon name="arrow-up-right" size={12} />
+          </button>
+        {/if}
+      {:else}
+      <div class="desc md-body" role="presentation" onclick={onLinkClick} onauxclick={onLinkClick}>
         {#if html !== null}
           {#if html.trim()}
             {@html html}
@@ -483,6 +709,7 @@
           </div>
         {/if}
       </div>
+      {/if}
     </section>
   </div>
 </div>
@@ -808,12 +1035,6 @@
     gap: 12px;
   }
 
-  .desc-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
   .desc-skeleton {
     display: flex;
     flex-direction: column;
@@ -837,181 +1058,210 @@
     min-width: 180px;
   }
 
-  /* ========================================================================
-     Markdown README Typography
-     ======================================================================== */
-
-  .desc {
-    line-height: 1.65;
-    color: var(--text-2);
-    font-size: 0.94rem;
-    overflow-wrap: anywhere;
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
-  .desc :global(> :first-child) {
-    margin-top: 0;
-  }
-
-  .desc :global(> :last-child) {
-    margin-bottom: 0;
-  }
-
-  .desc :global(h1),
-  .desc :global(h2),
-  .desc :global(h3),
-  .desc :global(h4) {
-    color: var(--text);
-    font-weight: 700;
-    line-height: 1.3;
-    margin: 1.4em 0 0.55em;
-    letter-spacing: -0.01em;
-  }
-
-  .desc :global(h1) {
-    font-size: 1.42rem;
-    padding-bottom: 0.35em;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .desc :global(h2) {
-    font-size: 1.2rem;
-    padding-bottom: 0.28em;
-    border-bottom: 1px solid var(--line-subtle);
-  }
-
-  .desc :global(h3) {
-    font-size: 1.05rem;
-  }
-
-  .desc :global(h4) {
-    font-size: 0.96rem;
-    color: var(--text-2);
-  }
-
-  .desc :global(p) {
-    margin: 0 0 0.9em;
-  }
-
-  .desc :global(ul),
-  .desc :global(ol) {
-    margin: 0 0 0.95em;
-    padding-left: 1.5em;
-  }
-
-  .desc :global(li) {
-    margin: 0.3em 0;
-  }
-
-  .desc :global(li > ul),
-  .desc :global(li > ol) {
-    margin: 0.3em 0 0.2em;
-  }
-
-  .desc :global(a) {
-    color: var(--blue-text);
-    text-decoration: underline;
-    text-decoration-color: rgb(75 156 245 / 0.45);
-    text-underline-offset: 2px;
-    transition: color var(--dur-fast) var(--ease-out), text-decoration-color var(--dur-fast) var(--ease-out);
-  }
-
-  .desc :global(a:hover) {
-    color: var(--blue-hover);
-    text-decoration-color: currentColor;
-  }
-
-  .desc :global(strong) {
-    color: var(--text);
-    font-weight: 700;
-  }
-
-  .desc :global(blockquote) {
-    margin: 1em 0;
-    padding: 0.7em 1em;
-    border-left: 3px solid var(--blue);
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  .link-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--line);
     background: var(--panel);
     color: var(--text-2);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
-  .desc :global(blockquote p:last-child) {
-    margin-bottom: 0;
-  }
-
-  .desc :global(code) {
-    font-family: var(--font-mono);
-    font-size: 0.85em;
-    background: var(--surface-elevated);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-xs);
-    padding: 0.12em 0.4em;
+  .link-chip:hover {
+    background: var(--surface-hover);
+    border-color: var(--line-hi);
     color: var(--text);
   }
 
-  .desc :global(pre) {
-    margin: 1em 0;
-    padding: 12px 14px;
-    border-radius: var(--radius-md);
-    background: var(--bg-subtle);
-    border: 1px solid var(--line);
-    overflow-x: auto;
-    line-height: 1.5;
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    margin-top: -4px;
   }
 
-  .desc :global(pre code) {
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    margin-bottom: -1px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.86rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
+  }
+
+  .tab:hover {
+    color: var(--text-2);
+  }
+
+  .tab[aria-selected="true"] {
+    color: var(--text);
+    border-bottom-color: var(--gold);
+  }
+
+  .tab-count {
+    font-size: 0.7rem;
+    padding: 0 6px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-elevated);
+    color: var(--text-2);
+  }
+
+  .tabs-loading {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .notice {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .text-btn {
     background: none;
     border: none;
     padding: 0;
-    font-size: 0.84rem;
-    color: var(--text-2);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--blue-text);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
   }
 
-  .desc :global(.md-table) {
-    width: 100%;
-    overflow-x: auto;
-    margin: 1em 0;
+  .text-btn:hover {
+    text-decoration: underline;
+  }
+
+  .text-btn.more {
+    align-self: flex-start;
+  }
+
+  .versions {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+
+  .version {
+    padding: 10px 14px;
+    background: var(--panel);
+  }
+
+  .version + .version {
+    border-top: 1px solid var(--line);
+  }
+
+  .version.current {
+    box-shadow: inset 3px 0 0 var(--gold);
+  }
+
+  .version-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+  }
+
+  .version-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .version-tag {
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .version-title {
+    color: var(--text-2);
+    font-size: 0.86rem;
+    overflow-wrap: anywhere;
+  }
+
+  .version-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .version-meta span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .icon-link {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--line);
+    background: none;
+    color: var(--text-2);
+    cursor: pointer;
   }
 
-  .desc :global(table) {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.86rem;
-    text-align: left;
-  }
-
-  .desc :global(th),
-  .desc :global(td) {
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .desc :global(tr:last-child td) {
-    border-bottom: none;
-  }
-
-  .desc :global(th) {
-    background: var(--surface-elevated);
+  .icon-link:hover {
     color: var(--text);
-    font-weight: 700;
+    border-color: var(--line-hi);
   }
 
-  .desc :global(tbody tr:nth-child(even)) {
-    background: rgb(255 255 255 / 0.02);
-  }
-
-  .desc :global(hr) {
-    border: none;
-    border-top: 1px solid var(--line);
-    margin: 1.4em 0;
-  }
-
-  .desc :global(img) {
-    max-width: 100%;
-    height: auto;
-    border-radius: var(--radius-sm);
-    vertical-align: middle;
+  .version-notes {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+    font-size: 0.86rem;
   }
 
   @media (max-width: 760px) {
