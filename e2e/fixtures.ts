@@ -7,7 +7,8 @@ const INDEX = fileURLToPath(new URL("./fixtures/index.json", import.meta.url));
  * Every test gets a page that:
  * - serves a small, fixed mod list in place of /dev-index.json (the fake backend loads it),
  * - blocks requests to other sites, so tests never depend on GitHub or Thunderstore,
- * - fails the test if the page throws an uncaught error.
+ * - fails the test if the page throws an uncaught error,
+ * - has the welcome guide marked as seen.
  */
 export const test = base.extend<{ app: Page }>({
   app: async ({ page }, use) => {
@@ -15,6 +16,8 @@ export const test = base.extend<{ app: Page }>({
     page.on("pageerror", (e) => errors.push(e.message));
     await page.route("**/dev-index.json", (r) => r.fulfill({ path: INDEX, contentType: "application/json" }));
     await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (r) => r.abort());
+    // Skip the first-run welcome guide; welcome.spec.ts covers it on its own.
+    await page.addInitScript(() => localStorage.setItem("bmm.welcomeDone", "1"));
     await page.goto("/");
     await expect(page.getByRole("tab", { name: "Browse" })).toBeVisible();
     await use(page);

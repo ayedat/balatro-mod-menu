@@ -11,6 +11,9 @@
   import { app, batchFraction } from "$lib/state.svelte";
   import type { ModEntry } from "$lib/types";
   import { t, type TKey } from "$lib/i18n/index.svelte";
+  import { ui } from "$lib/ui.svelte";
+  import { isModalOpen } from "$lib/modal";
+  import { matchShortcut, modKey } from "$lib/shortcuts";
 
   type Tab = "browse" | "installed" | "modpacks" | "create" | "settings";
   const TABS: { id: Tab; label: TKey; icon: IconName }[] = [
@@ -48,6 +51,8 @@
   let CrashBannerComp = $state.raw<Component | null>(null);
   let UpdateBannerComp = $state.raw<Component | null>(null);
   let LovelyCardComp = $state.raw<Component<{ full?: boolean }> | null>(null);
+  let OnboardingComp = $state.raw<Component<{ tabs: typeof TABS; onclose: () => void }> | null>(null);
+  let ShortcutsHelpComp = $state.raw<Component<{ tabs: string[]; onclose: () => void }> | null>(null);
 
   const pendingLoads = new Set<string>();
   function lazyLoad<T>(key: string, has: () => boolean, loader: () => Promise<T>, assign: (v: T) => void) {
@@ -87,6 +92,11 @@
   const loadLovelyCard = () =>
     lazyLoad("lovelyCard", () => !!LovelyCardComp, () => import("$lib/LovelyCard.svelte").then((m) => m.default), (c) => (LovelyCardComp = c));
 
+  const loadOnboarding = () =>
+    lazyLoad("onboarding", () => !!OnboardingComp, () => import("$lib/Onboarding.svelte").then((m) => m.default), (c) => (OnboardingComp = c));
+  const loadShortcutsHelp = () =>
+    lazyLoad("shortcuts", () => !!ShortcutsHelpComp, () => import("$lib/ShortcutsHelp.svelte").then((m) => m.default), (c) => (ShortcutsHelpComp = c));
+
   function preloadTab(id: Tab) {
     if (id === "installed") loadInstalledView();
     else if (id === "modpacks") loadModpacksView();
@@ -117,7 +127,7 @@
   }
 
   onMount(() => {
-    void app.init();
+    void app.init().then(maybeShowWelcome);
     updater.scheduleCheck();
     if (!inTauriApp) return;
 
@@ -179,6 +189,12 @@
   $effect(() => {
     if (showLovelyCard && tab === "browse") loadLovelyCard();
   });
+  $effect(() => {
+    if (ui.welcomeOpen) loadOnboarding();
+  });
+  $effect(() => {
+    if (ui.shortcutsOpen) loadShortcutsHelp();
+  });
 
   function badgeFor(id: Tab): { text: string; tone: "" | "red" } | null {
     if (id === "installed" && app.updates.length) return { text: String(app.updates.length), tone: "" };
@@ -199,6 +215,61 @@
     tick().then(() => document.getElementById(`tab-${tab}`)?.focus());
   }
 
+  /** First run: show the welcome guide, unless this install is clearly already set up. */
+  function maybeShowWelcome() {
+    if (ui.welcomeDone || !app.status) return;
+    const setUp = app.status.game_found && !!app.status.lovely?.installed && app.installed.length > 0;
+    if (setUp) ui.markWelcomeDone();
+    else ui.openWelcome();
+  }
+
+  async function focusSearch() {
+    if (tab !== "browse") selectTab("browse");
+    open = null;
+    await tick();
+    const el = document.getElementById("browse-search") as HTMLInputElement | null;
+    el?.focus();
+    el?.select();
+  }
+
+  function onGlobalKeydown(e: KeyboardEvent) {
+    const action = matchShortcut(e);
+    if (!action) return;
+    // Dialogs own the keyboard while open; only the help toggle gets through, and only
+    // when the help itself is the open dialog.
+    if (isModalOpen() && !(action.kind === "help" && ui.shortcutsOpen)) {
+      // Still stop the webview from reloading on Ctrl+R / F5 while a dialog is up.
+      if (action.kind === "refresh") e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    switch (action.kind) {
+      case "search":
+        void focusSearch();
+        break;
+      case "tab": {
+        const target = TABS[action.index];
+        if (target) {
+          selectTab(target.id);
+          tick().then(() => document.getElementById(`tab-${target.id}`)?.focus());
+        }
+        break;
+      }
+      case "settings":
+        selectTab("settings");
+        break;
+      case "refresh":
+        if (!app.loadingIndex) void app.loadIndex(true, { toast: true });
+        break;
+      case "play":
+        document.querySelector<HTMLButtonElement>(".play-main:not(:disabled)")?.click();
+        break;
+      case "help":
+        ui.toggleShortcuts();
+        break;
+    }
+  }
+
   function skipToContent(e: MouseEvent) {
     e.preventDefault();
     mainEl?.focus();
@@ -206,13 +277,15 @@
   }
 </script>
 
+<svelte:window onkeydown={onGlobalKeydown} />
+
 <a class="skip" href="#main-content" onclick={skipToContent}>{t("nav.skip")}</a>
 
 <header>
-  <div class="brand">
+  <h1 class="brand">
     <img class="logo" src="/icon.svg" alt="" width="28" height="28" />
     <span>Balatro Mod Menu</span>
-  </div>
+  </h1>
 
   <nav aria-label={t("nav.main")}>
     <div class="tabs" role="tablist" aria-label={t("nav.sections")} tabindex="-1" onkeydown={onTabKeydown}>
@@ -227,6 +300,8 @@
           aria-selected={tab === tb.id}
           aria-controls="panel-{tb.id}"
           tabindex={tab === tb.id ? 0 : -1}
+          aria-keyshortcuts="Control+{TABS.indexOf(tb) + 1}"
+          title="{t(tb.label)} ({modKey}+{TABS.indexOf(tb) + 1})"
           onpointerenter={() => preloadTab(tb.id)}
           onfocus={() => preloadTab(tb.id)}
           onclick={() => selectTab(tb.id)}
@@ -248,13 +323,24 @@
       type="button"
       class="btn ghost sm icon-only refresh"
       class:spinning={app.loadingIndex}
-      title={t("nav.refresh")}
+      title={t("nav.refreshShortcut", { key: modKey })}
+      aria-keyshortcuts="Control+R F5"
       aria-label={app.loadingIndex ? t("nav.refreshing") : t("nav.refresh")}
       aria-busy={app.loadingIndex}
       disabled={app.loadingIndex}
       onclick={() => app.loadIndex(true, { toast: tab !== "browse" })}
     >
       <Icon name="refresh" size={16} />
+    </button>
+    <button
+      type="button"
+      class="btn ghost sm icon-only"
+      title="{t('help.header')} (?)"
+      aria-label={t("help.header")}
+      aria-keyshortcuts="Shift+?"
+      onclick={() => ui.toggleShortcuts(true)}
+    >
+      <span class="help-q" aria-hidden="true">?</span>
     </button>
     <PlayButton />
   </div>
@@ -286,6 +372,7 @@
   {/if}
 </div>
 
+<section class="notices" aria-label="Notices">
 {#if updater.update && UpdateBannerComp}
   <UpdateBannerComp />
 {/if}
@@ -311,9 +398,12 @@
     {/if}
   </div>
 {/if}
+</section>
 
 <main id="main-content" tabindex="-1" bind:this={mainEl}>
   <div role="tabpanel" id="panel-{tab}" aria-labelledby="tab-{tab}">
+    <!-- keeps the heading outline h1 > h2 > h3 for screen readers; the tab already says it visually -->
+    <h2 class="sr-only">{TABS.find((t) => t.id === tab)?.label}</h2>
     {#if tab === "browse"}
       <BrowseView onopen={openMod} />
     {:else if tab === "installed"}
@@ -338,6 +428,14 @@
     queued={deepLinkQueue.length - 1}
     onclose={() => (deepLinkQueue = deepLinkQueue.slice(1))}
   />
+{/if}
+
+{#if ui.welcomeOpen && OnboardingComp}
+  <OnboardingComp tabs={TABS} onclose={() => ui.closeWelcome()} />
+{/if}
+
+{#if ui.shortcutsOpen && ShortcutsHelpComp}
+  <ShortcutsHelpComp tabs={TABS.map((tb) => t(tb.label))} onclose={() => ui.toggleShortcuts(false)} />
 {/if}
 
 <Toasts />
@@ -376,6 +474,7 @@
     box-shadow: 0 6px 18px rgb(0 0 0 / 0.22);
   }
   .brand {
+    margin: 0;
     display: flex;
     align-items: center;
     gap: 9px;
@@ -447,6 +546,19 @@
     height: 1.1rem;
     min-width: 1.1rem;
     padding: 0 5px;
+  }
+
+  .help-q {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    font-weight: 800;
+    font-size: 0.95rem;
+    line-height: 1;
+  }
+  .notices:empty {
+    display: none;
   }
 
   .right {

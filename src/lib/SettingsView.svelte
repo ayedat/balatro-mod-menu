@@ -9,6 +9,7 @@
   import type { Backup, Settings } from "./types";
   import { updater } from "./updater.svelte";
   import { i18n, LOCALES, SYSTEM, t } from "./i18n/index.svelte";
+  import { ui } from "./ui.svelte";
 
   let loaded = $state<Settings | null>(null);
   let gameDir = $state("");
@@ -606,6 +607,32 @@
   </section>
 
   <SetupBackupSection onrestored={onSetupRestored} />
+
+  <section class="section-card" aria-labelledby="sec-help">
+    <div class="sec-head">
+      <h2 id="sec-help" class="section-title">
+        <Icon name="info" size={14} />{t("help.title")}
+      </h2>
+    </div>
+    <div class="update-row">
+      <div class="update-copy">
+        <strong>{t("help.welcome")}</strong>
+        <small class="muted">{t("help.welcomeBody")}</small>
+      </div>
+      <button type="button" class="btn ghost sm" onclick={() => ui.openWelcome()}>
+        <Icon name="sparkles" size={13} />{t("help.welcomeOpen")}
+      </button>
+    </div>
+    <div class="update-row">
+      <div class="update-copy">
+        <strong>{t("help.keys")}</strong>
+        <small class="muted">{t("help.keysBody")}</small>
+      </div>
+      <button type="button" class="btn ghost sm" onclick={() => ui.toggleShortcuts(true)}>
+        <Icon name="zap" size={13} />{t("help.keysOpen")}
+      </button>
+    </div>
+  </section>
 
   <p class="muted foot">
     Balatro Mod Menu {st?.version ? `v${st.version}` : ""} · {t("settings.footer")}
