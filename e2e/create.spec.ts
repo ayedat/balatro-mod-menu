@@ -67,11 +67,9 @@ test("install puts the mod in the installed list", async ({ app }) => {
   await expect(app.getByRole("tabpanel", { name: "Installed" })).toContainText("Sample Jokers");
 });
 
-// A brand-new blank joker shows "jokerKey: no item with that key" under its art,
-// because the art is saved before the project is. PR #9 fixes it; when that merges
-// this test starts passing and Playwright flags it, so drop the test.fail() line then.
+// A brand-new blank joker used to show "jokerKey: no item with that key" under its
+// art, because the art was saved before the project was.
 test("new blank joker shows no art error", async ({ app }) => {
-  test.fail();
   await openTab(app, "Create");
   const panel = app.getByRole("tabpanel", { name: "Create" });
   await panel.getByRole("listitem").getByRole("button", { name: /Sample Jokers/ }).click();
