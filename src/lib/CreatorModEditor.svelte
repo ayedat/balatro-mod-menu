@@ -447,6 +447,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editing.key, url)}
+      onflush={flush}
       onrename={renameArt}
       onremove={() => removeJoker(jokerIndex ?? 0)}
       onback={() => (jokerIndex = null)}
@@ -461,6 +462,7 @@
       {fieldError}
       ondirty={markDirty}
       onart={(url) => setArt(editingCard.key, url)}
+      onflush={flush}
       onrename={renameArt}
       onremove={() => removeCard(cardIndex ?? 0)}
       onback={() => (cardIndex = null)}

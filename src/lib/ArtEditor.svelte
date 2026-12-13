@@ -15,9 +15,11 @@
     artUrl: string | null;
     onart: (url: string) => void;
     ondirty: () => void;
+    /** Saves the project first, so the backend knows this item's key before its art arrives. */
+    onflush?: () => Promise<unknown>;
   }
 
-  let { modId, item, artUrl, onart, ondirty }: Props = $props();
+  let { modId, item, artUrl, onart, ondirty, onflush }: Props = $props();
 
   let mode = $state<"upload" | "placeholder">(untrack(() => (item.has_art ? "upload" : "placeholder")));
   let bg = $state(untrack(() => item.placeholder.bg));
@@ -60,6 +62,9 @@
       const png2 = drawn(142, 190);
       onart(png2);
       item.placeholder = colors();
+      // A brand new joker or card only exists in the editor until autosave runs,
+      // and the backend refuses art for a key it hasn't seen yet.
+      if (onflush) await onflush().catch(() => false);
       await api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
       item.has_art = true;
       artError = null;
