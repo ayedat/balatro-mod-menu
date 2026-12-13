@@ -14,6 +14,7 @@
 // `src/lib/cards.ts`, which notes the same date against `game_object.lua`
 // (`SMODS.Suit`, `SMODS.Rank`, `SMODS.Sound`, `SMODS.Atlas`),
 // `src/overrides.lua` `get_straight`, and `lovely/playing_card.toml`.
+import { applyCodePreview } from "./code-preview";
 import type {
   Action,
   Blind,
@@ -2479,6 +2480,36 @@ function consumableLua(mod: CreatorMod, card: CustomConsumable): string[] {
   return lines;
 }
 
+/** Mock-only: one item's Lua, blocks only. Kinds the preview doesn't mirror get a stub. */
+export function previewItemLines(mod: CreatorMod, list: string, key: string): string[] | null {
+  const safe = withCreatorDefaults(mod);
+  const items = (safe as unknown as Record<string, { key: string; name?: string }[] | undefined>)[list] ?? [];
+  const item = items.find((x) => x.key === key);
+  if (!item) return null;
+  if (list === "jokers") return jokerLua(safe, item as CustomJoker);
+  if (list === "rarities") return rarityLua(item as CustomRarity);
+  if (list === "consumable_types") return consumableTypeLua(item as CustomConsumableType);
+  if (list === "consumables") return consumableLua(safe, item as CustomConsumable);
+  const cls: Record<string, string> = {
+    decks: "Back",
+    vouchers: "Voucher",
+    challenges: "Challenge",
+    tags: "Tag",
+    blinds: "Blind",
+    boosters: "Booster",
+    enhancements: "Enhancement",
+    seals: "Seal",
+    editions: "Edition",
+    suits: "Suit",
+  };
+  return [
+    `SMODS.${cls[list] ?? "Center"} {`,
+    pad(1, `key = ${luaString(item.key)},`),
+    pad(1, `loc_txt = { name = ${luaString(item.name ?? item.key)} },`),
+    "}",
+  ];
+}
+
 export function previewBuild(mod: CreatorMod): CreatorBuild {
   const safe = mod && typeof mod === "object" ? withCreatorDefaults(mod) : withCreatorDefaults({} as CreatorMod);
   const jokers = Array.isArray(safe.jokers) ? safe.jokers : [];
@@ -2542,20 +2573,21 @@ export function previewBuild(mod: CreatorMod): CreatorBuild {
     dependencies: ["Steamodded (>=1.0.0~BETA-0711a)"],
   };
   const body = ["-- made with Balatro Mod Menu's joker creator", ""];
+  if (safe.custom_lua?.trim()) body.push("-- your mod code", safe.custom_lua.trimEnd(), "");
   for (const rarity of rarities) {
-    body.push(...rarityLua(rarity));
+    body.push(...applyCodePreview(rarityLua(rarity), rarity.code));
     body.push("");
   }
   for (const joker of jokers) {
-    body.push(...jokerLua(safe, joker));
+    body.push(...applyCodePreview(jokerLua(safe, joker), joker.code));
     body.push("");
   }
   for (const type of types) {
-    body.push(...consumableTypeLua(type));
+    body.push(...applyCodePreview(consumableTypeLua(type), type.code));
     body.push("");
   }
   for (const card of consumables) {
-    body.push(...consumableLua(safe, card));
+    body.push(...applyCodePreview(consumableLua(safe, card), card.code));
     body.push("");
   }
   body.push(...emitCards(safe));

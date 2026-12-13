@@ -1,7 +1,10 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
 import { PREVIEW_ATLASES, renderAtlasPreview } from "./cards";
-import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
+import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, previewItemLines, renderJokerArt } from "./creator";
+import { applyCodePreview, roughLuaCheck } from "./code-preview";
 import type {
+  CodeSlot,
+  ItemCode,
   Backup,
   BootstrapData,
   CreatorMod,
@@ -790,6 +793,19 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     }
     case "creator_build":
       return r(previewBuild(args.mod as CreatorMod));
+    case "creator_item_lua": {
+      const mod = args.mod as CreatorMod;
+      const list = String(args.list ?? "");
+      const key = String(args.key ?? "");
+      const lines = previewItemLines(mod, list, key);
+      if (!lines) throw `no ${list} item with key ${key}`;
+      const generated = lines.join("\n") + "\n";
+      const item = ((mod as unknown as Record<string, { key: string; code?: ItemCode }[]>)[list] ?? []).find((x) => x.key === key);
+      const current = applyCodePreview(lines, item?.code).join("\n") + "\n";
+      return r({ generated, current });
+    }
+    case "creator_check_lua":
+      return r(roughLuaCheck(String(args.code ?? ""), (args.slot as CodeSlot) ?? "chunk"));
     case "creator_install": {
       const mod = creatorById(String(args.id ?? ""));
       const folder = creatorFolder(mod);

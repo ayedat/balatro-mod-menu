@@ -1130,7 +1130,11 @@ async fn remix_from(
     m.id = id;
     m.name = format!("{} (remix)", m.name.trim());
     // its own Steamodded prefix, so it can sit next to the original
-    m.prefix = m.prefix.chars().take(8).collect::<String>() + "rx";
+    let old_prefix = m.prefix.clone();
+    let new_prefix = m.prefix.chars().take(8).collect::<String>() + "rx";
+    // hand-written code that names the old prefix follows it
+    crate::creator::rename_prefix(&mut m, &old_prefix, &new_prefix);
+    m.prefix = new_prefix;
     m.created_at = 0;
     // art comes back below; save() would otherwise look for it locally
     let arts: Vec<(String, String)> = m
@@ -2046,5 +2050,35 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("nothing to remix"));
+    }
+
+    #[tokio::test]
+    async fn remix_keeps_hand_written_code_and_moves_its_prefix() {
+        let (_d, store) = store_with(sample("myj"));
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        let base = serve(fake.clone());
+        let mut shared = sample("myj");
+        shared.custom_lua = "local r = \"myjokers_shiny\"".into();
+        shared.jokers[0].code.fields = "in_pool = function() return true end,".into();
+        shared.jokers[0].code.after = "obj.cost = 1".into();
+        let project = serde_json::to_vec(&shared).unwrap();
+        fake.lock()
+            .unwrap()
+            .files
+            .insert(PROJECT_FILE.into(), project);
+        let m = remix_from(
+            &reqwest::Client::new(),
+            &store,
+            &format!("{base}/raw"),
+            "https://github.com/alice/my-jokers",
+        )
+        .await
+        .unwrap();
+        assert_eq!(m.prefix, "myjokersrx");
+        assert_eq!(m.custom_lua, "local r = \"myjokersrx_shiny\"");
+        assert_eq!(m.jokers[0].code.fields, "in_pool = function() return true end,");
+        assert_eq!(m.jokers[0].code.after, "obj.cost = 1");
+        let lua = crate::creator::build(&m).unwrap().main_lua;
+        assert!(lua.contains("local obj = SMODS.Joker"));
     }
 }

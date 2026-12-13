@@ -2203,6 +2203,22 @@ async fn creator_build(r#mod: creator::CreatorMod) -> Result<creator::GeneratedM
 }
 
 #[tauri::command]
+async fn creator_item_lua(
+    r#mod: creator::CreatorMod,
+    list: String,
+    key: String,
+) -> Result<creator::ItemLua> {
+    run_blocking_result(move || creator::item_lua(&r#mod, &list, &key)).await
+}
+
+#[tauri::command]
+async fn creator_check_lua(code: String, slot: creator::CodeSlot) -> Vec<creator::LuaProblem> {
+    tauri::async_runtime::spawn_blocking(move || creator::check_lua(&code, slot))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 async fn creator_install(state: State<'_, AppState>, id: String) -> Result<creator::InstallResult> {
     let st = state.inner().clone();
     let game_dir = st.paths().game_dir;
@@ -2398,6 +2414,8 @@ pub fn run() {
             creator_list_atlases,
             creator_atlas_image,
             creator_build,
+            creator_item_lua,
+            creator_check_lua,
             creator_install,
             creator_uninstall,
             creator_status,
