@@ -3,6 +3,7 @@
   import { renderMarkdown } from "./markdown";
   import { timeAgo } from "./state.svelte";
   import type { ChangeNote, ModChangelog } from "./types";
+  import { t } from "./i18n/index.svelte";
 
   let {
     modId,
@@ -33,8 +34,8 @@
   const label = $derived.by(() => {
     const installed = installedVersion?.trim();
     const latest = latestVersion?.trim();
-    if (installed && latest && installed !== latest) return `What's new in ${latest}`;
-    return "What's new";
+    if (installed && latest && installed !== latest) return t("whatsNew.in", { version: latest });
+    return t("whatsNew.title");
   });
 
   function heading(note: ChangeNote): { version: string; title: string | null } {
@@ -83,8 +84,8 @@
 
   function onWindowClick(e: MouseEvent) {
     if (!compact || !open) return;
-    const t = e.target;
-    if (t instanceof Node && root && !root.contains(t)) openId = null;
+    const target = e.target;
+    if (target instanceof Node && root && !root.contains(target)) openId = null;
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
@@ -105,19 +106,19 @@
     {label}
   </button>
   {#if open}
-    <div class="panel" class:pop={compact} id={panelId} role="region" aria-label="What's new" aria-busy={loading}>
+    <div class="panel" class:pop={compact} id={panelId} role="region" aria-label={t("whatsNew.title")} aria-busy={loading}>
       {#if loading && !changelog}
-        <p class="muted">Loading changes…</p>
+        <p class="muted">{t("whatsNew.loading")}</p>
       {:else if activeError && !changelog}
         <p class="muted">{activeError}</p>
-        <button class="btn ghost sm" type="button" onclick={() => load(modId)}>Retry</button>
+        <button class="btn ghost sm" type="button" onclick={() => load(modId)}>{t("common.retry")}</button>
       {:else if changelog}
         {#if changelog.notes.length === 0}
           <p class="muted">
-            {installedVersion?.trim() ? "No changes since this version." : "No release notes yet."}
+            {installedVersion?.trim() ? t("whatsNew.noChanges") : t("whatsNew.noNotes")}
           </p>
         {:else}
-          <p class="kind">{changelog.source === "commits" ? "Recent commits" : "Release notes"}</p>
+          <p class="kind">{changelog.source === "commits" ? t("whatsNew.commits") : t("whatsNew.releases")}</p>
           {#each changelog.notes as note, i (note.url ?? `${note.version ?? note.title}-${i}`)}
             {@const head = heading(note)}
             <article>
@@ -136,7 +137,7 @@
         {/if}
         {#if changelog.url}
           <button class="gh" type="button" onclick={() => changelog.url && api.openUrl(changelog.url)}>
-            View on GitHub
+            {t("whatsNew.github")}
           </button>
         {/if}
       {/if}

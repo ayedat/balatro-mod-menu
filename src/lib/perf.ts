@@ -1,5 +1,6 @@
 // Which mods tend to make Balatro lag, and the mods that help.
 import type { InstalledMod, ModEntry } from "./types";
+import { t } from "./i18n/index.svelte";
 
 export const HANDY_ID = "bmi:SleepyG11@HandyBalatro";
 export const STOPGAP_ID = "builtin:stopgap";
@@ -20,8 +21,8 @@ export function isHeavy(m: ModEntry): boolean {
 /** Why a mod is tagged heavy, for tooltips. */
 export function heavyReason(m: ModEntry): string {
   if (m.mod_ids?.some((id) => HEAVY_MOD_IDS.has(id.toLowerCase())))
-    return "Big content mod. Late runs can lag and save files get huge.";
-  return "Needs a big content mod (like Cryptid), so late runs can lag.";
+    return t("perf.heavyReason");
+  return t("perf.heavyNeedsReason");
 }
 
 /** Titles of enabled mods that are heavy. */

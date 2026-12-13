@@ -10,14 +10,15 @@
   import Toasts from "$lib/Toasts.svelte";
   import { app, batchFraction } from "$lib/state.svelte";
   import type { ModEntry } from "$lib/types";
+  import { t, type TKey } from "$lib/i18n/index.svelte";
 
   type Tab = "browse" | "installed" | "modpacks" | "create" | "settings";
-  const TABS: { id: Tab; label: string; icon: IconName }[] = [
-    { id: "browse", label: "Browse", icon: "search" },
-    { id: "installed", label: "Installed", icon: "package" },
-    { id: "modpacks", label: "Modpacks", icon: "layers" },
-    { id: "create", label: "Create", icon: "sparkles" },
-    { id: "settings", label: "Settings", icon: "settings" },
+  const TABS: { id: Tab; label: TKey; icon: IconName }[] = [
+    { id: "browse", label: "nav.browse", icon: "search" },
+    { id: "installed", label: "nav.installed", icon: "package" },
+    { id: "modpacks", label: "nav.modpacks", icon: "layers" },
+    { id: "create", label: "nav.create", icon: "sparkles" },
+    { id: "settings", label: "nav.settings", icon: "settings" },
   ];
 
   let tab = $state<Tab>("browse");
@@ -205,7 +206,7 @@
   }
 </script>
 
-<a class="skip" href="#main-content" onclick={skipToContent}>Skip to content</a>
+<a class="skip" href="#main-content" onclick={skipToContent}>{t("nav.skip")}</a>
 
 <header>
   <div class="brand">
@@ -213,27 +214,27 @@
     <span>Balatro Mod Menu</span>
   </div>
 
-  <nav aria-label="Main">
-    <div class="tabs" role="tablist" aria-label="Sections" tabindex="-1" onkeydown={onTabKeydown}>
-      {#each TABS as t (t.id)}
-        {@const badge = badgeFor(t.id)}
+  <nav aria-label={t("nav.main")}>
+    <div class="tabs" role="tablist" aria-label={t("nav.sections")} tabindex="-1" onkeydown={onTabKeydown}>
+      {#each TABS as tb (tb.id)}
+        {@const badge = badgeFor(tb.id)}
         <button
           type="button"
           role="tab"
-          id="tab-{t.id}"
+          id="tab-{tb.id}"
           class="tab"
-          class:on={tab === t.id}
-          aria-selected={tab === t.id}
-          aria-controls="panel-{t.id}"
-          tabindex={tab === t.id ? 0 : -1}
-          onpointerenter={() => preloadTab(t.id)}
-          onfocus={() => preloadTab(t.id)}
-          onclick={() => selectTab(t.id)}
+          class:on={tab === tb.id}
+          aria-selected={tab === tb.id}
+          aria-controls="panel-{tb.id}"
+          tabindex={tab === tb.id ? 0 : -1}
+          onpointerenter={() => preloadTab(tb.id)}
+          onfocus={() => preloadTab(tb.id)}
+          onclick={() => selectTab(tb.id)}
         >
-          <Icon name={t.icon} size={16} />
-          <span class="tab-label">{t.label}</span>
+          <Icon name={tb.icon} size={16} />
+          <span class="tab-label">{t(tb.label)}</span>
           {#if badge}
-            <span class="badge {badge.tone}" aria-label={t.id === "installed" ? `${badge.text} updates available` : "needs attention"}>{badge.text}</span>
+            <span class="badge {badge.tone}" aria-label={tb.id === "installed" ? t("nav.updatesAvailable", { count: app.updates.length }) : t("nav.needsAttention")}>{badge.text}</span>
           {/if}
         </button>
       {/each}
@@ -247,8 +248,8 @@
       type="button"
       class="btn ghost sm icon-only refresh"
       class:spinning={app.loadingIndex}
-      title="Refresh mod list"
-      aria-label={app.loadingIndex ? "Refreshing mod list" : "Refresh mod list"}
+      title={t("nav.refresh")}
+      aria-label={app.loadingIndex ? t("nav.refreshing") : t("nav.refresh")}
       aria-busy={app.loadingIndex}
       disabled={app.loadingIndex}
       onclick={() => app.loadIndex(true, { toast: tab !== "browse" })}
@@ -295,7 +296,7 @@
 {#if app.lovely === "nogame" && app.status && tab !== "settings"}
   <button type="button" class="banner warn setup" onclick={() => selectTab("settings")}>
     <Icon name="alert-triangle" size={18} />
-    <span class="setup-text">Couldn't find Balatro. Set the game folder in Settings.</span>
+    <span class="setup-text">{t("nav.noGame")}</span>
     <Icon name="chevron-right" size={16} />
   </button>
 {/if}
@@ -305,7 +306,7 @@
     <LovelyCardComp />
     {#if app.status?.lovely?.launch_option}
       <button type="button" class="done" onclick={() => app.dismissLaunchOption()}>
-        <Icon name="check" size={14} /> Done, hide this
+        <Icon name="check" size={14} /> {t("nav.doneHide")}
       </button>
     {/if}
   </div>

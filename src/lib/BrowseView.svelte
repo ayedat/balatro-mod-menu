@@ -29,6 +29,7 @@
   import ModCard from "./ModCard.svelte";
   import Skeleton from "./Skeleton.svelte";
   import { app } from "./state.svelte";
+  import { i18n, t } from "./i18n/index.svelte";
 
   let { onopen }: { onopen: (m: ModEntry) => void } = $props();
 
@@ -77,7 +78,7 @@
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    const tags = selectedTags.map((t) => t.toLowerCase());
+    const tags = selectedTags.map((tag) => tag.toLowerCase());
     if (
       view === "all" &&
       source === "all" &&
@@ -392,8 +393,8 @@
         bind:this={searchEl}
         type="search"
         class="search"
-        placeholder="Search mods by title, author, or description..."
-        aria-label="Search mods"
+        placeholder={t("browse.searchPlaceholder")}
+        aria-label={t("browse.search")}
         bind:value={query}
         onkeydown={onSearchKeydown}
       />
@@ -401,23 +402,23 @@
         <button
           type="button"
           class="clear-btn"
-          aria-label="Clear search"
-          title="Clear search"
+          aria-label={t("browse.clearSearch")}
+          title={t("browse.clearSearch")}
           onclick={clearSearch}
         >
           <Icon name="x" size={14} />
         </button>
       {:else}
-        <kbd class="kbd" aria-hidden="true" title="Press / to focus search">/</kbd>
+        <kbd class="kbd" aria-hidden="true" title={t("browse.slashHint")}>/</kbd>
       {/if}
     </div>
 
     <div class="select-group">
       <div class="select-wrap">
         <span class="select-icon" aria-hidden="true"><Icon name="filter" size={14} /></span>
-        <select bind:value={source} aria-label="Filter by source">
-          <option value="all">All sources</option>
-          <option value="bmi">Mod Index</option>
+        <select bind:value={source} aria-label={t("browse.sourceFilter")}>
+          <option value="all">{t("browse.allSources")}</option>
+          <option value="bmi">{t("browse.modIndex")}</option>
           <option value="thunderstore">Thunderstore</option>
           <option value="github">GitHub</option>
         </select>
@@ -425,17 +426,17 @@
 
       <div class="select-wrap">
         <span class="select-icon" aria-hidden="true"><Icon name="sort" size={14} /></span>
-        <select value={sort} onchange={onSortChange} aria-label="Sort mods">
-          <option value="updated">Recently updated</option>
-          <option value="name">Name (A–Z)</option>
-          <option value="downloads">Most downloads</option>
+        <select value={sort} onchange={onSortChange} aria-label={t("browse.sort")}>
+          <option value="updated">{t("browse.sortUpdated")}</option>
+          <option value="name">{t("browse.sortName")}</option>
+          <option value="downloads">{t("browse.sortDownloads")}</option>
         </select>
       </div>
     </div>
   </div>
 
   <div class="filter-rows">
-    <div class="views" role="group" aria-label="Quick views">
+    <div class="views" role="group" aria-label={t("browse.quickViews")}>
       <button
         type="button"
         class="chip"
@@ -444,7 +445,7 @@
         onclick={() => selectView("all")}
       >
         <Icon name="spade" size={13} />
-        <span>Everything</span>
+        <span>{t("browse.everything")}</span>
       </button>
       <button
         type="button"
@@ -454,7 +455,7 @@
         onclick={() => selectView("favorites")}
       >
         <Icon name={view === "favorites" ? "star-filled" : "star"} size={14} />
-        <span>Favorites</span>
+        <span>{t("browse.favorites")}</span>
         {#if app.favorites.size}
           <span class="chip-count">{app.favorites.size}</span>
         {/if}
@@ -467,7 +468,7 @@
         onclick={() => selectView("fresh")}
       >
         <Icon name="flame" size={14} />
-        <span>Fresh this week</span>
+        <span>{t("browse.fresh")}</span>
       </button>
       <button
         type="button"
@@ -477,7 +478,7 @@
         onclick={() => selectView("recent")}
       >
         <Icon name="clock" size={14} />
-        <span>Recently updated</span>
+        <span>{t("browse.sortUpdated")}</span>
       </button>
       <button
         type="button"
@@ -487,7 +488,7 @@
         onclick={() => selectView("popular")}
       >
         <Icon name="trending-up" size={14} />
-        <span>Most downloaded</span>
+        <span>{t("browse.popular")}</span>
       </button>
     </div>
 
@@ -506,26 +507,26 @@
   <div class="banner warn stale-index" role="alert">
     <Icon name="alert-triangle" size={16} />
     <span class="stale-copy">
-      <strong>Couldn't refresh the mod list.</strong>
-      Showing the last copy. {app.indexError}
+      <strong>{t("browse.staleTitle")}</strong>
+      {t("browse.staleBody")} {app.indexError}
     </span>
     <button type="button" class="btn gold sm" disabled={app.loadingIndex} onclick={() => app.loadIndex(true, { toast: false })}>
-      Try again
+      {t("browse.tryAgain")}
     </button>
   </div>
 {/if}
 
 {#if app.loadingIndex && !app.index}
-  <div class="grid" aria-busy="true" aria-label="Loading mods">
+  <div class="grid" aria-busy="true" aria-label={t("browse.loading")}>
     <Skeleton variant="card" count={12} />
   </div>
 {:else if app.indexError && !app.index}
   <EmptyState
     icon="alert-circle"
     tone="error"
-    title="Couldn't load the mod list"
+    title={t("browse.loadFailed")}
     description={app.indexError}
-    actionLabel="Try again"
+    actionLabel={t("browse.tryAgain")}
     actionTone="red"
     onaction={() => app.loadIndex(true, { toast: false })}
   />
@@ -533,18 +534,18 @@
   {#if view === "favorites" && !app.favorites.size && !query.trim() && source === "all" && installFilter === "all" && !compatibleOnly && selectedTags.length === 0}
     <EmptyState
       icon="star"
-      title="No favorites yet"
-      description="Click the star on any mod card to save it here for quick access."
-      actionLabel="Browse all mods"
+      title={t("browse.noFavs")}
+      description={t("browse.noFavsBody")}
+      actionLabel={t("browse.browseAll")}
       actionTone="blue"
       onaction={clearFilters}
     />
   {:else}
     <EmptyState
       icon="search"
-      title="No mods match your filters"
-      description="Try adjusting your search keywords or resetting the active filters."
-      actionLabel="Clear filters"
+      title={t("browse.noMatch")}
+      description={t("browse.noMatchBody")}
+      actionLabel={t("filters.clear")}
       actionTone="blue"
       onaction={clearFilters}
     />
@@ -553,15 +554,17 @@
   <div class="results-bar">
     <p class="count">
       {#if hasActiveFilters}
-        Showing <strong>{filtered.length}</strong> of {mods.length} mods
+        {@const parts = t("browse.showing", { total: mods.length }).split("{shown}")}
+        {parts[0]}<strong>{i18n.number(filtered.length)}</strong>{parts[1] ?? ""}
       {:else}
-        <strong>{filtered.length}</strong> mods available
+        {@const parts = t("browse.available", { count: filtered.length }).split("{shown}")}
+        {parts[0]}<strong>{i18n.number(filtered.length)}</strong>{parts[1] ?? ""}
       {/if}
     </p>
     {#if hasActiveFilters}
       <button type="button" class="reset-link" onclick={clearFilters}>
         <Icon name="x" size={13} />
-        <span>Clear filters</span>
+        <span>{t("filters.clear")}</span>
       </button>
     {/if}
   </div>

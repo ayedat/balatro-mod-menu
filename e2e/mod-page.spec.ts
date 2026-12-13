@@ -36,6 +36,6 @@ test("install from the mod page pulls in dependencies", async ({ app }) => {
 
 test("favorite button on the mod page toggles", async ({ app }) => {
   const dialog = await openModPage(app, "Sample Jokers");
-  await dialog.getByRole("button", { name: /favorites/i }).click();
+  await dialog.getByRole("button", { name: /^favorite /i }).click();
   await expect(dialog.getByRole("button", { name: /remove .*favorites/i })).toBeVisible();
 });

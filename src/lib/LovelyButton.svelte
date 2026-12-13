@@ -2,6 +2,7 @@
   // Always-visible lovely status in the top bar. One click installs or updates.
   import Icon from "./Icon.svelte";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
 
   interface Props {
     onmanage: () => void;
@@ -21,14 +22,14 @@
     disabled={app.lovelyBusy}
     aria-busy={app.lovelyBusy}
     onclick={() => app.installLovely()}
-    title="Mods need Lovely to load — click to install"
+    title={t("lovelyBtn.installTitle")}
   >
     {#if app.lovelyBusy}
       <span class="spinner" aria-hidden="true"></span>
-      <span>Installing...</span>
+      <span>{t("common.installing")}</span>
     {:else}
       <Icon name="zap" size={14} />
-      <span>{quiet ? "Lovely needed" : "Install Lovely"}</span>
+      <span>{quiet ? t("lovelyBtn.needed") : t("lovelyBtn.install")}</span>
     {/if}
   </button>
 {:else if app.lovely === "update"}
@@ -39,14 +40,14 @@
     disabled={app.lovelyBusy}
     aria-busy={app.lovelyBusy}
     onclick={() => app.installLovely()}
-    title="Update Lovely ({v} → {app.lovelyLatest})"
+    title={t("lovelyBtn.updateTitle", { from: v ?? "?", to: app.lovelyLatest ?? "?" })}
   >
     {#if app.lovelyBusy}
       <span class="spinner" aria-hidden="true"></span>
-      <span>Updating...</span>
+      <span>{t("common.updating")}</span>
     {:else}
       <Icon name="zap" size={14} />
-      <span>Update Lovely</span>
+      <span>{t("lovelyBtn.update")}</span>
     {/if}
   </button>
 {:else if app.lovely === "ok"}
@@ -54,8 +55,8 @@
     type="button"
     class="btn ghost sm ok"
     onclick={onmanage}
-    aria-label="Lovely {v ?? ''} is installed. Manage in Settings"
-    title="Lovely{v ? ` ${v}` : ''} is installed — click to manage"
+    aria-label={t("lovelyBtn.okAria", { version: v ?? "" })}
+    title={t("lovelyBtn.okTitle", { version: v ?? "" })}
   >
     <Icon name="check-circle" size={14} />
     <span>Lovely</span>
