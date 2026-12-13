@@ -545,7 +545,7 @@ fn cond_src(c: &Condition, odds: Option<usize>, seed_prefix: &str) -> String {
             let i = odds.unwrap_or(1);
             let seed = lua_quote(&format!("{seed_prefix}_{i}"));
             format!(
-                "pseudorandom({seed}) < G.GAME.probabilities.normal / card.ability.extra.odds_{i}"
+                "SMODS.pseudorandom_probability(card, {seed}, 1, card.ability.extra.odds_{i})"
             )
         }
     }
@@ -903,7 +903,7 @@ fn loc_var_exprs(j: &CustomJoker) -> Vec<String> {
     if rest.is_empty() {
         return Vec::new();
     }
-    let mut out = vec!["G.GAME.probabilities.normal or 1".to_string()];
+    let mut out = vec!["(G.GAME and G.GAME.probabilities.normal or 1)".to_string()];
     out.append(&mut rest);
     out
 }

@@ -317,7 +317,11 @@ fn emit_can_use(buf: &mut Buf, c: &CustomConsumable) {
                 2,
                 "local croom = (G.consumeables and G.consumeables.config and G.consumeables.cards and (G.consumeables.config.card_limit - #G.consumeables.cards)) or 0",
             );
-            buf.line(2, "if croom < 1 then return false end");
+            // Like The Emperor: using a card from the consumable row frees its slot.
+            buf.line(
+                2,
+                "if croom < 1 and not (card.area and card.area == G.consumeables) then return false end",
+            );
         }
     }
     buf.line(2, "return true");
@@ -363,6 +367,10 @@ fn emit_use(buf: &mut Buf, m: &CreatorMod, c: &CustomConsumable) {
             buf.line(6, "c:flip()");
             buf.line(5, "end");
             buf.line(4, "end");
+        });
+        // Vanilla Tarots deselect the hand when they finish.
+        emit_event(buf, "0.2", |buf| {
+            buf.line(4, "if G.hand then G.hand:unhighlight_all() end");
         });
     }
     buf.line(1, "end,");
@@ -415,14 +423,19 @@ fn emit_action(buf: &mut Buf, indent: usize, m: &CreatorMod, action: &Action, se
             }
             EditionTarget::RandomJoker => {
                 buf.line(indent, "do");
-                buf.line(
-                    indent + 1,
-                    "if G.jokers and G.jokers.cards and #G.jokers.cards > 0 then",
-                );
+                // Like Wheel of Fortune: only jokers with no edition, so a
+                // Negative joker is never overwritten (that loses a slot).
+                buf.line(indent + 1, "local pool = {}");
+                buf.line(indent + 1, "if G.jokers and G.jokers.cards then");
+                buf.line(indent + 2, "for _, v in ipairs(G.jokers.cards) do");
+                buf.line(indent + 3, "if not v.edition then pool[#pool + 1] = v end");
+                buf.line(indent + 2, "end");
+                buf.line(indent + 1, "end");
+                buf.line(indent + 1, "if #pool > 0 then");
                 buf.line(
                     indent + 2,
                     &format!(
-                        "local j = pseudorandom_element(G.jokers.cards, pseudoseed({}))",
+                        "local j = pseudorandom_element(pool, pseudoseed({}))",
                         lua_quote(&format!("{seed}_edition"))
                     ),
                 );
@@ -458,6 +471,7 @@ fn emit_action(buf: &mut Buf, indent: usize, m: &CreatorMod, action: &Action, se
                 buf.line(at + 2, "G.hand:emplace(copy)");
                 buf.line(at + 1, "end");
                 buf.line(at + 1, "copy:start_materialize()");
+                buf.line(at + 1, "playing_card_joker_effects({ copy })");
                 buf.line(at, "end");
             });
             buf.line(indent, "end");
@@ -478,13 +492,7 @@ fn emit_action(buf: &mut Buf, indent: usize, m: &CreatorMod, action: &Action, se
         }
         Action::LevelUpHand { hand, levels } => match hand {
             LevelHand::Hand(h) => {
-                buf.line(
-                    indent,
-                    &format!(
-                        "level_up_hand(card, {}, nil, {levels})",
-                        lua_quote(h.as_str())
-                    ),
-                );
+                emit_level_up(buf, indent, &lua_quote(h.as_str()), *levels);
             }
             LevelHand::MostPlayed(_) => {
                 buf.line(indent, "do");
@@ -500,10 +508,7 @@ fn emit_action(buf: &mut Buf, indent: usize, m: &CreatorMod, action: &Action, se
                 buf.line(indent + 3, "end");
                 buf.line(indent + 2, "end");
                 buf.line(indent + 1, "end");
-                buf.line(
-                    indent + 1,
-                    &format!("level_up_hand(card, best, nil, {levels})"),
-                );
+                emit_level_up(buf, indent + 1, "best", *levels);
                 buf.line(indent, "end");
             }
         },
@@ -534,6 +539,27 @@ fn emit_action(buf: &mut Buf, indent: usize, m: &CreatorMod, action: &Action, se
             buf.line(indent, "end");
         }
     }
+}
+
+/// `level_up_hand` for `hand` (a Lua expression). Steamodded before
+/// `1.0.0-beta-1221a` left the hand name blank and the chips/mult on screen
+/// unless the caller wrapped it in `update_hand_text`, like vanilla planets.
+fn emit_level_up(buf: &mut Buf, indent: usize, hand: &str, levels: u32) {
+    buf.line(indent, "if SMODS.upgrade_poker_hands then");
+    buf.line(indent + 1, &format!("level_up_hand(card, {hand}, nil, {levels})"));
+    buf.line(indent, "else");
+    buf.line(
+        indent + 1,
+        &format!(
+            "update_hand_text({{ sound = \"button\", volume = 0.7, pitch = 0.8, delay = 0.3 }}, {{ handname = localize({hand}, \"poker_hands\"), chips = G.GAME.hands[{hand}].chips, mult = G.GAME.hands[{hand}].mult, level = G.GAME.hands[{hand}].level }})"
+        ),
+    );
+    buf.line(indent + 1, &format!("level_up_hand(card, {hand}, nil, {levels})"));
+    buf.line(
+        indent + 1,
+        "update_hand_text({ sound = \"button\", volume = 0.7, pitch = 1.1, delay = 0 }, { mult = 0, chips = 0, handname = \"\", level = \"\" })",
+    );
+    buf.line(indent, "end");
 }
 
 fn emit_for_selected(buf: &mut Buf, indent: usize, body: impl FnOnce(&mut Buf, usize)) {

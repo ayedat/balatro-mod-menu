@@ -127,6 +127,20 @@ fn create_tmp_dir(dir: &Path) -> std::io::Result<()> {
     Err(last.unwrap_or_else(|| std::io::Error::other("could not create temp folder")))
 }
 
+/// `File::create` for a file directly under `.mm-tmp`, with the same retry.
+fn create_tmp_file(path: &Path) -> std::io::Result<std::fs::File> {
+    for _ in 0..8 {
+        if let Some(parent) = path.parent() {
+            create_tmp_dir(parent)?;
+        }
+        match std::fs::File::create(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => return other,
+        }
+    }
+    std::fs::File::create(path)
+}
+
 fn cleanup_empty_tmp_root(mods_dir: &Path) {
     // Non-recursive remove_dir succeeds only when no other concurrent install uses .mm-tmp.
     let _ = std::fs::remove_dir(mods_dir.join(".mm-tmp"));
@@ -256,7 +270,7 @@ pub async fn download_to_file(client: &reqwest::Client, url: &str, dest: &Path) 
     let dest_owned = dest.to_path_buf();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
     let writer = tokio::task::spawn_blocking(move || -> Result<u64> {
-        let file = std::fs::File::create(&dest_owned)?;
+        let file = create_tmp_file(&dest_owned)?;
         let mut out = BufWriter::with_capacity(IO_BUF_SIZE, file);
         let mut total: u64 = 0;
         while let Some(chunk) = rx.blocking_recv() {

@@ -15,8 +15,17 @@
 //!   `context.blueprint` (set when Blueprint copies `calculate`). Copying is
 //!   already gated by `blueprint_compat`, so generated checks do not also
 //!   reject `context.blueprint`.
-//! - Manifest dependency `Steamodded (>=1.0.0~BETA)` still matches current
-//!   26.x releases (`26.1002.0` > `1.0.0~BETA`). Docs: docs.smods.dev Mod Metadata.
+//! - Manifest dependency is `Steamodded (>=1.0.0~BETA-0711a)`. Checked by tag
+//!   on 2026-12-12: `SMODS.destroy_cards` first ships in `1.0.0-beta-0530b`,
+//!   `SMODS.pseudorandom_probability` in `1.0.0-beta-0711a`, so a plain
+//!   `>=1.0.0~BETA` let older Steamodded load the mod and crash on use.
+//!   26.x releases still match (`26.1002.0` > `1.0.0~BETA-0711a`).
+//! - Chance rolls use `SMODS.pseudorandom_probability(card, seed, 1, odds)` so
+//!   Oops! All 6s and other mods' `mod_probability` hooks apply.
+//! - Before `1.0.0-beta-1221a` (no `SMODS.upgrade_poker_hands`),
+//!   `level_up_hand` did not set the hand name in the hand text box; callers
+//!   wrapped it in `update_hand_text`. Generated code does that only on old
+//!   Steamodded.
 //!
 //! v2 names were checked against Steamodded `main` on 2026-12-11
 //! (`src/game_object.lua`, `src/utils.lua`):
@@ -176,7 +185,7 @@ use crate::{Error, Result};
 
 const MARKER_FILE: &str = ".bmm-creator.json";
 /// Same string the spec shows. See the module docs for the version check.
-pub const STEAMODDED_DEPENDENCY: &str = "Steamodded (>=1.0.0~BETA)";
+pub const STEAMODDED_DEPENDENCY: &str = "Steamodded (>=1.0.0~BETA-0711a)";
 const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 /// Vanilla boss-chip animation length. `SMODS.Atlas.frames`.
@@ -3236,7 +3245,7 @@ impl Store {
         if !project.is_file() {
             return Err(Error::msg("no creator mod with that id"));
         }
-        let current = sha256_hex(&std::fs::read(&project)?);
+        let current = project_hash(&std::fs::read(&project)?);
         let Some(dir) = mods_dir else {
             return Ok(CreatorStatus {
                 installed: false,
@@ -3479,7 +3488,7 @@ fn render_files(
     let generated = generate_ship(&with_exts, export)?;
     let marker = serde_json::to_vec_pretty(&CreatorMarker {
         id: m.id.clone(),
-        hash: sha256_hex(project),
+        hash: project_hash(project),
     })?;
     let mut files = vec![
         (
@@ -3642,6 +3651,18 @@ fn push_art(files: &mut Vec<(String, Vec<u8>)>, art: &Path, item: ShippedArt<'_>
     files.push((format!("assets/1x/{file_prefix}_{key}.png"), b1));
     files.push((format!("assets/2x/{file_prefix}_{key}.png"), b2));
     Ok(())
+}
+
+/// Bump when the generated Lua changes, so mods installed by an older app
+/// show as "outdated" and a reinstall picks up the fixes.
+const GENERATOR_VERSION: u32 = 2;
+
+/// What an installed mod's marker records. Old markers (plain project hash)
+/// never match, which is what we want: they predate this generator.
+fn project_hash(project: &[u8]) -> String {
+    let mut data = format!("bmm-creator-gen-{GENERATOR_VERSION}\n").into_bytes();
+    data.extend_from_slice(project);
+    sha256_hex(&data)
 }
 
 fn read_marker(dir: &Path) -> Option<CreatorMarker> {
@@ -4053,9 +4074,9 @@ mod tests {
         assert!(lua.contains("#context.full_hand <= 3"));
         assert!(lua.contains("#context.full_hand >= 4"));
         assert!(lua.contains("G.GAME.current_round.discards_left == 0"));
-        assert!(lua.contains("pseudorandom("));
-        assert!(lua.contains("G.GAME.probabilities.normal / card.ability.extra.odds_1"));
-        assert!(lua.contains("G.GAME.probabilities.normal or 1"));
+        assert!(lua.contains("SMODS.pseudorandom_probability(card, \""));
+        assert!(lua.contains("_1\", 1, card.ability.extra.odds_1)"));
+        assert!(lua.contains("(G.GAME and G.GAME.probabilities.normal or 1)"));
         assert!(lua.contains("odds_1 = 4"));
         assert!(lua.contains("key = \"j_lucky_fan\""));
         assert!(lua.contains("path = \"j_lucky_fan.png\""));
@@ -4124,6 +4145,9 @@ local J
 SMODS = { Atlas = function(t) end, Joker = function(t) J = t end }
 G = { play = "play", hand = "hand", GAME = { probabilities = { normal = 1 }, current_round = { discards_left = 0 } } }
 function pseudorandom(s) return 0.01 end
+function SMODS.pseudorandom_probability(_, seed, num, den)
+  return pseudorandom(seed) < G.GAME.probabilities.normal * num / den
+end
 dofile(arg[1])
 local card = { ability = { extra = J.config.extra } }
 local function pc(suit, id, face)
@@ -4753,7 +4777,7 @@ p("unrelated", J.calculate(J, card, { before = true }))
         assert!(lua.contains("card.ability.extra.s_mult = card.ability.extra.s_mult + 2"));
         assert!(lua.contains("card.ability.extra.s_mult = 4"));
         assert!(lua.contains(
-            "G.GAME.probabilities.normal or 1, card.ability.extra.s_chips, card.ability.extra.s_mult, card.ability.extra.s_xmult, card.ability.extra.s_dollars"
+            "(G.GAME and G.GAME.probabilities.normal or 1), card.ability.extra.s_chips, card.ability.extra.s_mult, card.ability.extra.s_xmult, card.ability.extra.s_dollars"
         ));
         assert!(lua.contains("{C:inactive}(Currently {C:mult}+#3#{C:inactive} Mult)"));
         assert!(lua.contains("This Joker gains {C:mult}+2{} Mult"));
@@ -5006,6 +5030,10 @@ call("xskip", { joker_main = true, blueprint = 1 })
             "ease_dollars:20",
             "level_up_hand:Flush:2",
             "level_up_hand:Flush:1",
+            "update_hand_text:Flush",
+            "update_hand_text:",
+            "playing_card_added:1",
+            "unhighlight",
             "add_card:Joker:myjokers_kit",
             "joker_edition:holo:true",
             "joker_juice",
@@ -5055,6 +5083,12 @@ function ease_dollars(n) print("ease_dollars:" .. tostring(n)) end
 function level_up_hand(_, hand, _, amount)
   print("level_up_hand:" .. tostring(hand) .. ":" .. tostring(amount))
 end
+function update_hand_text(_, vals)
+  print("update_hand_text:" .. tostring(vals.handname))
+end
+function playing_card_joker_effects(cards)
+  print("playing_card_added:" .. tostring(#cards))
+end
 function copy_card(_, _, _, id)
   print("copy_card:" .. tostring(id))
   return {
@@ -5092,6 +5126,7 @@ G = {
   hand = {
     highlighted = {},
     emplace = function() print("emplace") end,
+    unhighlight_all = function() print("unhighlight") end,
   },
   deck = { config = { card_limit = 52 } },
   playing_cards = {},
