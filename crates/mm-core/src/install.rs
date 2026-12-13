@@ -103,6 +103,33 @@ fn unique_tmp_path(mods_dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
     ))
 }
 
+/// `create_dir_all` for paths under `.mm-tmp`. Another install finishing at
+/// the same moment can remove an empty `.mm-tmp` between the parent and child
+/// `mkdir`, which shows up as NotFound; trying again recreates the parent.
+fn create_tmp_dir(path: &Path) -> std::io::Result<()> {
+    for _ in 0..8 {
+        match std::fs::create_dir_all(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => return other,
+        }
+    }
+    std::fs::create_dir_all(path)
+}
+
+/// `File::create` for a file directly under `.mm-tmp`, with the same retry.
+fn create_tmp_file(path: &Path) -> std::io::Result<std::fs::File> {
+    for _ in 0..8 {
+        if let Some(parent) = path.parent() {
+            create_tmp_dir(parent)?;
+        }
+        match std::fs::File::create(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => return other,
+        }
+    }
+    std::fs::File::create(path)
+}
+
 fn cleanup_empty_tmp_root(mods_dir: &Path) {
     // Non-recursive remove_dir succeeds only when no other concurrent install uses .mm-tmp.
     let _ = std::fs::remove_dir(mods_dir.join(".mm-tmp"));
@@ -232,7 +259,7 @@ pub async fn download_to_file(client: &reqwest::Client, url: &str, dest: &Path) 
     let dest_owned = dest.to_path_buf();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
     let writer = tokio::task::spawn_blocking(move || -> Result<u64> {
-        let file = std::fs::File::create(&dest_owned)?;
+        let file = create_tmp_file(&dest_owned)?;
         let mut out = BufWriter::with_capacity(IO_BUF_SIZE, file);
         let mut total: u64 = 0;
         while let Some(chunk) = rx.blocking_recv() {
@@ -475,7 +502,7 @@ fn install_zip_from_reader<R: Read + Seek>(
     std::fs::create_dir_all(mods_dir.join(".mm-tmp"))?;
     let tmp = unique_tmp_path(mods_dir, "extract-", "");
     let backup = unique_tmp_path(mods_dir, "bak-", "");
-    std::fs::create_dir_all(&tmp)?;
+    create_tmp_dir(&tmp)?;
     let result = (|| {
         extract_zip_reader(reader, &tmp)?;
         let root = mod_root(&tmp)?;
