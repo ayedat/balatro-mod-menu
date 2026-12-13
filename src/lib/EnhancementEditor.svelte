@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import ArtEditor from "./ArtEditor.svelte";
   import DescriptionField from "./DescriptionField.svelte";
   import EditorFrame from "./EditorFrame.svelte";
@@ -36,21 +37,21 @@
   }
 </script>
 
-<EditorFrame title={card.name || "Enhancement"} backLabel="Enhancements" {onback} {onremove}>
+<EditorFrame title={card.name || t("cr.kind.enhancement")} backLabel={t("cr.creatorMod.enhancements")} {onback} {onremove}>
   {#snippet preview()}
     <EnhancementCard {card} {artUrl} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={card.name} aria-invalid={err("name") ? true : undefined} oninput={(e) => { card.name = e.currentTarget.value; touch(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={card.key}
           spellcheck="false"
@@ -63,21 +64,21 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across this mod's items.</span>
+        <span class="hint">{t("cr.blind.uniqueAcrossThisModS")}</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Shop weight (0 to 10)</span>
+        <span class="field-label">{t("cr.enhancement.shopWeight0To10")}</span>
         <input type="number" min="0" max="10" step="0.1" value={card.weight} oninput={(e) => { card.weight = Number(e.currentTarget.value) || 0; touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">Destroyed 1 in N (blank = never)</span>
+        <span class="field-label">{t("cr.enhancement.destroyed1InNBlank")}</span>
         <input
           type="number"
           min="2"
           max="1000"
           step="1"
-          placeholder="Never"
+          placeholder={t("cr.enhancement.never")}
           value={card.destroy_chance ?? ""}
           oninput={(e) => {
             const raw = e.currentTarget.value.trim();
@@ -88,24 +89,24 @@
       </label>
     </div>
     <div class="checks">
-      <label><input type="checkbox" checked={card.replace_base} onchange={(e) => { card.replace_base = e.currentTarget.checked; touch(); }} /> Replace the base card</label>
-      <label><input type="checkbox" checked={card.no_rank} onchange={(e) => { card.no_rank = e.currentTarget.checked; touch(); }} /> No rank</label>
-      <label><input type="checkbox" checked={card.no_suit} onchange={(e) => { card.no_suit = e.currentTarget.checked; touch(); }} /> No suit</label>
-      <label><input type="checkbox" checked={card.always_scores} onchange={(e) => { card.always_scores = e.currentTarget.checked; touch(); }} /> Always scores</label>
+      <label><input type="checkbox" checked={card.replace_base} onchange={(e) => { card.replace_base = e.currentTarget.checked; touch(); }} /> {t("cr.enhancement.replaceTheBaseCard")}</label>
+      <label><input type="checkbox" checked={card.no_rank} onchange={(e) => { card.no_rank = e.currentTarget.checked; touch(); }} /> {t("cr.enhancement.noRank")}</label>
+      <label><input type="checkbox" checked={card.no_suit} onchange={(e) => { card.no_suit = e.currentTarget.checked; touch(); }} /> {t("cr.enhancement.noSuit")}</label>
+      <label><input type="checkbox" checked={card.always_scores} onchange={(e) => { card.always_scores = e.currentTarget.checked; touch(); }} /> {t("cr.enhancement.alwaysScores")}</label>
     </div>
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Art</h3>
-    <p class="hint">Drawn over the playing card, {size.px}×{size.py}.</p>
+    <h3 class="section-title">{t("cr.blind.art")}</h3>
+    <p class="hint">{t("cr.enhancement.drawnOverThePlayingCard", { px: size.px, py: size.py })}</p>
     <ArtEditor {modId} item={card} {artUrl} px={size.px} py={size.py} {onart} {ondirty} {onsave} />
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Effects</h3>
-    <EffectList label="When this card scores" effects={card.scored} allowed={["chips", "mult", "xmult", "dollars"]} onchange={(effects) => { card.scored = effects; touch(); }} />
-    <EffectList label="While held in hand" effects={card.held} allowed={["mult", "xmult", "dollars"]} onchange={(effects) => { card.held = effects; touch(); }} />
-    <p class="hint">Held dollars are paid at the end of the round. Held mult and X mult apply while the card stays in hand.</p>
+    <h3 class="section-title">{t("cr.enhancement.effects")}</h3>
+    <EffectList label={t("cr.enhancement.whenThisCardScores")} effects={card.scored} allowed={["chips", "mult", "xmult", "dollars"]} onchange={(effects) => { card.scored = effects; touch(); }} />
+    <EffectList label={t("cr.enhancement.whileHeldInHand")} effects={card.held} allowed={["mult", "xmult", "dollars"]} onchange={(effects) => { card.held = effects; touch(); }} />
+    <p class="hint">{t("cr.enhancement.heldDollarsArePaidAt")}</p>
   </section>
 
   <DescriptionField
@@ -113,7 +114,7 @@
     {lines}
     description={card.description}
     error={err("description")}
-    emptyHint="Add an effect and the description will show up here."
+    emptyHint={t("cr.joker.addAnEffectAndThe")}
     onauto={(on) => {
       card.description_auto = on;
       if (on) card.description = describeEnhancement(card);

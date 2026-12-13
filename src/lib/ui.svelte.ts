@@ -22,6 +22,12 @@ function write(key: string, value: string | null) {
 class Ui {
   welcomeOpen = $state(false);
   shortcutsOpen = $state(false);
+  /** Set by the crash helper: show the Installed tab with the health check open. */
+  healthRequested = $state(false);
+
+  requestHealthCheck() {
+    this.healthRequested = true;
+  }
 
   get welcomeDone(): boolean {
     return !!read(WELCOME_KEY);

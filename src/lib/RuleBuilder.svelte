@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { conditionLabel, effectLabel, handLabel, statLabel, suitLabel, triggerLabel } from "./creatorLabels";
   import {
     CONDITION_LABEL,
     EFFECT_LABEL,
@@ -126,33 +128,33 @@
 
 <div class="rules">
   {#if rules.length === 0}
-    <p class="hint">Add a rule to say when this joker does something.</p>
+    <p class="hint">{t("cr.rule.addARuleToSay")}</p>
   {/if}
 
   {#each rules as rule, ri (ri)}
     {@const spec = triggerSpec(rule.trigger)}
     <article class="rule">
       <div class="sentence">
-        <span class="word">When</span>
+        <span class="word">{t("cr.rule.when")}</span>
         <select
-          aria-label="When this rule happens"
+          aria-label={t("cr.rule.whenThisRuleHappens")}
           value={rule.trigger}
           onchange={(e) => setTrigger(ri, e.currentTarget.value as Trigger)}
         >
           {#each TRIGGERS as trigger (trigger.id)}
-            <option value={trigger.id}>{trigger.when}</option>
+            <option value={trigger.id}>{triggerLabel(trigger)}</option>
           {/each}
         </select>
 
-        <span class="word">if</span>
+        <span class="word">{t("cr.rule.if")}</span>
         {#if rule.conditions.length === 0}
-          <span class="quiet">always</span>
+          <span class="quiet">{t("cr.rule.always")}</span>
         {/if}
         {#each rule.conditions as condition, ci (ci)}
           <span class="chip-row">
             {#if condition.kind === "hand_type"}
               <select
-                aria-label="Hand match"
+                aria-label={t("cr.rule.handMatch")}
                 value={condition.mode}
                 onchange={(e) =>
                   patchCondition(ri, ci, {
@@ -161,11 +163,11 @@
                     mode: e.currentTarget.value === "is" ? "is" : "contains",
                   })}
               >
-                <option value="contains">contains</option>
-                <option value="is">is</option>
+                <option value="contains">{t("cr.rule.contains")}</option>
+                <option value="is">{t("cr.rule.is")}</option>
               </select>
               <select
-                aria-label="Poker hand"
+                aria-label={t("cr.rule.pokerHand")}
                 value={condition.hand}
                 onchange={(e) =>
                   patchCondition(ri, ci, {
@@ -175,13 +177,13 @@
                   })}
               >
                 {#each POKER_HANDS as hand (hand)}
-                  <option value={hand}>{hand}</option>
+                  <option value={hand}>{handLabel(hand)}</option>
                 {/each}
               </select>
             {:else if condition.kind === "card_suit"}
-              <span class="quiet">suit</span>
+              <span class="quiet">{t("cr.rule.suit")}</span>
               <select
-                aria-label="Suit"
+                aria-label={t("cr.action.suit")}
                 value={condition.suit}
                 onchange={(e) =>
                   patchCondition(ri, ci, {
@@ -190,11 +192,11 @@
                   })}
               >
                 {#each SUITS as suit (suit)}
-                  <option value={suit}>{suit}</option>
+                  <option value={suit}>{suitLabel(suit)}</option>
                 {/each}
               </select>
             {:else if condition.kind === "card_rank"}
-              <span class="ranks" role="group" aria-label="Ranks">
+              <span class="ranks" role="group" aria-label={t("cr.rule.ranks")}>
                 {#each RANKS as rank (rank)}
                   <button
                     type="button"
@@ -208,10 +210,10 @@
                 {/each}
               </span>
             {:else if condition.kind === "card_face"}
-              <span class="quiet">it is a face card</span>
+              <span class="quiet">{t("cr.rule.itIsAFaceCard")}</span>
             {:else if condition.kind === "hand_size"}
               <select
-                aria-label="How many cards were played"
+                aria-label={t("cr.rule.howManyCardsWerePlayed")}
                 value={condition.op}
                 onchange={(e) =>
                   patchCondition(ri, ci, {
@@ -220,8 +222,8 @@
                     n: condition.n,
                   })}
               >
-                <option value="lte">at most</option>
-                <option value="gte">at least</option>
+                <option value="lte">{t("cr.rule.atMost")}</option>
+                <option value="gte">{t("cr.rule.atLeast")}</option>
               </select>
               <input
                 class="tiny"
@@ -229,7 +231,7 @@
                 min="1"
                 max="5"
                 step="1"
-                aria-label="Number of cards played"
+                aria-label={t("cr.rule.numberOfCardsPlayed")}
                 value={condition.n}
                 oninput={(e) =>
                   patchCondition(ri, ci, {
@@ -238,18 +240,18 @@
                     n: Math.round(readNumber(e.currentTarget.value, condition.n)),
                   })}
               />
-              <span class="quiet">cards played</span>
+              <span class="quiet">{t("cr.rule.cardsPlayed")}</span>
             {:else if condition.kind === "no_discards_left"}
-              <span class="quiet">no discards are left</span>
+              <span class="quiet">{t("cr.rule.noDiscardsAreLeft")}</span>
             {:else if condition.kind === "chance"}
-              <span class="quiet">1 in</span>
+              <span class="quiet">{t("cr.rule.1In")}</span>
               <input
                 class="tiny"
                 type="number"
                 min="2"
                 max="1000"
                 step="1"
-                aria-label="Chance denominator"
+                aria-label={t("cr.rule.chanceDenominator")}
                 value={condition.one_in}
                 oninput={(e) =>
                   patchCondition(ri, ci, {
@@ -261,7 +263,7 @@
             <button
               type="button"
               class="btn ghost sm icon-only"
-              aria-label="Remove {CONDITION_LABEL[condition.kind]} condition"
+              aria-label={t("cr.rule.removeCondition", { name: conditionLabel(condition.kind) })}
               onclick={() => removeCondition(ri, ci)}
             >
               ×
@@ -270,7 +272,7 @@
         {/each}
         <select
           class="adder"
-          aria-label="Add a condition"
+          aria-label={t("cr.rule.addACondition")}
           value=""
           onchange={(e) => {
             const kind = e.currentTarget.value as ConditionKind;
@@ -278,33 +280,33 @@
             addCondition(ri, kind);
           }}
         >
-          <option value="">Add condition</option>
+          <option value="">{t("cr.rule.addCondition")}</option>
           {#each spec.conditions as kind (kind)}
-            <option value={kind}>{CONDITION_LABEL[kind]}</option>
+            <option value={kind}>{conditionLabel(kind)}</option>
           {/each}
         </select>
 
-        <span class="word">give</span>
+        <span class="word">{t("cr.effect.give")}</span>
         {#each rule.effects as effect, ei (ei)}
           <span class="chip-row">
             <select
-              aria-label="Effect"
+              aria-label={t("cr.rule.effect")}
               value={effect.kind}
               onchange={(e) => setEffectKind(ri, ei, e.currentTarget.value as EffectKind)}
             >
               {#each spec.effects as kind (kind)}
-                <option value={kind}>{EFFECT_LABEL[kind]}</option>
+                <option value={kind}>{effectLabel(kind)}</option>
               {/each}
             </select>
             {#if effect.kind === "grow" || effect.kind === "reset" || effect.kind === "give_stored"}
               {@const stats = effect.kind === "give_stored" ? effectStats(rule.trigger, effect.kind) : STATS}
               <select
-                aria-label="Counter"
+                aria-label={t("cr.rule.counter")}
                 value={effect.stat}
                 onchange={(e) => setEffectStat(ri, ei, e.currentTarget.value as Stat)}
               >
                 {#each stats as stat (stat)}
-                  <option value={stat}>{STAT_LABEL[stat]}</option>
+                  <option value={stat}>{statLabel(stat)}</option>
                 {/each}
               </select>
             {/if}
@@ -312,7 +314,7 @@
               <input
                 class="tiny"
                 type="number"
-                aria-label="Amount"
+                aria-label={t("cr.effect.amount")}
                 min={effect.kind === "repetitions" ? 1 : effect.kind === "xmult" ? 0.1 : undefined}
                 max={effect.kind === "repetitions" ? 10 : undefined}
                 step={effect.kind === "xmult" || effect.kind === "grow" ? 0.05 : 1}
@@ -327,7 +329,7 @@
             <button
               type="button"
               class="btn ghost sm icon-only"
-              aria-label="Remove {EFFECT_LABEL[effect.kind]} effect"
+              aria-label={t("cr.rule.removeEffect", { name: effectLabel(effect.kind) })}
               onclick={() => removeEffect(ri, ei)}
             >
               ×
@@ -336,7 +338,7 @@
         {/each}
         <select
           class="adder"
-          aria-label="Add an effect"
+          aria-label={t("cr.rule.addAnEffect")}
           value=""
           onchange={(e) => {
             const kind = e.currentTarget.value as EffectKind;
@@ -344,20 +346,20 @@
             addEffect(ri, kind);
           }}
         >
-          <option value="">Add effect</option>
+          <option value="">{t("cr.effect.addEffect")}</option>
           {#each spec.effects as kind (kind)}
-            <option value={kind}>{EFFECT_LABEL[kind]}</option>
+            <option value={kind}>{effectLabel(kind)}</option>
           {/each}
         </select>
       </div>
       <button type="button" class="btn danger sm" onclick={() => update((next) => next.splice(ri, 1))}>
-        Remove rule
+        {t("cr.rule.removeRule")}
       </button>
     </article>
   {/each}
 
   <button type="button" class="btn ghost" onclick={() => onchange([...structuredClone($state.snapshot(rules)) as Rule[], emptyRule()])}>
-    Add rule
+    {t("cr.rule.addRule")}
   </button>
 </div>
 

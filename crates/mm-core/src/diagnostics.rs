@@ -182,6 +182,7 @@ fn diagnose_inner(
     check_steamodded(&mods, index, &mut issues);
     check_dependencies(&mods, index, &mut issues);
     check_conflicts(&mods, &mut issues);
+    check_clashes(&mods, &mut issues);
     check_duplicate_ids(&mods, &mut issues);
     check_folders_and_manifests(&mods, &mut issues);
     check_outdated(&mods, &mut issues);
@@ -859,6 +860,52 @@ fn check_conflicts(mods: &[ModInfo<'_>], issues: &mut Vec<DiagnosticIssue>) {
                 });
             }
         }
+    }
+}
+
+/// Undeclared conflicts found by looking at what the mods change (see [`crate::clash`]).
+fn check_clashes(mods: &[ModInfo<'_>], issues: &mut Vec<DiagnosticIssue>) {
+    let installed: Vec<InstalledMod> = mods
+        .iter()
+        .filter(|m| m.installed.enabled && !m.is_smods)
+        .map(|m| m.installed.clone())
+        .collect();
+    for c in crate::clash::find_clashes(&installed) {
+        let declared = [format!("conflict:{}:{}", c.a, c.b), format!("conflict:{}:{}", c.b, c.a)];
+        if issues.iter().any(|i| declared.contains(&i.id)) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (
+            mods.iter().find(|m| m.installed.folder == c.a),
+            mods.iter().find(|m| m.installed.folder == c.b),
+        ) else {
+            continue;
+        };
+        let (title, detail) = match &c.kind {
+            crate::clash::ClashKind::Patch { file } => (
+                format!("{} and {} change the same code", a.title, b.title),
+                format!(
+                    "both replace the same lines of {file}. lovely applies one and skips the other, so part of one mod won't work. turn one off if something seems broken."
+                ),
+            ),
+            crate::clash::ClashKind::Art { atlas } => (
+                format!("{} and {} replace the same art", a.title, b.title),
+                format!("both swap out the {atlas} sprite sheet, so only one of them will show. turn one off to pick."),
+            ),
+        };
+        issues.push(DiagnosticIssue {
+            id: format!("clash:{}:{}", c.a, c.b),
+            severity: Severity::Warning,
+            kind: IssueKind::Conflict,
+            title,
+            detail,
+            mod_folder: Some(a.installed.folder.clone()),
+            mod_title: Some(a.title.clone()),
+            fix: Some(FixAction::DisableMod {
+                folder: b.installed.folder.clone(),
+                title: b.title.clone(),
+            }),
+        });
     }
 }
 

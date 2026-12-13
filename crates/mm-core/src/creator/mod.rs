@@ -195,6 +195,7 @@ mod blind;
 mod booster;
 mod card_type;
 mod challenge;
+mod code;
 mod consumable;
 mod deck;
 mod edition;
@@ -210,12 +211,16 @@ mod seal;
 mod sound;
 mod suit;
 mod tag;
+mod testrun;
 mod texture;
 mod voucher;
 
 pub use texture::{AtlasInfo, atlas_image, list_atlases};
 
+pub(crate) use code::rename_prefix;
+pub use code::{CodeSlot, ItemCode, ItemLua, LuaProblem, check_lua, item_lua};
 pub use lua::lua_quote;
+pub use testrun::{TEST_MOD_FOLDER, TestPlan, remove_test_mod};
 
 // ---------------------------------------------------------------------------
 // Model
@@ -279,6 +284,9 @@ pub struct CreatorMod {
     /// Patches painted onto vanilla atlases. Missing on older projects.
     #[serde(default)]
     pub textures: Vec<TexturePatch>,
+    /// Hand-written Lua that runs before every item (helpers, hooks).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_lua: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -286,6 +294,9 @@ pub struct CreatorMod {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CustomJoker {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     /// `1`..`4`, or the key of a [`CustomRarity`] in this mod.
     #[serde(default)]
@@ -753,6 +764,9 @@ impl Stored {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CustomRarity {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     pub badge_colour: String,
     pub weight: f64,
@@ -761,6 +775,9 @@ pub struct CustomRarity {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CustomConsumableType {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     pub primary_colour: String,
     pub secondary_colour: String,
@@ -770,6 +787,9 @@ pub struct CustomConsumableType {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CustomConsumable {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     pub set: String,
     pub cost: i64,
@@ -833,6 +853,9 @@ impl RefClass {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Deck {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     pub description: Vec<String>,
     pub description_auto: bool,
@@ -877,6 +900,9 @@ fn default_voucher_cost() -> i64 {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Voucher {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     #[serde(default = "default_voucher_cost")]
     pub cost: i64,
@@ -908,6 +934,9 @@ pub enum VoucherEffect {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Challenge {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     pub deck: ItemRef,
     #[serde(default)]
@@ -997,6 +1026,9 @@ pub struct ChallengeBanned {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     pub name: String,
     pub description: Vec<String>,
     pub description_auto: bool,
@@ -1142,6 +1174,9 @@ pub enum BlindDebuff {
 pub struct Blind {
     #[serde(default)]
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1186,6 +1221,9 @@ impl Default for BoosterContents {
 pub struct Booster {
     #[serde(default)]
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1216,6 +1254,9 @@ pub struct Booster {
 pub struct CustomEnhancement {
     #[serde(default)]
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1259,6 +1300,9 @@ pub struct SealDiscard {
 pub struct CustomSeal {
     #[serde(default)]
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1311,6 +1355,9 @@ impl EditionLook {
 pub struct CustomEdition {
     #[serde(default)]
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1389,6 +1436,9 @@ pub enum MusicWhen {
 pub struct CustomSuit {
     #[serde(default)]
     pub key: String,
+    /// Hand-written Lua for this item. Empty for most projects.
+    #[serde(default, skip_serializing_if = "ItemCode::is_empty")]
+    pub code: ItemCode,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -1980,6 +2030,7 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
             rank::check_listed_ranks(&format!("challenges[{i}].ranks"), ranks, m)?;
         }
     }
+    code::normalise_code(m)?;
     Ok(())
 }
 
@@ -2475,6 +2526,7 @@ fn warnings_for(m: &CreatorMod) -> Vec<String> {
             w.push(format!("textures[{i}]: no art"));
         }
     }
+    w.extend(code::code_warnings(m));
     w
 }
 
@@ -2505,6 +2557,48 @@ fn manifest_json(m: &CreatorMod) -> Result<String> {
     Ok(serde_json::to_string_pretty(&manifest)?)
 }
 
+/// One item's Lua, `(blocks only, what ships)`, by list name and key.
+fn emit_item_by_key(m: &CreatorMod, list: &str, key: &str) -> Option<(String, String)> {
+    fn pair<T>(
+        items: &[T],
+        key: &str,
+        get_key: impl Fn(&T) -> &str,
+        get_code: impl Fn(&T) -> &ItemCode,
+        emit: impl Fn(&mut lua::Buf, &T),
+    ) -> Option<(String, String)> {
+        let item = items.iter().find(|x| get_key(x) == key)?;
+        let mut plain = lua::Buf { s: String::new() };
+        emit(&mut plain, item);
+        let mut shipped = lua::Buf { s: String::new() };
+        code::emit_with_code(&mut shipped, get_code(item), |b| emit(b, item));
+        Some((plain.s, shipped.s))
+    }
+    macro_rules! go {
+        ($field:ident, |$b:ident, $x:ident| $e:expr) => {
+            pair(&m.$field, key, |x| x.key.as_str(), |x| &x.code, |$b, $x| $e)
+        };
+    }
+    match list {
+        "rarities" => go!(rarities, |b, x| rarity::emit_rarity(b, x)),
+        "consumable_types" => go!(consumable_types, |b, x| card_type::emit_consumable_type(
+            b, x
+        )),
+        "jokers" => go!(jokers, |b, x| joker::emit_joker(b, m, x)),
+        "consumables" => go!(consumables, |b, x| consumable::emit_consumable(b, m, x)),
+        "decks" => go!(decks, |b, x| deck::emit_deck(b, m, x)),
+        "vouchers" => go!(vouchers, |b, x| voucher::emit_voucher(b, m, x)),
+        "challenges" => go!(challenges, |b, x| challenge::emit_challenge(b, m, x)),
+        "tags" => go!(tags, |b, x| tag::emit_tag(b, m, x)),
+        "blinds" => go!(blinds, |b, x| blind::emit_blind(b, x)),
+        "boosters" => go!(boosters, |b, x| booster::emit_booster(b, m, x)),
+        "enhancements" => go!(enhancements, |b, x| enhancement::emit_enhancement(b, m, x)),
+        "seals" => go!(seals, |b, x| seal::emit_seal(b, m, x)),
+        "editions" => go!(editions, |b, x| edition::emit_edition(b, x)),
+        "suits" => go!(suits, |b, x| suit::emit_suit(b, x)),
+        _ => None,
+    }
+}
+
 fn generate(m: &CreatorMod) -> Result<GeneratedMod> {
     generate_ship(m, false)
 }
@@ -2520,6 +2614,11 @@ fn generate_ship(m: &CreatorMod, export_paint: bool) -> Result<GeneratedMod> {
             buf.s.push('\n');
         }
     }
+    if !m.custom_lua.is_empty() {
+        buf.line(0, "-- your mod code");
+        buf.s.push_str(m.custom_lua.trim_end());
+        buf.s.push_str("\n\n");
+    }
     let mut started = false;
     let mut sep = |buf: &mut lua::Buf| {
         if started {
@@ -2529,59 +2628,61 @@ fn generate_ship(m: &CreatorMod, export_paint: bool) -> Result<GeneratedMod> {
     };
     for r in &m.rarities {
         sep(&mut buf);
-        rarity::emit_rarity(&mut buf, r);
+        code::emit_with_code(&mut buf, &r.code, |b| rarity::emit_rarity(b, r));
     }
     for t in &m.consumable_types {
         sep(&mut buf);
-        card_type::emit_consumable_type(&mut buf, t);
+        code::emit_with_code(&mut buf, &t.code, |b| card_type::emit_consumable_type(b, t));
     }
     for j in &m.jokers {
         sep(&mut buf);
-        joker::emit_joker(&mut buf, m, j);
+        code::emit_with_code(&mut buf, &j.code, |b| joker::emit_joker(b, m, j));
     }
     for c in &m.consumables {
         sep(&mut buf);
-        consumable::emit_consumable(&mut buf, m, c);
+        code::emit_with_code(&mut buf, &c.code, |b| consumable::emit_consumable(b, m, c));
     }
     for d in &m.decks {
         sep(&mut buf);
-        deck::emit_deck(&mut buf, m, d);
+        code::emit_with_code(&mut buf, &d.code, |b| deck::emit_deck(b, m, d));
     }
     for v in &m.vouchers {
         sep(&mut buf);
-        voucher::emit_voucher(&mut buf, m, v);
+        code::emit_with_code(&mut buf, &v.code, |b| voucher::emit_voucher(b, m, v));
     }
     for c in &m.challenges {
         sep(&mut buf);
-        challenge::emit_challenge(&mut buf, m, c);
+        code::emit_with_code(&mut buf, &c.code, |b| challenge::emit_challenge(b, m, c));
     }
     for t in &m.tags {
         sep(&mut buf);
-        tag::emit_tag(&mut buf, m, t);
+        code::emit_with_code(&mut buf, &t.code, |b| tag::emit_tag(b, m, t));
     }
     for b in &m.blinds {
         sep(&mut buf);
-        blind::emit_blind(&mut buf, b);
+        code::emit_with_code(&mut buf, &b.code, |buf2| blind::emit_blind(buf2, b));
     }
     for b in &m.boosters {
         sep(&mut buf);
-        booster::emit_booster(&mut buf, m, b);
+        code::emit_with_code(&mut buf, &b.code, |buf2| booster::emit_booster(buf2, m, b));
     }
     for e in &m.enhancements {
         sep(&mut buf);
-        enhancement::emit_enhancement(&mut buf, m, e);
+        code::emit_with_code(&mut buf, &e.code, |b| {
+            enhancement::emit_enhancement(b, m, e)
+        });
     }
     for s in &m.seals {
         sep(&mut buf);
-        seal::emit_seal(&mut buf, m, s);
+        code::emit_with_code(&mut buf, &s.code, |b| seal::emit_seal(b, m, s));
     }
     for e in &m.editions {
         sep(&mut buf);
-        edition::emit_edition(&mut buf, e);
+        code::emit_with_code(&mut buf, &e.code, |b| edition::emit_edition(b, e));
     }
     for s in &m.suits {
         sep(&mut buf);
-        suit::emit_suit(&mut buf, s);
+        code::emit_with_code(&mut buf, &s.code, |b| suit::emit_suit(b, s));
     }
     if !m.ranks.is_empty() {
         sep(&mut buf);
@@ -3204,6 +3305,22 @@ impl Store {
         Ok(InstallResult { folder })
     }
 
+    /// Install `id`, then write the one-shot test-run helper mod with `plan`.
+    /// The caller starts the game afterwards.
+    pub fn prepare_test_run(
+        &self,
+        id: &str,
+        plan: &TestPlan,
+        mods_dir: &Path,
+        game_dir: Option<&Path>,
+    ) -> Result<InstallResult> {
+        let m = self.load_normalised(id)?;
+        let lua = testrun::plan_lua(&m, plan, now_unix())?;
+        let result = self.install_at(id, mods_dir, game_dir)?;
+        testrun::write_test_mod(mods_dir, &lua)?;
+        Ok(result)
+    }
+
     pub fn get_art(&self, id: &str, joker_key: &str) -> Result<Option<String>> {
         let m = self.load(id)?;
         if !item_known(&m, joker_key) {
@@ -3498,7 +3615,9 @@ fn render_files(
     let mut with_exts = m.clone();
     sound::apply_disk_exts(project_dir, &mut with_exts);
     let export = matches!(ship, Ship::Export);
+    code::check_mod_code(m)?;
     let generated = generate_ship(&with_exts, export)?;
+    code::check_main_lua(&generated.main_lua)?;
     let marker = serde_json::to_vec_pretty(&CreatorMarker {
         id: m.id.clone(),
         hash: project_hash(project),
@@ -3678,6 +3797,11 @@ fn project_hash(project: &[u8]) -> String {
     sha256_hex(&data)
 }
 
+/// The Create-tab project an installed mod folder was made from, if any.
+pub fn creation_id(dir: &Path) -> Option<String> {
+    read_marker(dir).map(|m| m.id)
+}
+
 fn read_marker(dir: &Path) -> Option<CreatorMarker> {
     let bytes = std::fs::read(dir.join(MARKER_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -3849,11 +3973,11 @@ fn unique_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::lua::format_number;
     use super::*;
 
-    fn sample(id: &str) -> CreatorMod {
+    pub(super) fn sample(id: &str) -> CreatorMod {
         CreatorMod {
             id: id.into(),
             name: "My Jokers".into(),
@@ -3879,6 +4003,7 @@ mod tests {
             ranks: vec![],
             sounds: vec![],
             textures: vec![],
+            custom_lua: String::new(),
             created_at: 10,
             updated_at: 10,
         }
@@ -3886,6 +4011,7 @@ mod tests {
 
     fn joker(key: &str, rules: Vec<Rule>) -> CustomJoker {
         CustomJoker {
+            code: Default::default(),
             key: key.into(),
             name: "Lucky Fan".into(),
             rarity: JokerRarity::Vanilla(1),
@@ -4593,6 +4719,7 @@ p("unrelated", J.calculate(J, card, { before = true }))
 
     fn rarity(key: &str) -> CustomRarity {
         CustomRarity {
+            code: Default::default(),
             key: key.into(),
             name: "Mythic".into(),
             badge_colour: "8a2be2".into(),
@@ -4602,6 +4729,7 @@ p("unrelated", J.calculate(J, card, { before = true }))
 
     fn card_type(key: &str) -> CustomConsumableType {
         CustomConsumableType {
+            code: Default::default(),
             key: key.into(),
             name: "Rune".into(),
             primary_colour: "aa00ff".into(),
@@ -4612,6 +4740,7 @@ p("unrelated", J.calculate(J, card, { before = true }))
 
     fn card(key: &str, set: &str, select: (u8, u8), actions: Vec<Action>) -> CustomConsumable {
         CustomConsumable {
+            code: Default::default(),
             key: key.into(),
             name: "Gild".into(),
             set: set.into(),
@@ -5457,6 +5586,7 @@ for _, e in ipairs(events) do e.func() end
             vec![Action::Money { amount: 3.0 }],
         )];
         m.decks = vec![Deck {
+            code: Default::default(),
             key: "gilded".into(),
             name: "Gilded Deck".into(),
             description: vec![],
@@ -5486,6 +5616,7 @@ for _, e in ipairs(events) do e.func() end
         }];
         m.vouchers = vec![
             Voucher {
+                code: Default::default(),
                 key: "upgrade".into(),
                 name: "Upgrade".into(),
                 cost: 10,
@@ -5497,6 +5628,7 @@ for _, e in ipairs(events) do e.func() end
                 effects: vec![VoucherEffect::Hands { amount: 1 }],
             },
             Voucher {
+                code: Default::default(),
                 key: "clearance".into(),
                 name: "Clearance".into(),
                 cost: 10,
@@ -5516,6 +5648,7 @@ for _, e in ipairs(events) do e.func() end
             },
         ];
         m.challenges = vec![Challenge {
+            code: Default::default(),
             key: "lucky_fan".into(),
             name: "Lucky Run".into(),
             deck: iref(ItemSource::Vanilla, "b_red"),
@@ -5551,6 +5684,7 @@ for _, e in ipairs(events) do e.func() end
         }];
         m.tags = vec![
             Tag {
+                code: Default::default(),
                 key: "payday".into(),
                 name: "Payday".into(),
                 description: vec![],
@@ -5561,6 +5695,7 @@ for _, e in ipairs(events) do e.func() end
                 reward: TagReward::Dollars { amount: 15 },
             },
             Tag {
+                code: Default::default(),
                 key: "pack".into(),
                 name: "Pack".into(),
                 description: vec![],
@@ -5573,6 +5708,7 @@ for _, e in ipairs(events) do e.func() end
                 },
             },
             Tag {
+                code: Default::default(),
                 key: "spawn".into(),
                 name: "Spawn".into(),
                 description: vec![],
@@ -5587,6 +5723,7 @@ for _, e in ipairs(events) do e.func() end
                 },
             },
             Tag {
+                code: Default::default(),
                 key: "redo".into(),
                 name: "Redo".into(),
                 description: vec![],
@@ -6674,4 +6811,6 @@ print("round2 ok")
             .status()
             .is_ok_and(|s| s.success())
     }
+
+    mod code_view;
 }

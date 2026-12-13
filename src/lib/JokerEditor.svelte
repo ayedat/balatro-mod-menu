@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { rarityName, statLabel } from "./creatorLabels";
   import { onMount } from "svelte";
   import ArtEditor from "./ArtEditor.svelte";
   import BalatroText from "./BalatroText.svelte";
@@ -107,9 +109,9 @@
 <div class="editor">
   <header class="sub-header">
     <button type="button" class="btn ghost sm" onclick={onback}>
-      <Icon name="chevron-left" size={16} /> Jokers
+      <Icon name="chevron-left" size={16} /> {t("cr.challenge.jokers")}
     </button>
-    <h2>{joker.name || "Joker"}</h2>
+    <h2>{joker.name || t("cr.challenge.joker")}</h2>
   </header>
 
   <div class="layout">
@@ -119,10 +121,10 @@
 
     <div class="form">
       <section class="section-card" aria-labelledby="basics-{index}">
-        <h3 id="basics-{index}" class="section-title">Basics</h3>
+        <h3 id="basics-{index}" class="section-title">{t("cr.blind.basics")}</h3>
         <div class="grid">
           <label class="field">
-            <span class="field-label">Name</span>
+            <span class="field-label">{t("cr.blind.name")}</span>
             <input
               value={joker.name}
               aria-invalid={nameError ? true : undefined}
@@ -135,7 +137,7 @@
             {#if nameError}<span class="field-error" id="joker-name-error-{index}" role="alert">{nameError}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Key</span>
+            <span class="field-label">{t("cr.blind.key")}</span>
             <input
               value={joker.key}
               spellcheck="false"
@@ -149,11 +151,11 @@
                 ondirty();
               }}
             />
-            <span class="hint" id="joker-key-hint">Lowercase letters, numbers, and underscores. Unique across this mod's items.</span>
+            <span class="hint" id="joker-key-hint">{t("cr.joker.lowercaseLettersNumbersAndUnderscores")}</span>
             {#if keyError}<span class="field-error" id="joker-key-error-{index}" role="alert">{keyError}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Rarity</span>
+            <span class="field-label">{t("cr.joker.rarity")}</span>
             <span class="rarity-pick">
               <span class="swatch" style:background={selectedRarity.colour} aria-hidden="true"></span>
               <select
@@ -171,7 +173,7 @@
                 }}
               >
                 {#each RARITIES as rarity (rarity.id)}
-                  <option value="vanilla:{rarity.id}">{rarity.label}</option>
+                  <option value="vanilla:{rarity.id}">{rarityName(rarity.id, rarity.label)}</option>
                 {/each}
                 {#each rarities as rarity (rarity.key)}
                   <option value="custom:{rarity.key}">{rarity.name}</option>
@@ -181,7 +183,7 @@
             {#if rarityError}<span class="field-error" role="alert">{rarityError}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Cost</span>
+            <span class="field-label">{t("cr.consumable.cost")}</span>
             <input
               type="number"
               min="1"
@@ -201,39 +203,39 @@
           </label>
         </div>
         <fieldset class="flags">
-          <legend class="field-label">Compatibility</legend>
-          <label><input type="checkbox" checked={joker.blueprint_compat} onchange={(e) => { joker.blueprint_compat = e.currentTarget.checked; ondirty(); }} /> Blueprint</label>
-          <label><input type="checkbox" checked={joker.eternal_compat} onchange={(e) => { joker.eternal_compat = e.currentTarget.checked; ondirty(); }} /> Eternal</label>
-          <label><input type="checkbox" checked={joker.perishable_compat} onchange={(e) => { joker.perishable_compat = e.currentTarget.checked; ondirty(); }} /> Perishable</label>
+          <legend class="field-label">{t("cr.joker.compatibility")}</legend>
+          <label><input type="checkbox" checked={joker.blueprint_compat} onchange={(e) => { joker.blueprint_compat = e.currentTarget.checked; ondirty(); }} /> {t("cr.joker.blueprint")}</label>
+          <label><input type="checkbox" checked={joker.eternal_compat} onchange={(e) => { joker.eternal_compat = e.currentTarget.checked; ondirty(); }} /> {t("cr.challenge.eternal")}</label>
+          <label><input type="checkbox" checked={joker.perishable_compat} onchange={(e) => { joker.perishable_compat = e.currentTarget.checked; ondirty(); }} /> {t("cr.joker.perishable")}</label>
         </fieldset>
       </section>
 
       <section class="section-card" aria-labelledby="art-{index}">
-        <h3 id="art-{index}" class="section-title">Art</h3>
+        <h3 id="art-{index}" class="section-title">{t("cr.blind.art")}</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
         <ArtEditor {modId} item={joker} {artUrl} {onart} {ondirty} {onsave} />
       </section>
 
       <section class="section-card" aria-labelledby="effects-{index}">
-        <h3 id="effects-{index}" class="section-title">Effects</h3>
+        <h3 id="effects-{index}" class="section-title">{t("cr.enhancement.effects")}</h3>
         {#if joker.rules.length === 0}
-          <p class="banner warn">This joker has no effects, so it won't do anything in a run.</p>
+          <p class="banner warn">{t("cr.joker.thisJokerHasNoEffects")}</p>
         {/if}
         {#if rulesError}<p class="field-error" role="alert">{rulesError}</p>{/if}
         <RuleBuilder rules={joker.rules} onchange={setRules} />
         {#if counters.length}
           <fieldset class="counters">
-            <legend class="field-label">Counters</legend>
-            <p class="hint">Starting value for each counter these effects use. X Mult starts at 1. The card preview shows that number on the Currently line.</p>
+            <legend class="field-label">{t("cr.joker.counters")}</legend>
+            <p class="hint">{t("cr.joker.startingValueForEachCounter")}</p>
             {#if storedError}<p class="field-error" role="alert">{storedError}</p>{/if}
             <div class="grid">
               {#each counters as stat (stat)}
                 <label class="field">
-                  <span class="field-label">Starting {STAT_LABEL[stat]}</span>
+                  <span class="field-label">{t("cr.joker.startingStat", { stat: statLabel(stat) })}</span>
                   <input
                     type="number"
                     step={stat === "xmult" ? "0.05" : "1"}
-                    aria-label="Starting {STAT_LABEL[stat]}"
+                    aria-label={t("cr.joker.startingStat", { stat: statLabel(stat) })}
                     value={joker.stored[stat] ?? defaultCounter(stat)}
                     oninput={(e) => {
                       const n = Number(e.currentTarget.value);
@@ -250,14 +252,14 @@
 
       <section class="section-card" aria-labelledby="desc-{index}">
         <div class="section-head">
-          <h3 id="desc-{index}" class="section-title">Description</h3>
+          <h3 id="desc-{index}" class="section-title">{t("cr.consumable.description")}</h3>
           <label class="auto">
-            <span>Auto</span>
+            <span>{t("cr.consumable.auto")}</span>
             <span class="switch">
               <input
                 type="checkbox"
                 checked={joker.description_auto}
-                aria-label="Generate the description from effects"
+                aria-label={t("cr.joker.generateTheDescriptionFromEffects")}
                 onchange={(e) => setAuto(e.currentTarget.checked)}
               />
               <span></span>
@@ -267,7 +269,7 @@
         {#if joker.description_auto}
           <div class="auto-box" aria-readonly="true">
             {#if lines.length === 0}
-              <p class="hint">Add an effect and the description will show up here.</p>
+              <p class="hint">{t("cr.joker.addAnEffectAndThe")}</p>
             {:else}
               {#each lines as line, i (i)}
                 <BalatroText text={line} block />
@@ -276,7 +278,7 @@
           </div>
         {:else}
           <label class="field">
-            <span class="field-label">Custom text, one line per line</span>
+            <span class="field-label">{t("cr.consumable.customTextOneLinePer")}</span>
             <textarea
               rows="5"
               value={joker.description.join("\n")}
@@ -290,8 +292,8 @@
             {#if descriptionError}<span class="field-error" id="joker-desc-error-{index}" role="alert">{descriptionError}</span>{/if}
           </label>
           <details class="cheat">
-            <summary>Colour tags</summary>
-            <p class="hint">#1# is the game's probability. Each chance uses the next number, in order. After those, counters fill chips, mult, X Mult, then dollars.</p>
+            <summary>{t("cr.consumable.colourTags")}</summary>
+            <p class="hint">{t("cr.joker.1IsTheGameS")}</p>
             <ul>
               {#each TAG_HELP as item (item.tag)}
                 <li>
@@ -305,16 +307,16 @@
       </section>
 
       {#if confirming}
-        <div class="confirm" role="alertdialog" aria-label="Confirm removing {joker.name}">
-          <span>Remove {joker.name || "this joker"} from the mod?</span>
+        <div class="confirm" role="alertdialog" aria-label={t("cr.cardType.confirmRemovingName", { name: joker.name })}>
+          <span>{joker.name ? t("cr.confirm.removeNamed", { name: joker.name }) : t("cr.confirm.removeThis")}</span>
           <div class="row">
-            <button type="button" class="btn danger sm" onclick={onremove}>Remove</button>
-            <button type="button" class="btn ghost sm" onclick={() => (confirming = false)}>Cancel</button>
+            <button type="button" class="btn danger sm" onclick={onremove}>{t("cr.blind.remove")}</button>
+            <button type="button" class="btn ghost sm" onclick={() => (confirming = false)}>{t("cr.cardType.cancel")}</button>
           </div>
         </div>
       {:else}
         <button type="button" class="btn danger" onclick={() => (confirming = true)}>
-          <Icon name="trash" size={16} /> Remove joker
+          <Icon name="trash" size={16} /> {t("cr.joker.removeJoker")}
         </button>
       {/if}
     </div>

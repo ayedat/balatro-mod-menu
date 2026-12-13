@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { effectLabel } from "./creatorLabels";
   import { EFFECT_LABEL, defaultEffect, type EffectKind } from "./creator";
   import type { Effect } from "./types";
 
@@ -26,14 +28,14 @@
 <div class="effects">
   <span class="field-label">{label}</span>
   {#if effects.length === 0}
-    <p class="hint">Nothing here yet.</p>
+    <p class="hint">{t("cr.effect.nothingHereYet")}</p>
   {/if}
   {#each effects as effect, index (index)}
     <div class="row">
-      <span class="quiet">give</span>
+      <span class="quiet">{t("cr.effect.give")}</span>
       {#if allowed.length > 1}
         <select
-          aria-label="{label} effect"
+          aria-label={t("cr.effect.labelEffect", { label })}
           value={effect.kind}
           onchange={(e) =>
             update((next) => {
@@ -41,11 +43,11 @@
             })}
         >
           {#each allowed as kind (kind)}
-            <option value={kind}>{EFFECT_LABEL[kind]}</option>
+            <option value={kind}>{effectLabel(kind)}</option>
           {/each}
         </select>
       {:else}
-        <span>{EFFECT_LABEL[effect.kind]}</span>
+        <span>{effectLabel(effect.kind)}</span>
       {/if}
       {#if effect.kind === "chips" || effect.kind === "mult" || effect.kind === "dollars" || effect.kind === "repetitions" || effect.kind === "xmult"}
         <input
@@ -53,7 +55,7 @@
           type="number"
           step={effect.kind === "xmult" ? "0.1" : "1"}
           min={effect.kind === "xmult" ? "0.1" : effect.kind === "repetitions" ? "1" : undefined}
-          aria-label="Amount"
+          aria-label={t("cr.effect.amount")}
           value={effect.amount}
           oninput={(e) =>
             update((next) => {
@@ -64,11 +66,11 @@
             })}
         />
       {/if}
-      <button type="button" class="btn danger sm" onclick={() => update((next) => next.splice(index, 1))}>Remove</button>
+      <button type="button" class="btn danger sm" onclick={() => update((next) => next.splice(index, 1))}>{t("cr.blind.remove")}</button>
     </div>
   {/each}
   {#if allowed.length}
-    <button type="button" class="btn ghost sm" onclick={() => onchange([...effects, defaultEffect(allowed[0])])}>Add effect</button>
+    <button type="button" class="btn ghost sm" onclick={() => onchange([...effects, defaultEffect(allowed[0])])}>{t("cr.effect.addEffect")}</button>
   {/if}
 </div>
 

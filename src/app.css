@@ -92,6 +92,17 @@
   --font-sans: Inter, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
 
+  /* Code view (creator Lua) */
+  --code-bg: #14171c;
+  --code-gutter: #171a20;
+  --code-text: #e6e8eb;
+  --code-punct: #c7cbd3;
+  --code-keyword: #ff9a9e;
+  --code-string: #95ebba;
+  --code-number: #ffe097;
+  --code-builtin: #a9d0ff;
+  --code-comment: #9aa2b1;
+
   /* Focus ring */
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--blue);
   --focus-ring-inset: inset 0 0 0 2px var(--blue);

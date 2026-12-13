@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { RANKS, rankShort, type FieldError } from "./creator";
   import EditorFrame from "./EditorFrame.svelte";
   import RankCard from "./RankCard.svelte";
@@ -30,22 +31,22 @@
   }
 </script>
 
-<EditorFrame title={rank.name || "Rank"} backLabel="Suits & ranks" {onback} {onremove}>
+<EditorFrame title={rank.name || t("cr.kind.rank")} backLabel={t("cr.creatorMod.suitsRanks")} {onback} {onremove}>
   {#snippet preview()}
     <RankCard {rank} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
-    <p class="hint">Straights follow the rank this one comes after. Jack can point at a new face, and that face can point at Queen.</p>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
+    <p class="hint">{t("cr.rank.straightsFollowTheRankThis")}</p>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={rank.name} aria-invalid={err("name") ? true : undefined} oninput={(e) => { rank.name = e.currentTarget.value; ondirty(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={rank.key}
           spellcheck="false"
@@ -61,18 +62,18 @@
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Shorthand</span>
+        <span class="field-label">{t("cr.rank.shorthand")}</span>
         <input value={rank.shorthand} maxlength="4" aria-invalid={err("shorthand") ? true : undefined} oninput={(e) => { rank.shorthand = e.currentTarget.value; ondirty(); }} />
-        <span class="hint">Shown in the corners. Up to 4 characters.</span>
+        <span class="hint">{t("cr.rank.shownInTheCornersUp")}</span>
         {#if err("shorthand")}<span class="field-error" role="alert">{err("shorthand")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Chips (0 to 50)</span>
+        <span class="field-label">{t("cr.rank.chips0To50")}</span>
         <input type="number" min="0" max="50" step="1" value={rank.nominal} oninput={(e) => { rank.nominal = Math.round(Number(e.currentTarget.value) || 0); ondirty(); }} />
         {#if err("nominal")}<span class="field-error" role="alert">{err("nominal")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Comes after</span>
+        <span class="field-label">{t("cr.rank.comesAfter")}</span>
         <select value={String(rank.after)} aria-invalid={err("after") ? true : undefined} onchange={(e) => setAfter(e.currentTarget.value)}>
           {#each RANKS as item (item)}
             <option value={item}>{rankShort(item)}</option>
@@ -84,19 +85,19 @@
         {#if err("after")}<span class="field-error" role="alert">{err("after")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">In the pool</span>
+        <span class="field-label">{t("cr.rank.inThePool")}</span>
         <select value={rank.in_pool} onchange={(e) => { rank.in_pool = e.currentTarget.value as PoolMode; ondirty(); }}>
-          <option value="always">Always</option>
-          <option value="deck_only">Only when a deck or challenge adds it</option>
+          <option value="always">{t("cr.rank.always")}</option>
+          <option value="deck_only">{t("cr.rank.onlyWhenADeckOr")}</option>
         </select>
       </label>
       <label class="check">
         <input type="checkbox" checked={rank.face} onchange={(e) => { rank.face = e.currentTarget.checked; ondirty(); }} />
-        Face card
+        {t("cr.rank.faceCard")}
       </label>
       <label class="check">
         <input type="checkbox" checked={rank.straight_edge} onchange={(e) => { rank.straight_edge = e.currentTarget.checked; ondirty(); }} />
-        Straight edge
+        {t("cr.rank.straightEdge")}
       </label>
     </div>
   </section>

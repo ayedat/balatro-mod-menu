@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import CardFace from "./CardFace.svelte";
   import { rankShort } from "./creator";
   import type { CustomRank } from "./types";
@@ -14,11 +15,11 @@
 
 <article class="card" class:compact>
   <CardFace corner={rank.shorthand || "?"} glyph={rank.face ? rank.shorthand || "?" : "•"} colour="1A1208" {compact} />
-  <h3 class="name">{rank.name || "Unnamed rank"}</h3>
+  <h3 class="name">{rank.name || t("cr.unnamed.rank")}</h3>
   <p class="kind">
-    {rank.nominal} chips · after {afterLabel}{rank.face ? " · face" : ""}{rank.straight_edge ? " · straight edge" : ""}
+    {t("cr.rank.chipsAfter", { nominal: rank.nominal, after: afterLabel })}{rank.face ? ` · ${t("cr.rank.face")}` : ""}{rank.straight_edge ? ` · ${t("cr.rank.straightEdgeLower")}` : ""}
   </p>
-  <p class="kind">{rank.in_pool === "deck_only" ? "Deck only" : "Always in the pool"}</p>
+  <p class="kind">{rank.in_pool === "deck_only" ? t("cr.pool.deckOnly") : t("cr.pool.always")}</p>
 </article>
 
 <style>

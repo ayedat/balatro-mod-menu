@@ -3,7 +3,9 @@
 
 pub mod bulk;
 pub mod changelog;
+pub mod clash;
 pub mod config;
+pub mod crash;
 pub mod creator;
 pub mod diagnostics;
 pub mod error;

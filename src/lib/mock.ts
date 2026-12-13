@@ -1,8 +1,12 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
 import { PREVIEW_ATLASES, renderAtlasPreview } from "./cards";
-import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
+import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, previewItemLines, renderJokerArt } from "./creator";
+import { applyCodePreview, roughLuaCheck } from "./code-preview";
 import type {
+  CodeSlot,
+  ItemCode,
   Backup,
+  Crash,
   BootstrapData,
   CreatorMod,
   DiagnosticIssue,
@@ -20,6 +24,7 @@ import type {
   SnapshotPreview,
   PerfStatus,
   Status,
+  TestPlan,
 } from "./types";
 
 let installed: InstalledMod[] = [];
@@ -65,6 +70,11 @@ let creatorReady = false;
 const creatorArt = new Map<string, string>();
 const creatorSounds = new Map<string, string>();
 const atlasCache = new Map<string, string>();
+let lastTestPlan: TestPlan | null = null;
+// e2e tests read what the Test in game dialog sent.
+if (typeof window !== "undefined") {
+  (window as unknown as { __bmmLastTestPlan: () => TestPlan | null }).__bmmLastTestPlan = () => lastTestPlan;
+}
 const creatorInstalls = new Map<string, { folder: string; hash: string }>();
 
 function creatorArtKey(id: string, key: string): string {
@@ -297,10 +307,32 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     lovely,
     version: "0.1.0-dev",
   });
-  const makeCrash = () =>
-    location.hash === "#crash"
-      ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) }
-      : null;
+  const makeCrash = (): Crash | null => {
+    if (location.hash !== "#crash") return null;
+    const m = installed.find((i) => !/^(smods|steamodded)/i.test(i.folder) && !/steamodded/i.test(i.marker?.title ?? ""));
+    const folder = m?.folder ?? "Cryptid";
+    return {
+      log_file: "x",
+      time: 5,
+      excerpt:
+        'ERROR - [G] Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index field \'ability\' (a nil value)\nStack Traceback\n===============\n(3) Lua method \'calculate\' at file \'items/joker.lua:12\' (from mod with id Cryptid)',
+      suspects: [folder],
+      message: "attempt to index field 'ability' (a nil value)",
+      location: '[SMODS Cryptid "items/joker.lua"]:12',
+      cause: { kind: "mod_bug" },
+      culprits: [
+        { folder, title: m?.marker?.title ?? folder, version: m?.marker?.version ?? "0.5.3", enabled: true, evidence: ["error", "stack"], creation: null },
+      ],
+      fixes: [
+        { kind: "update", folder },
+        { kind: "disable", folder },
+      ],
+      game_version: "1.0.1o-FULL",
+      smods_version: "1.0.0~BETA-0711a",
+      lovely_version: "0.7.1",
+      failed_patches: [],
+    };
+  };
 
   switch (cmd) {
     case "bootstrap":
@@ -611,6 +643,11 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(undefined);
     case "last_crash":
       return r(makeCrash());
+    case "conflicts_before_install":
+    {
+      const other = installed.find((i) => !/^(smods|steamodded)/i.test(i.folder) && i.marker?.id !== args.id);
+      return r(location.hash === "#clash" && other ? [other.marker?.title ?? other.folder] : []);
+    }
     case "perf_status":
       return r(makePerf());
     case "perf_apply":
@@ -790,10 +827,30 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     }
     case "creator_build":
       return r(previewBuild(args.mod as CreatorMod));
+    case "creator_item_lua": {
+      const mod = args.mod as CreatorMod;
+      const list = String(args.list ?? "");
+      const key = String(args.key ?? "");
+      const lines = previewItemLines(mod, list, key);
+      if (!lines) throw `no ${list} item with key ${key}`;
+      const generated = lines.join("\n") + "\n";
+      const item = ((mod as unknown as Record<string, { key: string; code?: ItemCode }[]>)[list] ?? []).find((x) => x.key === key);
+      const current = applyCodePreview(lines, item?.code).join("\n") + "\n";
+      return r({ generated, current });
+    }
+    case "creator_check_lua":
+      return r(roughLuaCheck(String(args.code ?? ""), (args.slot as CodeSlot) ?? "chunk"));
     case "creator_install": {
       const mod = creatorById(String(args.id ?? ""));
       const folder = creatorFolder(mod);
       rememberCreatorInstall(mod, folder);
+      return r({ folder });
+    }
+    case "creator_test_run": {
+      const mod = creatorById(String(args.id ?? ""));
+      const folder = creatorFolder(mod);
+      rememberCreatorInstall(mod, folder);
+      lastTestPlan = args.plan as TestPlan;
       return r({ folder });
     }
     case "creator_uninstall": {

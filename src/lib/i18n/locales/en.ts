@@ -1,6 +1,8 @@
 // English: the source language. Every key used by the app lives here.
 // Other locales may leave keys out; they fall back to these strings.
 // Placeholders look like {name}. Plural keys end in _one / _few / _many / _other.
+import create from "./create/en";
+
 const en = {
   // app shell
   "nav.browse": "Browse",
@@ -253,8 +255,43 @@ const en = {
   "crash.copied": "Crash log copied. You can paste it to the mod author.",
   "crash.copyFailed": "Couldn't copy automatically. Select the log text to copy it.",
   "crash.title": "Balatro crashed on its last run",
-  "crash.causedBy": "Most likely caused by {mod}.",
-  "crash.alsoInvolved": "(also involved: {names})",
+  "crash.suspects": "Mods that might be to blame",
+  "crash.why.duplicate": "Two copies of Steamodded are installed, so the game loads it twice. Remove the extra one.",
+  "crash.why.needsTalisman": "{mod} needs Talisman to handle big scores, but Talisman isn't turned on.",
+  "crash.why.needsTalismanNoMod": "A mod needs Talisman to handle big scores, but Talisman isn't turned on.",
+  "crash.why.bigNumbers": "{mod} doesn't handle Talisman's huge scores. Update it, or turn one of them off.",
+  "crash.why.bigNumbersNoMod": "A mod doesn't handle Talisman's huge scores. Try turning Talisman off.",
+  "crash.why.oldSmods": "{mod} needs Steamodded {needed} or newer, but you have {have}. Update Steamodded.",
+  "crash.why.oldSmodsNoMod": "A mod needs Steamodded {needed} or newer, but you have {have}. Update Steamodded.",
+  "crash.why.missingDep_one": "{mod} needs {names}, which isn't installed or turned on.",
+  "crash.why.missingDep_other": "{mod} needs {names}, which aren't installed or turned on.",
+  "crash.why.missingDepNoMod_one": "A mod needs {names}, which isn't installed or turned on.",
+  "crash.why.missingDepNoMod_other": "A mod needs {names}, which aren't installed or turned on.",
+  "crash.why.missingModule": "{mod} tried to load \"{module}\" and couldn't find it. A dependency is missing or the mod's files are incomplete.",
+  "crash.why.brokenPatch": "{mod} changed {file} in a way that broke it. It's probably out of date for your game or Steamodded version.",
+  "crash.why.brokenPatchNoMod": "A mod's patch broke {file}. One of your lovely mods is probably out of date.",
+  "crash.why.missingFile": "{mod} couldn't find a file it needs ({file}). Reinstalling it usually fixes this.",
+  "crash.why.memory": "The game ran out of memory. Big texture packs or too many mods at once can do this.",
+  "crash.why.modBug": "{mod} hit an error in its own code. Check for an update, or turn it off for now.",
+  "crash.why.creationBug": "{mod} (made by you in Create) hit an error. Rebuild it, or check its custom code in Create.",
+  "crash.ev.error": "named in the error",
+  "crash.ev.stack": "in the stack trace",
+  "crash.ev.patch": "its patch didn't apply",
+  "crash.ev.requirement": "needs something missing",
+  "crash.ev.yours": "made by you",
+  "crash.ev.off": "turned off now",
+  "crash.fix.update": "Update {name}",
+  "crash.fix.reinstall": "Reinstall {name}",
+  "crash.fix.rebuild": "Rebuild {name}",
+  "crash.fix.rebuilt": "Rebuilt {name}. Give it another go.",
+  "crash.fix.openCreate": "Open in Create",
+  "crash.fix.install": "Install {name}",
+  "crash.fix.turnOn": "Turn on {name}",
+  "crash.fix.updateSmods": "Update Steamodded",
+  "crash.fix.healthCheck": "Run health check",
+  "crash.copyReport": "Copy report",
+  "crash.reportCopied": "Crash report copied. Paste it in the mod's issues or discord.",
+  "crash.failedPatches": "Patches that didn't apply: {list}",
   "crash.noSuspect": "The crash log didn't point to a specific mod.",
   "crash.dismiss": "Dismiss crash report",
   "crash.turnOff": "Turn off {name}",
@@ -859,6 +896,9 @@ const en = {
   "help.keysOpen": "Show shortcuts",
   "help.header": "Help and shortcuts",
   "nav.refreshShortcut": "Refresh mod list ({key}+R)",
+
+  // Create tab: see ./create/en.ts
+  ...create,
 };
 
 export type Messages = typeof en;

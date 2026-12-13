@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { boosterPreviewLines, cssHex } from "./creator";
   import type { Booster, CreatorMod } from "./types";
@@ -26,11 +27,11 @@
       <div class="art placeholder" style:background={bg} style:color={fg}>{booster.placeholder.glyph || "P"}</div>
     {/if}
   </div>
-  <h3 class="name">{booster.name || "Unnamed pack"}</h3>
-  <p class="kind">Choose {booster.choose} of {booster.size}</p>
+  <h3 class="name">{booster.name || t("cr.unnamed.pack")}</h3>
+  <p class="kind">{t("cr.booster.chooseChooseOfSize", { choose: booster.choose, size: booster.size })}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No contents yet.</p>
+      <p class="empty">{t("cr.booster.noContentsYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

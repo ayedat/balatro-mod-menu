@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel, suitLabel } from "./creatorLabels";
   import ArtEditor from "./ArtEditor.svelte";
   import BlindCard from "./BlindCard.svelte";
   import DescriptionField from "./DescriptionField.svelte";
@@ -59,21 +61,21 @@
   }
 </script>
 
-<EditorFrame title={blind.name || "Blind"} backLabel="Blinds" {onback} {onremove}>
+<EditorFrame title={blind.name || t("cr.kind.blind")} backLabel={t("cr.challenge.blinds")} {onback} {onremove}>
   {#snippet preview()}
     <BlindCard {blind} {artUrl} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={blind.name} aria-invalid={err("name") ? true : undefined} oninput={(e) => { blind.name = e.currentTarget.value; touch(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={blind.key}
           spellcheck="false"
@@ -86,29 +88,29 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across this mod's items.</span>
+        <span class="hint">{t("cr.blind.uniqueAcrossThisModS")}</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Chip multiplier (1 to 10)</span>
+        <span class="field-label">{t("cr.blind.chipMultiplier1To10")}</span>
         <input type="number" min="1" max="10" step="1" value={blind.chips_mult} oninput={(e) => { blind.chips_mult = Math.round(Number(e.currentTarget.value) || 0); touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">Reward (0 to 20)</span>
+        <span class="field-label">{t("cr.blind.reward0To20")}</span>
         <input type="number" min="0" max="20" step="1" value={blind.dollars} oninput={(e) => { blind.dollars = Math.round(Number(e.currentTarget.value) || 0); touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">Minimum ante</span>
+        <span class="field-label">{t("cr.blind.minimumAnte")}</span>
         <input type="number" min="1" max="16" step="1" value={blind.boss.min_ante} oninput={(e) => { blind.boss.min_ante = Math.round(Number(e.currentTarget.value) || 1); touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">Maximum ante</span>
+        <span class="field-label">{t("cr.blind.maximumAnte")}</span>
         <input
           type="number"
           min="1"
           max="16"
           step="1"
-          placeholder="No max"
+          placeholder={t("cr.blind.noMax")}
           value={blind.boss.max_ante ?? ""}
           oninput={(e) => {
             const raw = e.currentTarget.value.trim();
@@ -118,46 +120,46 @@
         />
       </label>
       <label class="field">
-        <span class="field-label">Colour</span>
+        <span class="field-label">{t("cr.blind.colour")}</span>
         <span class="hex">
-          <input type="color" aria-label="Blind colour" value={cssHex(blind.colour, "C46A2B")} oninput={(e) => setHex(e.currentTarget.value)} />
-          <input value={blind.colour} maxlength="6" spellcheck="false" aria-label="Blind colour hex" oninput={(e) => setHex(e.currentTarget.value)} />
+          <input type="color" aria-label={t("cr.blind.blindColour")} value={cssHex(blind.colour, "C46A2B")} oninput={(e) => setHex(e.currentTarget.value)} />
+          <input value={blind.colour} maxlength="6" spellcheck="false" aria-label={t("cr.blind.blindColourHex")} oninput={(e) => setHex(e.currentTarget.value)} />
         </span>
       </label>
       <label class="check">
         <input type="checkbox" checked={blind.boss.showdown} onchange={(e) => { blind.boss.showdown = e.currentTarget.checked; touch(); }} />
-        Showdown boss
+        {t("cr.blind.showdownBoss")}
       </label>
     </div>
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Art</h3>
-    <p class="hint">One {size.px}×{size.py} frame. The installed mod repeats it into the blind animation.</p>
+    <h3 class="section-title">{t("cr.blind.art")}</h3>
+    <p class="hint">{t("cr.blind.onePxPyFrameThe", { px: size.px, py: size.py })}</p>
     <ArtEditor {modId} item={blind} {artUrl} px={size.px} py={size.py} {onart} {ondirty} {onsave} />
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Debuffs</h3>
+    <h3 class="section-title">{t("cr.blind.debuffs")}</h3>
     {#if err("debuffs")}<p class="field-error" role="alert">{err("debuffs")}</p>{/if}
     {#each blind.debuffs as debuff, i (i)}
       <div class="debuff">
         <div class="row">
           <select
-            aria-label="Debuff"
+            aria-label={t("cr.blind.debuff")}
             value={debuff.kind}
             onchange={(e) => patchDebuff(i, defaultDebuff(e.currentTarget.value as BlindDebuff["kind"]))}
           >
             {#each BLIND_DEBUFF_KINDS as kind (kind.id)}
-              <option value={kind.id}>{kind.label}</option>
+              <option value={kind.id}>{listLabel("debuff", kind)}</option>
             {/each}
           </select>
-          <button type="button" class="btn danger sm" onclick={() => { blind.debuffs = blind.debuffs.filter((_, index) => index !== i); touch(); }}>Remove</button>
+          <button type="button" class="btn danger sm" onclick={() => { blind.debuffs = blind.debuffs.filter((_, index) => index !== i); touch(); }}>{t("cr.blind.remove")}</button>
         </div>
         {#if debuff.kind === "suit"}
-          <select aria-label="Suit" value={debuff.suit} onchange={(e) => patchDebuff(i, { kind: "suit", suit: e.currentTarget.value as SuitName })}>
+          <select aria-label={t("cr.action.suit")} value={debuff.suit} onchange={(e) => patchDebuff(i, { kind: "suit", suit: e.currentTarget.value as SuitName })}>
             {#each SUITS as suit (suit)}
-              <option value={suit}>{suit}</option>
+              <option value={suit}>{suitLabel(suit)}</option>
             {/each}
           </select>
         {:else if debuff.kind === "ranks"}
@@ -167,9 +169,9 @@
             {/each}
           </div>
         {:else if debuff.kind === "hand_types"}
-          <select aria-label="Hand mode" value={debuff.mode} onchange={(e) => patchDebuff(i, { ...debuff, mode: e.currentTarget.value === "only" ? "only" : "banned" })}>
-            <option value="banned">These hands don't score</option>
-            <option value="only">Only these hands score</option>
+          <select aria-label={t("cr.blind.handMode")} value={debuff.mode} onchange={(e) => patchDebuff(i, { ...debuff, mode: e.currentTarget.value === "only" ? "only" : "banned" })}>
+            <option value="banned">{t("cr.blind.theseHandsDonTScore")}</option>
+            <option value="only">{t("cr.blind.onlyTheseHandsScore")}</option>
           </select>
           <div class="checks">
             {#each POKER_HANDS as hand (hand)}
@@ -178,23 +180,23 @@
           </div>
         {:else if debuff.kind === "max_cards" || debuff.kind === "min_cards"}
           <label class="field">
-            <span class="field-label">Cards (1 to 5)</span>
+            <span class="field-label">{t("cr.blind.cards1To5")}</span>
             <input type="number" min="1" max="5" step="1" value={debuff.n} oninput={(e) => patchDebuff(i, { ...debuff, n: Math.round(Number(e.currentTarget.value) || 1) })} />
           </label>
         {:else if debuff.kind === "hand_size"}
           <label class="field">
-            <span class="field-label">Change (-1 to -3)</span>
+            <span class="field-label">{t("cr.blind.change1To3")}</span>
             <input type="number" min="-3" max="-1" step="1" value={debuff.delta} oninput={(e) => patchDebuff(i, { kind: "hand_size", delta: Math.round(Number(e.currentTarget.value) || -1) })} />
           </label>
         {:else if debuff.kind === "lose_dollars_per_card"}
           <label class="field">
-            <span class="field-label">Dollars per card (1 to 20)</span>
+            <span class="field-label">{t("cr.blind.dollarsPerCard1To")}</span>
             <input type="number" min="1" max="20" step="1" value={debuff.amount} oninput={(e) => patchDebuff(i, { kind: "lose_dollars_per_card", amount: Math.round(Number(e.currentTarget.value) || 1) })} />
           </label>
         {/if}
       </div>
     {/each}
-    <button type="button" class="btn ghost sm" onclick={() => { blind.debuffs = [...blind.debuffs, defaultDebuff("suit")]; touch(); }}>Add debuff</button>
+    <button type="button" class="btn ghost sm" onclick={() => { blind.debuffs = [...blind.debuffs, defaultDebuff("suit")]; touch(); }}>{t("cr.blind.addDebuff")}</button>
   </section>
 
   <DescriptionField
@@ -202,7 +204,7 @@
     {lines}
     description={blind.description}
     error={err("description")}
-    emptyHint="Add a debuff and the description will show up here."
+    emptyHint={t("cr.blind.addADebuffAndThe")}
     onauto={(on) => {
       blind.description_auto = on;
       if (on) blind.description = describeBlind(blind);

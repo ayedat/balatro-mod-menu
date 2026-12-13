@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel } from "./creatorLabels";
   import { MUSIC_WHENS, VANILLA_SOUNDS } from "./creator";
   import type { SoundAsset } from "./types";
 
@@ -11,18 +13,18 @@
   const detail = $derived.by(() => {
     if (sound.kind === "music") {
       const when = MUSIC_WHENS.find((item) => item.id === sound.when);
-      return when ? `Music · ${when.label}` : "Music";
+      return when ? `${t("cr.sound.music")} · ${listLabel("musicWhen", when)}` : t("cr.sound.music");
     }
     const replaced = VANILLA_SOUNDS.find((item) => item.id === sound.replaces);
-    return replaced ? `Replaces ${replaced.label}` : "Replaces a sound";
+    return replaced ? t("cr.sound.replacesName", { name: listLabel("sfx", replaced) }) : t("cr.sound.replacesASound");
   });
 </script>
 
 <article class="card" class:compact>
   <div class="mark" aria-hidden="true">{sound.kind === "music" ? "♪" : "🔊"}</div>
-  <h3 class="name">{sound.name || "Unnamed sound"}</h3>
+  <h3 class="name">{sound.name || t("cr.unnamed.sound")}</h3>
   <p class="kind">{detail}</p>
-  <p class="kind">{sound.has_file ? "File ready" : "No file yet"} · vol {sound.volume} · pitch {sound.pitch}</p>
+  <p class="kind">{t("cr.sound.fileVolPitch", { file: sound.has_file ? t("cr.sound.fileReady") : t("cr.sound.noFileYet"), volume: sound.volume, pitch: sound.pitch })}</p>
 </article>
 
 <style>

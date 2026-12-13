@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
 
   interface Props {
@@ -16,11 +17,11 @@
 
 <section class="section-card" aria-labelledby="desc-field">
   <div class="section-head">
-    <h3 id="desc-field" class="section-title">Description</h3>
+    <h3 id="desc-field" class="section-title">{t("cr.consumable.description")}</h3>
     <label class="auto">
-      <span>Auto</span>
+      <span>{t("cr.consumable.auto")}</span>
       <span class="switch">
-        <input type="checkbox" checked={auto} aria-label="Generate the description" onchange={(e) => onauto(e.currentTarget.checked)} />
+        <input type="checkbox" checked={auto} aria-label={t("cr.description.generateTheDescription")} onchange={(e) => onauto(e.currentTarget.checked)} />
         <span></span>
       </span>
     </label>
@@ -37,7 +38,7 @@
     </div>
   {:else}
     <label class="field">
-      <span class="field-label">Custom text, one line per line</span>
+      <span class="field-label">{t("cr.consumable.customTextOneLinePer")}</span>
       <textarea
         rows="5"
         value={description.join("\n")}
