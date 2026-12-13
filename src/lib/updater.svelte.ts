@@ -1,5 +1,6 @@
 // Self-update from github releases (tauri updater plugin).
 import { errText, inTauriApp } from "./api";
+import { t } from "./i18n/index.svelte";
 import { app } from "./state.svelte";
 
 type Update = Awaited<ReturnType<typeof import("@tauri-apps/plugin-updater").check>>;
@@ -31,7 +32,7 @@ class Updater {
 
   async check(manual = false) {
     if (!inTauriApp) {
-      if (manual) app.toast("updates only work in the installed app");
+      if (manual) app.toast(t("appUpdate.onlyInApp"));
       return;
     }
     if (this.checking || this.installing) return;
@@ -40,15 +41,15 @@ class Updater {
     try {
       const { check } = await import("@tauri-apps/plugin-updater");
       this.update = await check();
-      if (manual && !this.update) app.toast("you're on the newest version");
+      if (manual && !this.update) app.toast(t("appUpdate.newest"));
     } catch (e) {
       // no published release yet (or github is unreachable): nothing to update to
       const msg = errText(e);
       const none = /valid release JSON|404/i.test(msg);
       this.lastError = none ? null : msg;
       if (manual) {
-        if (none) app.toast("no newer version is out yet");
-        else app.toast(`couldn't check for updates: ${msg}`, "err");
+        if (none) app.toast(t("appUpdate.noneYet"));
+        else app.toast(t("appUpdate.checkFailed", { error: msg }), "err");
       }
     } finally {
       this.checking = false;
@@ -72,7 +73,7 @@ class Updater {
       const { relaunch } = await import("@tauri-apps/plugin-process");
       await relaunch();
     } catch (e) {
-      app.toast(`update failed: ${errText(e)}`, "err");
+      app.toast(t("appUpdate.failed", { error: errText(e) }), "err");
       this.installing = false;
     }
   }

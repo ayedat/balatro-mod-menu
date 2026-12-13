@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { untrack } from "svelte";
   import { api, errText } from "./api";
   import Icon from "./Icon.svelte";
@@ -17,9 +18,9 @@
   const groups = $derived.by(() => {
     const issues = report?.issues ?? [];
     const sections: { severity: DiagnosticSeverity; label: string; items: DiagnosticIssue[] }[] = [
-      { severity: "error", label: "errors", items: issues.filter((i) => i.severity === "error") },
-      { severity: "warning", label: "warnings", items: issues.filter((i) => i.severity === "warning") },
-      { severity: "info", label: "info", items: issues.filter((i) => i.severity === "info") },
+      { severity: "error", label: t("health.errorsH"), items: issues.filter((i) => i.severity === "error") },
+      { severity: "warning", label: t("health.warningsH"), items: issues.filter((i) => i.severity === "warning") },
+      { severity: "info", label: t("health.infoH"), items: issues.filter((i) => i.severity === "info") },
     ];
     return sections.filter((s) => s.items.length > 0);
   });
@@ -50,17 +51,17 @@
   function fixLabel(issue: DiagnosticIssue, fix: DiagnosticFixAction): string {
     switch (fix.kind) {
       case "install_lovely":
-        return issue.kind === "lovely_outdated" ? "Update Lovely" : "Install Lovely";
+        return issue.kind === "lovely_outdated" ? t("lovelyBtn.update") : t("lovelyBtn.install");
       case "clean_lovely_dll":
-        return "Remove duplicate DLL";
+        return t("health.removeDll");
       case "install_mod":
-        return issue.kind === "outdated_mod" ? `Update ${fix.title}` : `Install ${fix.title}`;
+        return issue.kind === "outdated_mod" ? t("health.updateMod", { name: fix.title }) : t("health.installMod", { name: fix.title });
       case "enable_mod":
-        return `Enable ${fix.title}`;
+        return t("health.enableMod", { name: fix.title });
       case "disable_mod":
-        return `Disable ${fix.title}`;
+        return t("health.disableMod", { name: fix.title });
       case "open_folder":
-        return "Open folder";
+        return t("health.openFolder");
     }
   }
 
@@ -86,7 +87,7 @@
           const s = await api.cleanDuplicateLovely();
           if (app.status) app.status.lovely = s;
           await app.refreshStatus();
-          app.toast("removed duplicate lovely dll.");
+          app.toast(t("health.removedDll"));
           break;
         }
         case "install_mod": {
@@ -96,12 +97,12 @@
         }
         case "enable_mod": {
           await app.setEnabled(fix.folder, true);
-          app.toast(`enabled ${fix.title}`);
+          app.toast(t("health.enabled", { name: fix.title }));
           break;
         }
         case "disable_mod": {
           await app.setEnabled(fix.folder, false);
-          app.toast(`disabled ${fix.title}`);
+          app.toast(t("health.disabled", { name: fix.title }));
           break;
         }
         case "open_folder": {
@@ -135,33 +136,33 @@
   >
     <div class="head">
       <div class="title-block">
-        <h2 id="health-title">Mod health check</h2>
+        <h2 id="health-title">{t("health.title")}</h2>
         {#if report}
           <div class="summary">
             {#if report.issues.length === 0}
-              <span class="pill ok"><Icon name="check" size={11} />All clear</span>
+              <span class="pill ok"><Icon name="check" size={11} />{t("health.allClear")}</span>
             {:else}
               {#if report.summary.errors > 0}
-                <span class="pill err">{report.summary.errors} {report.summary.errors === 1 ? "error" : "errors"}</span>
+                <span class="pill err">{t("health.nErrors", { count: report.summary.errors })}</span>
               {/if}
               {#if report.summary.warnings > 0}
-                <span class="pill warn">{report.summary.warnings} {report.summary.warnings === 1 ? "warning" : "warnings"}</span>
+                <span class="pill warn">{t("health.nWarnings", { count: report.summary.warnings })}</span>
               {/if}
               {#if report.summary.info > 0}
-                <span class="pill info">{report.summary.info} info</span>
+                <span class="pill info">{t("health.nInfo", { count: report.summary.info })}</span>
               {/if}
             {/if}
             <span class="muted meta">
-              {report.summary.mods_checked} {report.summary.mods_checked === 1 ? "mod" : "mods"} checked · {report.summary.enabled_count} on
+              {t("health.checked", { count: report.summary.mods_checked })} · {t("health.nOn", { count: report.summary.enabled_count })}
             </span>
           </div>
         {/if}
       </div>
       <div class="head-actions">
         <button type="button" class="btn ghost sm" disabled={loading || !!fixingId} onclick={scan}>
-          {#if loading}<span class="spinner" aria-hidden="true"></span>Scanning…{:else}<Icon name="refresh" size={14} />Re-scan{/if}
+          {#if loading}<span class="spinner" aria-hidden="true"></span>{t("health.scanning")}{:else}<Icon name="refresh" size={14} />{t("health.rescan")}{/if}
         </button>
-        <button type="button" class="btn ghost sm icon-only" onclick={onclose} aria-label="Close" data-autofocus>
+        <button type="button" class="btn ghost sm icon-only" onclick={onclose} aria-label={t("common.close")} data-autofocus>
           <Icon name="x" size={16} />
         </button>
       </div>
@@ -170,16 +171,16 @@
     <div class="body">
       {#if scanError}
         <div class="state-box err-box">
-          <p>couldn't run health check: {scanError}</p>
+          <p>{t("health.failed", { error: scanError })}</p>
         </div>
       {:else if loading && !report}
         <div class="state-box">
-          <p class="muted">checking your mods, dependencies, and lovely setup...</p>
+          <p class="muted">{t("health.checking")}</p>
         </div>
       {:else if report && report.issues.length === 0}
         <div class="state-box ok-box">
-          <strong>everything looks healthy!</strong>
-          <p class="muted">no missing dependencies, conflicts, or broken mod folders found.</p>
+          <strong>{t("health.healthy")}</strong>
+          <p class="muted">{t("health.healthyBody")}</p>
         </div>
       {:else if report}
         {#each groups as group (group.severity)}
@@ -191,7 +192,7 @@
                   <div class="issue-main">
                     <div class="issue-top">
                       <span class="pill {issue.severity === 'error' ? 'err' : issue.severity === 'warning' ? 'warn' : 'info'}">
-                        {issue.severity}
+                        {issue.severity === "error" ? t("health.sevError") : issue.severity === "warning" ? t("health.sevWarning") : t("health.sevInfo")}
                       </span>
                       <strong class="issue-title">{issue.title}</strong>
                       {#if issue.mod_title || issue.mod_folder}
@@ -210,7 +211,7 @@
                       >
                         {#if fixingId === issue.id}
                           <span class="spinner" aria-hidden="true"></span>
-                          fixing...
+                          {t("health.fixing")}
                         {:else}
                           {fixLabel(issue, issue.fix)}
                         {/if}
@@ -226,7 +227,7 @@
     </div>
 
     <div class="foot">
-      <button type="button" class="btn ghost" onclick={onclose}>Close</button>
+      <button type="button" class="btn ghost" onclick={onclose}>{t("common.close")}</button>
     </div>
   </div>
 </div>

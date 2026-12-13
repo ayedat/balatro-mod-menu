@@ -1,4 +1,5 @@
 /** Pure parser & validator for balatro-mod-menu:// deep links. */
+import { t } from "./i18n/index.svelte";
 
 export type ParsedDeepLink =
   | { kind: "mod"; id: string }
@@ -63,25 +64,25 @@ function isSupportedInstallTarget(u: URL): boolean {
 export function validateInstallUrl(raw: string): UrlCheck {
   const trimmed = raw.trim();
   if (!trimmed || CTRL_CHARS.test(trimmed)) {
-    return { ok: false, why: "that link isn't a valid https:// URL" };
+    return { ok: false, why: t("link.notHttps") };
   }
   let u: URL;
   try {
     u = new URL(trimmed);
   } catch {
-    return { ok: false, why: "that link isn't a valid https:// URL" };
+    return { ok: false, why: t("link.notHttps") };
   }
   if (u.protocol !== "https:") {
-    return { ok: false, why: "only https:// links are allowed" };
+    return { ok: false, why: t("link.httpsOnly") };
   }
   if (u.username || u.password) {
-    return { ok: false, why: "links with embedded credentials aren't allowed" };
+    return { ok: false, why: t("link.credentials") };
   }
   if (isDisallowedHost(u.hostname)) {
-    return { ok: false, why: "links to local or private hosts aren't allowed" };
+    return { ok: false, why: t("link.private") };
   }
   if (!isSupportedInstallTarget(u)) {
-    return { ok: false, why: "only GitHub repository links or direct .zip links can be installed" };
+    return { ok: false, why: t("link.githubOrZip") };
   }
   return { ok: true, url: u.href, host: u.hostname };
 }
@@ -106,18 +107,18 @@ function safeDecode(s: string): string | null {
 export function parseDeepLink(raw: string): ParsedDeepLink {
   const trimmed = raw.trim();
   if (!trimmed || CTRL_CHARS.test(trimmed) || !SCHEME.test(trimmed)) {
-    return { kind: "bad", why: "that link isn't something this app understands" };
+    return { kind: "bad", why: t("link.unknown") };
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { kind: "bad", why: "that link is malformed" };
+    return { kind: "bad", why: t("link.malformed") };
   }
 
   if (parsed.protocol.toLowerCase() !== "balatro-mod-menu:") {
-    return { kind: "bad", why: "that link isn't something this app understands" };
+    return { kind: "bad", why: t("link.unknown") };
   }
 
   let action = parsed.hostname.toLowerCase();
@@ -144,15 +145,15 @@ export function parseDeepLink(raw: string): ParsedDeepLink {
     }
     if (queryId !== null) {
       const id = queryId.trim();
-      return id ? { kind: "mod", id } : { kind: "bad", why: "missing mod id in link" };
+      return id ? { kind: "mod", id } : { kind: "bad", why: t("link.noModId") };
     }
     if (!rawPath) {
-      return { kind: "bad", why: "missing mod or url in link" };
+      return { kind: "bad", why: t("link.noModOrUrl") };
     }
     const decoded = safeDecode(rawPath);
-    if (decoded === null) return { kind: "bad", why: "that link is malformed" };
+    if (decoded === null) return { kind: "bad", why: t("link.malformed") };
     const id = decoded.replace(/\/+$/, "").trim();
-    return id ? { kind: "mod", id } : { kind: "bad", why: "missing mod id in link" };
+    return id ? { kind: "mod", id } : { kind: "bad", why: t("link.noModId") };
   }
 
   if (action === "link") {
@@ -165,11 +166,11 @@ export function parseDeepLink(raw: string): ParsedDeepLink {
         candidate = parsed.search ? `${rawPath}${parsed.search}` : rawPath;
       } else {
         const decoded = safeDecode(rawPath);
-        if (decoded === null) return { kind: "bad", why: "that link is malformed" };
+        if (decoded === null) return { kind: "bad", why: t("link.malformed") };
         candidate = decoded;
       }
     } else {
-      return { kind: "bad", why: "missing url in link" };
+      return { kind: "bad", why: t("link.noUrl") };
     }
     const check = validateInstallUrl(candidate);
     return check.ok ? { kind: "link", link: check.url, host: check.host } : { kind: "bad", why: check.why };
@@ -181,13 +182,13 @@ export function parseDeepLink(raw: string): ParsedDeepLink {
       code = queryCode.trim();
     } else if (rawPath) {
       const decoded = safeDecode(rawPath);
-      if (decoded === null) return { kind: "bad", why: "that link is malformed" };
+      if (decoded === null) return { kind: "bad", why: t("link.malformed") };
       code = decoded.replace(/\/+$/, "").trim();
     } else {
-      return { kind: "bad", why: "missing modpack code in link" };
+      return { kind: "bad", why: t("link.noPackCode") };
     }
-    return code ? { kind: "pack", code } : { kind: "bad", why: "missing modpack code in link" };
+    return code ? { kind: "pack", code } : { kind: "bad", why: t("link.noPackCode") };
   }
 
-  return { kind: "bad", why: "that link isn't something this app understands" };
+  return { kind: "bad", why: t("link.unknown") };
 }

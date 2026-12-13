@@ -22,6 +22,11 @@ const FOCUSABLE_SELECTOR = [
 
 const modalStack: ModalEntry[] = [];
 
+/** True while any modal dialog is open (app shortcuts stay quiet then). */
+export function isModalOpen(): boolean {
+  return modalStack.length > 0;
+}
+
 let scrollLockCount = 0;
 let savedBodyOverflow = "";
 let savedBodyPaddingRight = "";

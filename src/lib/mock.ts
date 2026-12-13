@@ -1,5 +1,6 @@
 // Fake backend for working on the UI in a normal browser. Not used in the app.
-import { consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
+import { PREVIEW_ATLASES, renderAtlasPreview } from "./cards";
+import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
 import type {
   Backup,
   BootstrapData,
@@ -62,10 +63,31 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let creatorMods: CreatorMod[] = [];
 let creatorReady = false;
 const creatorArt = new Map<string, string>();
+const creatorSounds = new Map<string, string>();
+const atlasCache = new Map<string, string>();
 const creatorInstalls = new Map<string, { folder: string; hash: string }>();
 
 function creatorArtKey(id: string, key: string): string {
   return `${id}/${key}`;
+}
+
+function pngSize(b64: string): { width: number; height: number } | null {
+  let bytes: Uint8Array;
+  try {
+    const bin = atob(b64);
+    bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  if (bytes.length < 24) return null;
+  const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  return { width, height };
+}
+
+function expectPng(label: string, b64: string, width: number, height: number) {
+  const size = pngSize(b64);
+  if (!size || size.width !== width || size.height !== height) throw `${label}: expected ${width}x${height}`;
 }
 
 function seedCreator() {
@@ -113,9 +135,37 @@ function seedCreator() {
       consumable_types: [{ key: "rune", name: "Rune", primary_colour: "2F6FED", secondary_colour: "C9D8FF", shop_rate: 2 }],
       jokers,
       consumables,
+      decks: [],
+      vouchers: [],
+      challenges: [],
+      tags: [],
+      blinds: [],
+      boosters: [],
+      enhancements: [],
+      seals: [],
+      editions: [],
+      suits: [],
+      ranks: [],
+      sounds: [],
+      textures: [],
       created_at: now - 86400,
       updated_at: now - 3600,
     },
+  ];
+}
+
+function artBearing(mod: CreatorMod) {
+  return [
+    ...mod.jokers,
+    ...(mod.consumables ?? []),
+    ...(mod.decks ?? []),
+    ...(mod.vouchers ?? []),
+    ...(mod.tags ?? []),
+    ...(mod.blinds ?? []),
+    ...(mod.boosters ?? []),
+    ...(mod.enhancements ?? []),
+    ...(mod.seals ?? []),
+    ...(mod.textures ?? []),
   ];
 }
 
@@ -123,13 +173,19 @@ function creatorStamp(mod: CreatorMod): string {
   const { created_at: _created, updated_at: _updated, ...rest } = mod;
   void _created;
   void _updated;
-  const artStamp = [...mod.jokers, ...(mod.consumables ?? [])]
+  const artStamp = [...artBearing(mod), ...(mod.suits ?? [])]
     .map((item) => {
       const img = creatorArt.get(creatorArtKey(mod.id, item.key)) ?? "";
       return `${item.key}:${img.length}:${img.slice(-32)}`;
     })
     .join("|");
-  return `${JSON.stringify(rest)}@${artStamp}`;
+  const soundStamp = (mod.sounds ?? [])
+    .map((sound) => {
+      const clip = creatorSounds.get(creatorArtKey(mod.id, sound.key)) ?? "";
+      return `${sound.key}:${clip.length}`;
+    })
+    .join("|");
+  return `${JSON.stringify(rest)}@${artStamp}@${soundStamp}`;
 }
 
 function creatorById(id: string): CreatorMod {
@@ -141,21 +197,30 @@ function creatorById(id: string): CreatorMod {
 
 function creatorItemKeys(mod: CreatorMod | undefined): string[] {
   if (!mod) return [];
-  return [...(mod.jokers ?? []).map((joker) => joker.key), ...(mod.consumables ?? []).map((card) => card.key)];
+  return [...artBearing(mod), ...(mod.suits ?? [])].map((item) => item.key);
 }
 
-function syncCreatorArt(id: string, prevKeys: string[], nextKeys: string[]) {
+function soundKeys(mod: CreatorMod | undefined): string[] {
+  if (!mod) return [];
+  return (mod.sounds ?? []).map((sound) => sound.key);
+}
+
+function syncNamed(store: Map<string, string>, id: string, prevKeys: string[], nextKeys: string[]) {
   const removed = prevKeys.filter((key) => !nextKeys.includes(key));
   const added = nextKeys.filter((key) => !prevKeys.includes(key));
   if (removed.length === 1 && added.length === 1) {
     const from = creatorArtKey(id, removed[0]);
     const to = creatorArtKey(id, added[0]);
-    const img = creatorArt.get(from);
-    if (img && !creatorArt.has(to)) creatorArt.set(to, img);
-    creatorArt.delete(from);
+    const img = store.get(from);
+    if (img && !store.has(to)) store.set(to, img);
+    store.delete(from);
     return;
   }
-  for (const key of removed) creatorArt.delete(creatorArtKey(id, key));
+  for (const key of removed) store.delete(creatorArtKey(id, key));
+}
+
+function syncCreatorArt(id: string, prevKeys: string[], nextKeys: string[]) {
+  syncNamed(creatorArt, id, prevKeys, nextKeys);
 }
 
 function creatorFolder(mod: CreatorMod): string {
@@ -202,8 +267,15 @@ function saveCreatorMod(input: CreatorMod): CreatorMod {
   const prev = creatorMods.find((item) => item.id === input?.id);
   const saved = normaliseCreatorMod(input, creatorMods);
   syncCreatorArt(saved.id, creatorItemKeys(prev), creatorItemKeys(saved));
-  for (const item of [...saved.jokers, ...(saved.consumables ?? [])]) {
+  syncNamed(creatorSounds, saved.id, soundKeys(prev), soundKeys(saved));
+  for (const item of artBearing(saved)) {
     item.has_art = creatorArt.has(creatorArtKey(saved.id, item.key));
+  }
+  for (const suit of saved.suits ?? []) {
+    suit.has_icon = creatorArt.has(creatorArtKey(saved.id, suit.key));
+  }
+  for (const sound of saved.sounds ?? []) {
+    sound.has_file = creatorSounds.has(creatorArtKey(saved.id, sound.key));
   }
   creatorMods = [saved, ...creatorMods.filter((item) => item.id !== saved.id)];
   return saved;
@@ -212,9 +284,16 @@ function saveCreatorMod(input: CreatorMod): CreatorMod {
 export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(150);
   const r = (v: unknown) => v as T;
+  // #nogame: Balatro isn't found until a game folder is set (first-run guide testing).
+  const gameFound = location.hash !== "#nogame" || !!settings.game_dir;
   const makeStatus = (): Status => ({
-    paths: { platform: "windows", game_dir: "C:/Steam/steamapps/common/Balatro", mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods", proton: false },
-    game_found: true,
+    paths: {
+      platform: "windows",
+      game_dir: gameFound ? (settings.game_dir ?? "C:/Steam/steamapps/common/Balatro") : null,
+      mods_dir: "C:/Users/you/AppData/Roaming/Balatro/Mods",
+      proton: false,
+    },
+    game_found: gameFound,
     lovely,
     version: "0.1.0-dev",
   });
@@ -247,13 +326,70 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       if (!index || args.force) {
         const res = await fetch("/dev-index.json");
         index = res.ok ? await res.json() : { generated_at: 0, mods: [] };
-        index!.mods.push(...mockCreations());
+        // e2e tests turn these off so their fixed mod list stays exact
+        if (localStorage.getItem("bmm.mock.noCreations") !== "1") index!.mods.push(...mockCreations());
       }
       return r(index);
     }
     case "get_description": {
       const m = index?.mods.find((m) => m.id === args.id);
-      return r(m?.description ?? m?.summary ?? "");
+      const text = m?.description ?? m?.summary ?? "";
+      // Sample screenshots and a badge, so the gallery has something to show.
+      return r(
+        `[![build](https://img.shields.io/badge/build-passing-green)](https://example.com)\n\n${text}\n\n` +
+          "## Screenshots\n\n![Run with the new jokers](https://mock.shots/1.png)\n\n![Collection page](https://mock.shots/2.png)\n",
+      );
+    }
+    case "mod_page": {
+      const m = index?.mods.find((m) => m.id === args.id);
+      await wait(400);
+      const now = Math.floor(Date.now() / 1000);
+      const gh = /github\.com\/([^/]+)\/([^/#?]+)/i.exec(m?.repo ?? "");
+      const repoUrl = gh ? `https://github.com/${gh[1]}/${gh[2]}` : null;
+      const latest = (m?.version ?? "1.0.0").replace(/^v/i, "");
+      const versions = [latest, "1.3.0", "1.2.1", "1.2.0", "1.1.0", "1.0.0"].map((v, i) => ({
+        version: /^\d/.test(v) ? `v${v}` : v,
+        title: i === 0 ? "The big joker update" : undefined,
+        published_at: now - 86400 * (i * 17 + 2),
+        downloads: 4200 - i * 600,
+        body:
+          i % 2 === 0
+            ? "### Added\n- 12 new jokers\n- a **Spectral** card that copies a seal\n\n### Fixed\n- crash when selling a negative joker"
+            : "",
+        url: repoUrl ? `${repoUrl}/releases/tag/v${v}` : undefined,
+        prerelease: i === 1,
+      }));
+      return r({
+        links: [
+          ...(repoUrl ? [{ kind: "source", label: "Source code", url: repoUrl }] : []),
+          ...(repoUrl ? [{ kind: "issues", label: "Report a bug", url: `${repoUrl}/issues` }] : []),
+          ...(repoUrl ? [{ kind: "releases", label: "Releases", url: `${repoUrl}/releases` }] : []),
+          ...(m?.source === "bmi"
+            ? [{ kind: "index", label: "Mod index entry", url: `https://github.com/skyline69/balatro-mod-index/tree/main/mods/${m.id.slice(4)}` }]
+            : []),
+          { kind: "download", label: "Direct download", url: m?.download_url ?? "https://example.com" },
+        ],
+        stats: repoUrl
+          ? { repo: `${gh![1]}/${gh![2]}`, stars: 1234, forks: 56, open_issues: 7, license: "GPL-3.0", topics: ["balatro"], archived: false, pushed_at: now - 3600 * 5 }
+          : undefined,
+        versions,
+        versions_source: "github_releases",
+        versions_url: repoUrl ? `${repoUrl}/releases` : undefined,
+        changelog: {
+          markdown:
+            "# Changelog\n\n## 1.3.0\n- new deck: **Gambler's Deck**\n- rebalanced Blueprint copies\n\n## 1.2.1\n- fixed the shop softlock\n\n## 1.2.0\n- first Thunderstore release",
+          url: repoUrl ? `${repoUrl}/blob/HEAD/CHANGELOG.md` : undefined,
+        },
+        readme: repoUrl
+          ? {
+              markdown:
+                "# " + (m?.title ?? "Mod") + "\n\nThe full README from GitHub.\n\n![Settings menu](docs/settings.png)\n\n## Install\n1. Get Steamodded\n2. Drop the folder in Mods",
+              url: `${repoUrl}/blob/HEAD/README.md`,
+              base: { raw: `https://mock.shots/raw/`, web: `${repoUrl}/blob/HEAD/` },
+            }
+          : undefined,
+        notices: [],
+      });
     }
     case "list_installed":
       return r(structuredClone(installed));
@@ -565,6 +701,9 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       for (const key of [...creatorArt.keys()]) {
         if (key.startsWith(`${id}/`)) creatorArt.delete(key);
       }
+      for (const key of [...creatorSounds.keys()]) {
+        if (key.startsWith(`${id}/`)) creatorSounds.delete(key);
+      }
       creatorMods = creatorMods.filter((item) => item.id !== id);
       return r(undefined);
     }
@@ -578,20 +717,76 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
         .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "")
         .replace(/\s/g, "");
       const mod = creatorById(id);
-      const item = mod.jokers.find((entry) => entry.key === jokerKey) ?? mod.consumables?.find((entry) => entry.key === jokerKey);
-      if (!item) throw "jokerKey: no item with that key";
+      const kind = artKind(mod, jokerKey);
+      if (!kind) throw "jokerKey: no item with that key";
       if (!png1x) throw "png1x: image data is empty";
       if (!png2x) throw "png2x: image data is empty";
       if (!/^[A-Za-z0-9+/=]+$/.test(png1x)) throw "png1x: expected base64 image data";
       if (!/^[A-Za-z0-9+/=]+$/.test(png2x)) throw "png2x: expected base64 image data";
+      let size = artSize(kind);
+      if (kind === "texture") {
+        const patch = mod.textures?.find((entry) => entry.key === jokerKey);
+        const atlas = PREVIEW_ATLASES.find((entry) => entry.key === patch?.atlas);
+        if (!patch) throw "jokerKey: no item with that key";
+        if (!atlas) throw "atlas: unknown atlas";
+        size = { px: atlas.px, py: atlas.py };
+      }
+      expectPng("png1x", png1x, size.px, size.py);
+      expectPng("png2x", png2x, size.px * 2, size.py * 2);
       creatorArt.set(creatorArtKey(id, jokerKey), `data:image/png;base64,${png2x}`);
-      item.has_art = true;
+      if (kind === "suit") {
+        const suit = mod.suits?.find((entry) => entry.key === jokerKey);
+        if (!suit) throw "jokerKey: no item with that key";
+        suit.has_icon = true;
+      } else {
+        const item = artBearing(mod).find((entry) => entry.key === jokerKey);
+        if (!item) throw "jokerKey: no item with that key";
+        item.has_art = true;
+      }
       mod.updated_at = Math.floor(Date.now() / 1000);
       return r(undefined);
     }
     case "creator_get_art": {
       seedCreator();
       return r(creatorArt.get(creatorArtKey(String(args.id ?? ""), String(args.jokerKey ?? ""))) ?? null);
+    }
+    case "creator_set_sound": {
+      const id = String(args.id ?? "");
+      const key = String(args.key ?? "");
+      const ext = args.ext;
+      if (ext !== "ogg" && ext !== "wav") throw "ext: expected ogg or wav";
+      const mod = creatorById(id);
+      const sound = mod.sounds?.find((entry) => entry.key === key);
+      if (!sound) throw "key: no sound with that key";
+      const data = String(args.data ?? "");
+      const raw = data.replace(/^data:[^,]*,/i, "").replace(/\s/g, "");
+      if (!raw) throw "data: sound data is empty";
+      if (!/^[A-Za-z0-9+/=]+$/.test(raw)) throw "data: expected base64 audio";
+      const pad = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
+      const bytes = Math.floor((raw.length * 3) / 4) - pad;
+      if (bytes > 20 * 1024 * 1024) throw "data: sound is larger than 20 MB";
+      const mime = ext === "ogg" ? "audio/ogg" : "audio/wav";
+      creatorSounds.set(creatorArtKey(id, key), data.startsWith("data:") ? data : `data:${mime};base64,${raw}`);
+      sound.has_file = true;
+      mod.updated_at = Math.floor(Date.now() / 1000);
+      return r(undefined);
+    }
+    case "creator_get_sound": {
+      seedCreator();
+      return r(creatorSounds.get(creatorArtKey(String(args.id ?? ""), String(args.key ?? ""))) ?? null);
+    }
+    case "creator_list_atlases":
+      return r(PREVIEW_ATLASES.map((atlas) => ({ ...atlas })));
+    case "creator_atlas_image": {
+      const key = String(args.key ?? "");
+      const atlas = PREVIEW_ATLASES.find((entry) => entry.key === key);
+      if (!atlas) throw "key: unknown atlas";
+      let url = atlasCache.get(key);
+      if (!url) {
+        url = renderAtlasPreview(atlas);
+        atlasCache.set(key, url);
+      }
+      return r(url);
     }
     case "creator_build":
       return r(previewBuild(args.mod as CreatorMod));
