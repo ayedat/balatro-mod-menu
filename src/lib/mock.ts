@@ -3,6 +3,7 @@ import { PREVIEW_ATLASES, renderAtlasPreview } from "./cards";
 import { artKind, artSize, consumableFromTemplate, jokerFromTemplate, normaliseCreatorMod, previewBuild, renderJokerArt } from "./creator";
 import type {
   Backup,
+  Crash,
   BootstrapData,
   CreatorMod,
   DiagnosticIssue,
@@ -297,10 +298,32 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
     lovely,
     version: "0.1.0-dev",
   });
-  const makeCrash = () =>
-    location.hash === "#crash"
-      ? { log_file: "x", time: 5, excerpt: 'ERROR - Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index nil', suspects: installed.slice(0, 1).map((i) => i.folder) }
-      : null;
+  const makeCrash = (): Crash | null => {
+    if (location.hash !== "#crash") return null;
+    const m = installed.find((i) => !/^(smods|steamodded)/i.test(i.folder) && !/steamodded/i.test(i.marker?.title ?? ""));
+    const folder = m?.folder ?? "Cryptid";
+    return {
+      log_file: "x",
+      time: 5,
+      excerpt:
+        'ERROR - [G] Oops! The game crashed\n[SMODS Cryptid "items/joker.lua"]:12: attempt to index field \'ability\' (a nil value)\nStack Traceback\n===============\n(3) Lua method \'calculate\' at file \'items/joker.lua:12\' (from mod with id Cryptid)',
+      suspects: [folder],
+      message: "attempt to index field 'ability' (a nil value)",
+      location: '[SMODS Cryptid "items/joker.lua"]:12',
+      cause: { kind: "mod_bug" },
+      culprits: [
+        { folder, title: m?.marker?.title ?? folder, version: m?.marker?.version ?? "0.5.3", enabled: true, evidence: ["error", "stack"], creation: null },
+      ],
+      fixes: [
+        { kind: "update", folder },
+        { kind: "disable", folder },
+      ],
+      game_version: "1.0.1o-FULL",
+      smods_version: "1.0.0~BETA-0711a",
+      lovely_version: "0.7.1",
+      failed_patches: [],
+    };
+  };
 
   switch (cmd) {
     case "bootstrap":
@@ -611,6 +634,11 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       return r(undefined);
     case "last_crash":
       return r(makeCrash());
+    case "conflicts_before_install":
+    {
+      const other = installed.find((i) => !/^(smods|steamodded)/i.test(i.folder) && i.marker?.id !== args.id);
+      return r(location.hash === "#clash" && other ? [other.marker?.title ?? other.folder] : []);
+    }
     case "perf_status":
       return r(makePerf());
     case "perf_apply":

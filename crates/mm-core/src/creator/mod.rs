@@ -3678,6 +3678,11 @@ fn project_hash(project: &[u8]) -> String {
     sha256_hex(&data)
 }
 
+/// The Create-tab project an installed mod folder was made from, if any.
+pub fn creation_id(dir: &Path) -> Option<String> {
+    read_marker(dir).map(|m| m.id)
+}
+
 fn read_marker(dir: &Path) -> Option<CreatorMarker> {
     let bytes = std::fs::read(dir.join(MARKER_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()

@@ -1012,6 +1012,7 @@ impl InstalledCache {
                 out.push(format!("{title} doesn't work with {other_title}"));
             }
         }
+        out.extend(crate::clash::clashes_for(&self.installed, title, path));
         out
     }
 }
@@ -1524,6 +1525,55 @@ pub fn conflicts_for(installed: &[InstalledMod], title: &str, path: &Path) -> Ve
             || conflicts_match(&other.specs, &my.names, my.version.as_deref())
         {
             out.push(format!("{title} doesn't work with {}", other.title));
+        }
+    }
+    out.extend(crate::clash::clashes_for(installed, title, path));
+    out
+}
+
+/// Turned-on mods that clash with `entry` before it's installed, in both
+/// directions: the entry's own `conflicts` (from the index) and every installed
+/// mod's manifest `conflicts` that name it. Returns the clashing mods' titles.
+pub fn conflicts_before_install(installed: &[InstalledMod], entry: &crate::model::ModEntry) -> Vec<String> {
+    let mut entry_names: HashSet<String> = HashSet::new();
+    for s in [Some(entry.title.as_str()), entry.folder_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .chain(entry.mod_ids.iter().map(String::as_str))
+    {
+        let k = norm(s);
+        if !k.is_empty() {
+            entry_names.insert(k);
+        }
+    }
+    let entry_specs: Vec<(String, Option<String>)> =
+        entry.conflicts.iter().flat_map(|c| manifest::dep_specs(c)).collect();
+    let entry_version = (!entry.version.trim().is_empty()).then(|| entry.version.trim().to_string());
+    let mut out: Vec<String> = Vec::new();
+    for m in installed.iter().filter(|m| m.enabled) {
+        // reinstalling or updating the same mod isn't a clash
+        if m.marker.as_ref().is_some_and(|mk| mk.id == entry.id) {
+            continue;
+        }
+        let man = manifest::find_manifest(&m.path);
+        let names = names_of_with_manifest(m, man.as_ref());
+        if !names.is_disjoint(&entry_names) {
+            continue;
+        }
+        let version = mod_version(m, man.as_ref());
+        let theirs = conflict_specs(man.as_ref());
+        if conflicts_match(&entry_specs, &names, version.as_deref())
+            || conflicts_match(&theirs, &entry_names, entry_version.as_deref())
+        {
+            let title = m
+                .marker
+                .as_ref()
+                .map(|mk| mk.title.clone())
+                .or_else(|| man.as_ref().map(|x| x.name.clone()).filter(|n| !n.is_empty()))
+                .unwrap_or_else(|| m.folder.clone());
+            if !out.contains(&title) {
+                out.push(title);
+            }
         }
     }
     out
@@ -2221,6 +2271,33 @@ mod tests {
             !mods.join("Amulet").join(IGNORE).exists(),
             "Amulet must remain enabled"
         );
+    }
+
+    #[test]
+    fn conflicts_before_install_checks_both_directions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path();
+        std::fs::create_dir_all(mods.join("Hater")).unwrap();
+        std::fs::write(
+            mods.join("Hater/m.json"),
+            r#"{"id":"Hater","name":"Hater","main_file":"h.lua","conflicts":["NewThing (<<2.0)"]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(mods.join("Calm")).unwrap();
+        std::fs::write(mods.join("Calm/m.json"), r#"{"id":"Calm","main_file":"c.lua"}"#).unwrap();
+        let installed = list_installed(mods).unwrap();
+        let mut e = crate::model::ModEntry {
+            id: "ts:x-NewThing".into(),
+            title: "New Thing".into(),
+            version: "1.5.0".into(),
+            mod_ids: vec!["NewThing".into()],
+            ..Default::default()
+        };
+        assert_eq!(conflicts_before_install(&installed, &e), vec!["Hater"]);
+        e.version = "2.1.0".into();
+        assert!(conflicts_before_install(&installed, &e).is_empty());
+        e.conflicts = vec!["Calm".into()];
+        assert_eq!(conflicts_before_install(&installed, &e), vec!["Calm"]);
     }
 
     #[test]

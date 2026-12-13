@@ -66,11 +66,56 @@ export interface Profile {
   created_at: number;
 }
 
+export type CrashCause =
+  | { kind: "duplicate_steamodded" }
+  | { kind: "needs_talisman" }
+  | { kind: "big_numbers" }
+  | { kind: "old_steamodded"; needed: string; have: string | null }
+  | { kind: "missing_dependency"; names: string[] }
+  | { kind: "missing_module"; module: string }
+  | { kind: "broken_patch"; file: string }
+  | { kind: "missing_file"; file: string }
+  | { kind: "out_of_memory" }
+  | { kind: "mod_bug" }
+  | { kind: "unknown" };
+
+export type CrashEvidence = "error" | "stack" | "patch" | "requirement";
+
+export interface CrashCulprit {
+  folder: string;
+  title: string;
+  version: string | null;
+  enabled: boolean;
+  evidence: CrashEvidence[];
+  /** Create-tab project id when the mod was made in the app. */
+  creation: string | null;
+}
+
+export type CrashFix =
+  | { kind: "update"; folder: string }
+  | { kind: "disable"; folder: string }
+  | { kind: "reinstall"; folder: string }
+  | { kind: "reinstall_creation"; id: string; folder: string }
+  | { kind: "edit_creation"; id: string }
+  | { kind: "install"; name: string }
+  | { kind: "update_steamodded" }
+  | { kind: "health_check" };
+
 export interface Crash {
   log_file: string;
   time: number;
   excerpt: string;
   suspects: string[];
+  /** Older builds didn't send the fields below. */
+  message?: string;
+  location?: string | null;
+  cause?: CrashCause;
+  culprits?: CrashCulprit[];
+  fixes?: CrashFix[];
+  game_version?: string | null;
+  smods_version?: string | null;
+  lovely_version?: string | null;
+  failed_patches?: { folder: string | null; target: string }[];
 }
 
 export type Lua =

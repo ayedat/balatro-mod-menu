@@ -200,6 +200,7 @@ export const api = {
   modConfigGet: (folder: string) => call<ModConfig>("mod_config_get", { folder }),
   modConfigSet: (modId: string, value: Lua) => call<void>("mod_config_set", { modId, value }),
   lastCrash: () => dedup("last_crash", () => call<Crash | null>("last_crash")),
+  conflictsBeforeInstall: (id: string) => call<string[]>("conflicts_before_install", { id }),
   takePendingDeepLinks: () => call<string[]>("take_pending_deep_links"),
   modChangelog: (id: string) => call<ModChangelog>("mod_changelog", { id }),
   modPage: (id: string) => dedup(`mod_page:${id}`, () => call<ModPage>("mod_page", { id })),

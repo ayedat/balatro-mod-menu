@@ -12,6 +12,7 @@
   import Thumb from "./Thumb.svelte";
   import type { InstalledMod, ModEntry } from "./types";
   import { t, type TKey } from "./i18n/index.svelte";
+  import { ui } from "./ui.svelte";
   import WhatsNew from "./WhatsNew.svelte";
 
   let { onopen, onperformance }: { onopen: (m: ModEntry) => void; onperformance?: () => void } = $props();
@@ -43,6 +44,12 @@
   let confirming = $state<string | null>(null);
   let configFor = $state<{ folder: string; title: string } | null>(null);
   let healthOpen = $state(false);
+  $effect(() => {
+    if (ui.healthRequested) {
+      healthOpen = true;
+      ui.healthRequested = false;
+    }
+  });
   let link = $state("");
   let query = $state("");
   let filter = $state<Filter>("all");
