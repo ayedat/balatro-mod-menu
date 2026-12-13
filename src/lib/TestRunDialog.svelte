@@ -8,6 +8,7 @@
   import { api } from "./api";
   import { backdropClose, modal } from "./modal";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
   import Icon from "./Icon.svelte";
   import { isSteamoddedInstalled } from "./creator";
   import { VANILLA_ITEMS } from "./vanillaItems";
@@ -36,18 +37,18 @@
     edition: "editions",
   };
 
-  const groups: { list: ListKey; label: string; hint?: string }[] = [
-    { list: "jokers", label: "Jokers", hint: "In your joker slots. Slots grow if needed." },
-    { list: "consumables", label: "Cards", hint: "In your consumable slots." },
-    { list: "vouchers", label: "Vouchers", hint: "Already redeemed." },
-    { list: "tags", label: "Tags", hint: "Added at the start." },
-    { list: "boosters", label: "Booster packs", hint: "The first one opens right away. Others show up in the first shop." },
-    { list: "enhancements", label: "Enhancements", hint: "Put on half of your deck." },
-    { list: "seals", label: "Seals", hint: "Put on half of your deck." },
-    { list: "editions", label: "Editions", hint: "Put on half of your deck." },
-  ];
+  const groups = $derived<{ list: ListKey; label: string; hint?: string }[]>([
+    { list: "jokers", label: t("cr.test.group.jokers"), hint: t("cr.test.hint.jokers") },
+    { list: "consumables", label: t("cr.test.group.consumables"), hint: t("cr.test.hint.consumables") },
+    { list: "vouchers", label: t("cr.test.group.vouchers"), hint: t("cr.test.hint.vouchers") },
+    { list: "tags", label: t("cr.test.group.tags"), hint: t("cr.test.hint.tags") },
+    { list: "boosters", label: t("cr.test.group.boosters"), hint: t("cr.test.hint.boosters") },
+    { list: "enhancements", label: t("cr.test.group.enhancements"), hint: t("cr.test.hint.halfDeck") },
+    { list: "seals", label: t("cr.test.group.seals"), hint: t("cr.test.hint.halfDeck") },
+    { list: "editions", label: t("cr.test.group.editions"), hint: t("cr.test.hint.halfDeck") },
+  ]);
 
-  const STAKES = ["White", "Red", "Green", "Black", "Blue", "Purple", "Orange", "Gold"];
+  const STAKES = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 
   function items(list: ListKey | "decks" | "challenges" | "blinds"): { key: string; name: string }[] {
     const all = (mod[list] ?? []) as { key: string; name: string }[];
@@ -124,14 +125,14 @@
     try {
       await api.creatorTestRun(mod.id, buildPlan());
       await app.refreshInstalled();
-      app.toast(menuOnly ? `Opening Balatro with ${mod.name}` : `Starting a test run of ${mod.name}`, {
+      app.toast(menuOnly ? t("cr.test.toastOpening", { name: mod.name }) : t("cr.test.toastStarting", { name: mod.name }), {
         tone: "ok",
-        detail: "Saving is paused in the game until you close it.",
+        detail: t("cr.test.toastSavingPaused"),
       });
       onlaunched?.();
       onclose();
     } catch (e) {
-      app.toastError(e, "Couldn't start the test run");
+      app.toastError(e, t("cr.test.couldntStart"));
     } finally {
       busy = false;
     }
@@ -147,37 +148,37 @@
     use:modal={{ onclose, canClose: () => !busy }}
   >
     <header class="dialog-head">
-      <h2 id="test-title">Test {mod.name || "this mod"} in game</h2>
-      <button type="button" class="btn ghost sm icon-only" aria-label="Close" onclick={onclose}>
+      <h2 id="test-title">{t("cr.test.title", { name: mod.name || t("cr.test.thisMod") })}</h2>
+      <button type="button" class="btn ghost sm icon-only" aria-label={t("common.close")} onclick={onclose}>
         <Icon name="x" size={16} />
       </button>
     </header>
 
     <p class="lead">
       {#if menuOnly}
-        This mod has nothing to hand out in a run, so this installs it and opens Balatro to the main menu.
+        {t("cr.test.leadMenu")}
       {:else}
-        Installs the mod and starts Balatro straight into a new run with what you pick here.
+        {t("cr.test.leadRun")}
       {/if}
     </p>
 
     {#if noMods}
-      <p class="banner warn">Set the Mods folder in Settings first.</p>
+      <p class="banner warn">{t("cr.test.noMods")}</p>
     {:else if steamMissing}
-      <p class="banner warn">Steamodded doesn't look installed. The test run needs it, so install it from the Create tab first.</p>
+      <p class="banner warn">{t("cr.test.steamMissing")}</p>
     {/if}
 
     {#if !menuOnly}
       {#if visibleGroups.length > 0}
-        <section class="picks" aria-label="Start with">
-          <h3 class="section-title">Start with</h3>
+        <section class="picks" aria-label={t("cr.test.startWith")}>
+          <h3 class="section-title">{t("cr.test.startWith")}</h3>
           {#each visibleGroups as g (g.list)}
             <fieldset class="group">
               <legend>
                 {g.label}
                 {#if items(g.list).length > 1}
                   <button type="button" class="link" onclick={() => setAll(g.list, picks[g.list].length < items(g.list).length)}>
-                    {picks[g.list].length < items(g.list).length ? "All" : "None"}
+                    {picks[g.list].length < items(g.list).length ? t("cr.test.all") : t("cr.test.none")}
                   </button>
                 {/if}
               </legend>
@@ -199,12 +200,12 @@
         </section>
       {/if}
 
-      <section class="grid" aria-label="Run setup">
+      <section class="grid" aria-label={t("cr.test.runSetup")}>
         {#if challenges.length > 0}
           <label class="field">
-            <span class="field-label">Challenge</span>
+            <span class="field-label">{t("cr.test.challenge")}</span>
             <select bind:value={challenge}>
-              <option value="">None</option>
+              <option value="">{t("cr.test.none")}</option>
               {#each challenges as c (c.key)}
                 <option value={c.key}>{c.name}</option>
               {/each}
@@ -212,10 +213,10 @@
           </label>
         {/if}
         <label class="field">
-          <span class="field-label">Deck</span>
+          <span class="field-label">{t("cr.test.deck")}</span>
           <select bind:value={deck} disabled={!!challenge}>
             {#each decks as d (d.key)}
-              <option value={`mod:${d.key}`}>{d.name} (yours)</option>
+              <option value={`mod:${d.key}`}>{t("cr.test.yours", { name: d.name })}</option>
             {/each}
             {#each VANILLA_ITEMS.deck as d (d.key)}
               <option value={`vanilla:${d.key}`}>{d.name}</option>
@@ -224,9 +225,9 @@
         </label>
         {#if blinds.length > 0}
           <label class="field">
-            <span class="field-label">Ante 1 boss</span>
+            <span class="field-label">{t("cr.test.ante1Boss")}</span>
             <select bind:value={blind}>
-              <option value="">Random</option>
+              <option value="">{t("cr.test.random")}</option>
               {#each blinds as b (b.key)}
                 <option value={b.key}>{b.name}</option>
               {/each}
@@ -234,15 +235,15 @@
           </label>
         {/if}
         <label class="field">
-          <span class="field-label">Stake</span>
+          <span class="field-label">{t("cr.test.stake")}</span>
           <select bind:value={stake} disabled={!!challenge}>
-            {#each STAKES as s, i (s)}
-              <option value={i + 1}>{s} Stake</option>
+            {#each STAKES as s (s)}
+              <option value={s}>{t(`cr.test.stake.${s}`)}</option>
             {/each}
           </select>
         </label>
         <label class="field">
-          <span class="field-label">Extra money</span>
+          <span class="field-label">{t("cr.test.extraMoney")}</span>
           <input type="number" min="0" max="100000" step="1" bind:value={dollars} />
         </label>
       </section>
@@ -250,12 +251,11 @@
 
     <p class="hint safe">
       <Icon name="info" size={14} />
-      Your saves aren't touched. The game doesn't save anything while a test run is open, and the test helper is removed
-      the next time you press Play.
+      {t("cr.test.safe")}
     </p>
 
     <div class="row end">
-      <button type="button" class="btn ghost" onclick={onclose} disabled={busy}>Cancel</button>
+      <button type="button" class="btn ghost" onclick={onclose} disabled={busy}>{t("common.cancel")}</button>
       <button
         type="button"
         class="btn gold"
@@ -264,7 +264,7 @@
       >
         {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
         <Icon name="play" size={16} />
-        {menuOnly ? "Install and open Balatro" : "Install and start run"}
+        {menuOnly ? t("cr.test.installOpen") : t("cr.test.installStart")}
       </button>
     </div>
   </div>

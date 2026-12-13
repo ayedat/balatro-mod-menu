@@ -241,14 +241,14 @@
       fieldError = fe;
       focusItem("joker", null);
       modCodeOpen = true;
-      app.toast("Fix the Lua in your mod code first", { tone: "err", detail: fe.message });
+      app.toast(t("cr.code.fixModCode"), { tone: "err", detail: fe.message });
       return true;
     }
     const m = fe.field.match(/^([a-z_]+)\[(\d+)\]\.code\./);
     if (m && m[1] in CODE_LIST_KIND) {
       fieldError = fe;
       focusItem(CODE_LIST_KIND[m[1] as CodeList], Number(m[2]));
-      app.toast("Fix the Lua first", { tone: "err", detail: fe.message });
+      app.toast(t("cr.code.fixLua"), { tone: "err", detail: fe.message });
       setTimeout(() => document.getElementById("item-code")?.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
       return true;
     }
@@ -970,7 +970,7 @@
       {installed ? t("cr.creatorMod.reinstall") : t("common.install")}
     </button>
     <button type="button" class="btn gold" disabled={!!busy} onclick={() => void openTest()}>
-      <Icon name="play" size={16} /> Test in game
+      <Icon name="play" size={16} /> {t("cr.test.button")}
     </button>
     <button type="button" class="btn ghost" disabled={!installed || !!busy} onclick={() => void uninstall()}>
       {t("cr.creatorMod.uninstall")}
@@ -1002,8 +1002,8 @@
   {#if codeTarget?.item.code?.lua != null}
     <p class="banner warn hand-banner" data-testid="hand-written-banner">
       <Icon name="code" size={16} />
-      <span>This {codeTarget.kind} uses hand-written code, so changing its blocks won't do anything in the game.</span>
-      <a href="#item-code">Go to code</a>
+      <span>{t("cr.code.handBanner")}</span>
+      <a href="#item-code">{t("cr.code.goToCode")}</a>
     </p>
   {/if}
 
@@ -1339,20 +1339,19 @@
       <details bind:open={modCodeOpen}>
         <summary>
           <h3 id="mod-code-title" class="section-title">
-            <Icon name="code" size={16} /> Mod code
-            {#if draft.custom_lua}<span class="pill info">in use</span>{/if}
+            <Icon name="code" size={16} /> {t("cr.code.modCode")}
+            {#if draft.custom_lua}<span class="pill info">{t("cr.code.inUse")}</span>{/if}
           </h3>
         </summary>
         <p class="hint">
-          Lua that runs before every item in this mod: helper functions, hooks, anything the blocks can't do. Each item also has
-          its own Code section.
+          {t("cr.code.modCodeHint")}
         </p>
         {#if messageFor("custom_lua")}
           <p class="field-error" role="alert">{messageFor("custom_lua")}</p>
         {/if}
         <CodeEditor
           value={draft.custom_lua ?? ""}
-          label="Mod code"
+          label={t("cr.code.modCode")}
           slot="chunk"
           lines={18}
           testid="mod-code-editor"
@@ -1367,7 +1366,7 @@
         {#if modCodeProblems.length}
           <ul class="lua-problems" aria-live="polite">
             {#each modCodeProblems as p, i (i)}
-              <li><Icon name="alert-circle" size={13} /> line {p.line}: {p.message}</li>
+              <li><Icon name="alert-circle" size={13} /> {t("cr.code.line", { line: p.line, message: p.message })}</li>
             {/each}
           </ul>
         {/if}

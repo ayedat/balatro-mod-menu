@@ -63,7 +63,7 @@ test("extra fields and after-code show up in the lua and get checked", async ({ 
 test("write a joker by hand, then go back to blocks", async ({ app }) => {
   const panel = await openSampleJoker(app);
   const code = panel.getByTestId("item-code");
-  await code.getByRole("button", { name: /Write this joker by hand/ }).click();
+  await code.getByRole("button", { name: /^Write this by hand/ }).click();
   await code.getByRole("button", { name: "Write it by hand" }).click();
   await expect(code.getByText("hand-written", { exact: true })).toBeVisible();
   await expect(panel.getByTestId("hand-written-banner")).toBeVisible();

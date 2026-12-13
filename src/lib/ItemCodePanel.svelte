@@ -5,6 +5,7 @@
   import Icon from "./Icon.svelte";
   import { api } from "./api";
   import { app } from "./state.svelte";
+  import { t } from "./i18n/index.svelte";
   import type { FieldError } from "./creator";
   import type { CodeList, CreatorMod, ItemCode, ItemLua, LuaProblem } from "./types";
 
@@ -41,7 +42,7 @@ end`;
   const code = $derived(item.code);
   const ejected = $derived(code?.lua != null);
   const hasAddons = $derived(!!code && (code.fields.trim() !== "" || code.after.trim() !== ""));
-  const mode = $derived(ejected ? "hand-written" : hasAddons ? "blocks + your code" : "blocks");
+  const mode = $derived(ejected ? t("cr.code.modeHand") : hasAddons ? t("cr.code.modeMixed") : t("cr.code.modeBlocks"));
   const path = $derived(`${list}[${index}].code`);
   const saveError = $derived(
     fieldError && fieldError.field.startsWith(path) ? fieldError : null,
@@ -100,7 +101,7 @@ end`;
     await refresh();
     ejecting = false;
     if (!preview) {
-      app.toast(previewError ? `Fix this first: ${previewError}` : "Couldn't build this item's code", "err");
+      app.toast(previewError ? t("cr.code.fixFirst", { error: previewError }) : t("cr.code.couldntBuild"), "err");
       return;
     }
     const c = ensure();
@@ -128,9 +129,9 @@ end`;
   async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      app.toast("Copied the Lua", "ok");
+      app.toast(t("cr.code.copied"), "ok");
     } catch {
-      app.toast("Couldn't copy automatically. Select the code and copy it.", "err");
+      app.toast(t("cr.code.couldntCopy"), "err");
     }
   }
 </script>
@@ -139,7 +140,7 @@ end`;
   {#if problems[slot]?.length}
     <ul class="problems" aria-live="polite" data-testid="lua-problems-{slot}">
       {#each problems[slot] as p, i (i)}
-        <li><Icon name="alert-circle" size={13} /> line {p.line}: {p.message}</li>
+        <li><Icon name="alert-circle" size={13} /> {t("cr.code.line", { line: p.line, message: p.message })}</li>
       {/each}
     </ul>
   {/if}
@@ -147,7 +148,7 @@ end`;
 
 <section class="section-card code-panel" id="item-code" aria-labelledby="{id}-title" data-testid="item-code">
   <div class="head">
-    <h3 id="{id}-title" class="section-title">Code</h3>
+    <h3 id="{id}-title" class="section-title">{t("cr.code.title")}</h3>
     <span class="pill mode" class:hand={ejected} class:mixed={hasAddons && !ejected}>{mode}</span>
   </div>
 
@@ -157,12 +158,11 @@ end`;
 
   {#if ejected}
     <p class="banner warn">
-      This {kind} is hand-written now, so its blocks above don't change the game any more. Art still ships with it.
-      Keep the key as <code>{item.key}</code> so the art and other items still find it.
+      {#each t("cr.code.ejectedBanner", { key: item.key }).split("`") as part, i (i)}{#if i % 2}<code>{part}</code>{:else}{part}{/if}{/each}
     </p>
     <CodeEditor
       value={code?.lua ?? ""}
-      label="Hand-written Lua for {item.name || item.key}"
+      label={t("cr.code.handLabel", { name: item.name || item.key })}
       slot="chunk"
       lines={26}
       testid="code-lua"
@@ -172,57 +172,55 @@ end`;
     {@render problemList("lua")}
     <div class="row">
       <button type="button" class="btn ghost sm" onclick={() => (showGenerated = !showGenerated)} aria-expanded={showGenerated}>
-        <Icon name="file-text" size={14} /> {showGenerated ? "Hide" : "Show"} what the blocks make
+        <Icon name="file-text" size={14} /> {showGenerated ? t("cr.code.hideGenerated") : t("cr.code.showGenerated")}
       </button>
       {#if confirmBack}
-        <span class="confirm-text">Throw away your code and use the blocks again?</span>
-        <button type="button" class="btn danger sm" onclick={backToBlocks}>Use blocks</button>
-        <button type="button" class="btn ghost sm" onclick={() => (confirmBack = false)}>Cancel</button>
+        <span class="confirm-text">{t("cr.code.confirmBack")}</span>
+        <button type="button" class="btn danger sm" onclick={backToBlocks}>{t("cr.code.useBlocks")}</button>
+        <button type="button" class="btn ghost sm" onclick={() => (confirmBack = false)}>{t("common.cancel")}</button>
       {:else}
-        <button type="button" class="btn ghost sm" onclick={() => (confirmBack = true)}>Go back to blocks</button>
+        <button type="button" class="btn ghost sm" onclick={() => (confirmBack = true)}>{t("cr.code.goBack")}</button>
       {/if}
     </div>
     {#if showGenerated}
       {#if previewError}
         <p class="hint">{previewError}</p>
       {:else}
-        <CodeEditor value={preview?.generated ?? ""} label="Lua the blocks make" readonly lines={18} />
+        <CodeEditor value={preview?.generated ?? ""} label={t("cr.code.generatedLabel")} readonly lines={18} />
       {/if}
     {/if}
   {:else}
     <p class="hint">
-      This is the Lua behind your {kind}. When the blocks can't do something, add your own code below. It stays put when you
-      change the blocks.
+      {t("cr.code.intro")}
     </p>
 
     <details class="peek" bind:open={showLua}>
       <summary>
         <Icon name="chevron-right" size={14} />
-        See the Lua
+        {t("cr.code.seeLua")}
       </summary>
       {#if previewError}
-        <p class="hint">Can't show it yet: {previewError}</p>
+        <p class="hint">{t("cr.code.cantShow", { error: previewError })}</p>
       {:else if preview}
         <div class="peek-tools">
           <button type="button" class="btn ghost sm" onclick={() => void copy(preview?.current ?? "")}>
-            <Icon name="copy" size={14} /> Copy
+            <Icon name="copy" size={14} /> {t("common.copy")}
           </button>
         </div>
-        <CodeEditor value={preview.current} label="Lua for {item.name || item.key}" readonly lines={22} testid="code-preview" />
+        <CodeEditor value={preview.current} label={t("cr.code.luaFor", { name: item.name || item.key })} readonly lines={22} testid="code-preview" />
       {:else}
-        <p class="hint" role="status">Building...</p>
+        <p class="hint" role="status">{t("cr.code.building")}</p>
       {/if}
     </details>
 
     <div class="slot">
-      <h4 class="slot-title" id="{id}-fields">Extra fields</h4>
+      <h4 class="slot-title" id="{id}-fields">{t("cr.code.extraFields")}</h4>
       <p class="hint">
-        Goes inside the <code>SMODS</code> table, like <code>in_pool</code> or <code>add_to_deck</code>. A field the blocks
-        already make (such as <code>calculate</code> or <code>config</code>) is replaced by yours.
+        {#each t("cr.code.extraFieldsHint").split("`") as part, i (i)}{#if i % 2}<code>{part}</code>{:else}{part}{/if}{/each}
       </p>
       <CodeEditor
         value={code?.fields ?? ""}
-        label="Extra fields for {item.name || item.key}"
+        label={t("cr.code.extraFieldsLabel", { name: item.name || item.key })}
         slot="fields"
         lines={10}
         testid="code-fields"
@@ -235,15 +233,15 @@ end`;
 
     <div class="slot">
       <div class="slot-head">
-        <h4 class="slot-title" id="{id}-after">Run after it's made</h4>
+        <h4 class="slot-title" id="{id}-after">{t("cr.code.after")}</h4>
         <button type="button" class="btn ghost sm" onclick={insertWrap}>
-          <Icon name="plus" size={14} /> Add to calculate
+          <Icon name="plus" size={14} /> {t("cr.code.addToCalculate")}
         </button>
       </div>
-      <p class="hint">Runs once when the mod loads. <code>obj</code> is this {kind}, so you can change it or wrap its functions.</p>
+      <p class="hint">{#each t("cr.code.afterHint").split("`") as part, i (i)}{#if i % 2}<code>{part}</code>{:else}{part}{/if}{/each}</p>
       <CodeEditor
         value={code?.after ?? ""}
-        label="Code to run after {item.name || item.key} is made"
+        label={t("cr.code.afterLabel", { name: item.name || item.key })}
         slot="after"
         lines={12}
         testid="code-after"
@@ -257,16 +255,15 @@ end`;
     <div class="eject">
       {#if confirmEject}
         <p class="confirm-text">
-          You'll get this {kind}'s full Lua to edit. After that the blocks stop changing it. You can go back, but your code is
-          thrown away.
+          {t("cr.code.confirmEject")}
         </p>
         <div class="row">
-          <button type="button" class="btn red sm" disabled={ejecting} onclick={() => void eject()}>Write it by hand</button>
-          <button type="button" class="btn ghost sm" onclick={() => (confirmEject = false)}>Cancel</button>
+          <button type="button" class="btn red sm" disabled={ejecting} onclick={() => void eject()}>{t("cr.code.writeIt")}</button>
+          <button type="button" class="btn ghost sm" onclick={() => (confirmEject = false)}>{t("common.cancel")}</button>
         </div>
       {:else}
         <button type="button" class="btn ghost sm" onclick={() => (confirmEject = true)}>
-          <Icon name="code" size={14} /> Write this {kind} by hand...
+          <Icon name="code" size={14} /> {t("cr.code.writeThis")}
         </button>
       {/if}
     </div>
