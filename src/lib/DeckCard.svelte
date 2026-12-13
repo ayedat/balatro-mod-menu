@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeDeck } from "./creator";
   import type { CreatorMod, Deck } from "./types";
@@ -27,11 +28,11 @@
       </div>
     {/if}
   </div>
-  <h3 class="name">{deck.name || "Unnamed deck"}</h3>
-  <p class="kind">Deck</p>
+  <h3 class="name">{deck.name || t("cr.unnamed.deck")}</h3>
+  <p class="kind">{t("cr.challenge.deck")}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No starting changes.</p>
+      <p class="empty">{t("cr.deck.noStartingChanges")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel } from "./creatorLabels";
   import { onDestroy } from "svelte";
   import { api, errText } from "./api";
   import { MUSIC_WHENS, VANILLA_SOUNDS, type FieldError } from "./creator";
@@ -72,7 +74,7 @@
     audio = new Audio(clip);
     audio.volume = Math.min(1, Math.max(0, sound.volume));
     audio.playbackRate = Math.min(2, Math.max(0.5, sound.pitch));
-    void audio.play().catch((e) => app.toastError(e, "Couldn't play that sound"));
+    void audio.play().catch((e) => app.toastError(e, t("cr.toast.couldntPlaySound")));
   }
 
   function extension(file: File): "ogg" | "wav" | null {
@@ -98,7 +100,7 @@
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result ?? ""));
-        reader.onerror = () => reject(new Error("Couldn't read that file"));
+        reader.onerror = () => reject(new Error(t("cr.toast.couldntReadFile")));
         reader.readAsDataURL(file);
       });
       const saved = await onsave();
@@ -110,28 +112,28 @@
       ondirty();
     } catch (e) {
       soundError = errText(e);
-      app.toastError(e, "Couldn't save that sound");
+      app.toastError(e, t("cr.toast.couldntSaveSound"));
     } finally {
       busy = false;
     }
   }
 </script>
 
-<EditorFrame title={sound.name || "Sound"} backLabel="Sounds" {onback} {onremove}>
+<EditorFrame title={sound.name || t("cr.kind.sound")} backLabel={t("cr.creatorMod.sounds")} {onback} {onremove}>
   {#snippet preview()}
     <SoundCard {sound} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={sound.name} aria-invalid={err("name") ? true : undefined} oninput={(e) => { sound.name = e.currentTarget.value; ondirty(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={sound.key}
           spellcheck="false"
@@ -147,41 +149,41 @@
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Kind</span>
+        <span class="field-label">{t("cr.sound.kind")}</span>
         <select value={sound.kind} onchange={(e) => setKind(e.currentTarget.value as SoundKind)}>
-          <option value="replace">Replace a sound</option>
-          <option value="music">Music</option>
+          <option value="replace">{t("cr.sound.replaceASound")}</option>
+          <option value="music">{t("cr.sound.music")}</option>
         </select>
       </label>
       {#if sound.kind === "replace"}
         <label class="field">
-          <span class="field-label">Replaces</span>
+          <span class="field-label">{t("cr.sound.replaces")}</span>
           <select value={sound.replaces ?? "chips1"} aria-invalid={err("replaces") ? true : undefined} onchange={(e) => { sound.replaces = e.currentTarget.value; ondirty(); }}>
             {#each VANILLA_SOUNDS as item (item.id)}
-              <option value={item.id}>{item.label}</option>
+              <option value={item.id}>{listLabel("sfx", item)}</option>
             {/each}
           </select>
           {#if err("replaces")}<span class="field-error" role="alert">{err("replaces")}</span>{/if}
         </label>
       {:else}
         <label class="field">
-          <span class="field-label">Plays</span>
+          <span class="field-label">{t("cr.sound.plays")}</span>
           <select value={sound.when ?? "shop"} aria-invalid={err("when") ? true : undefined} onchange={(e) => { sound.when = e.currentTarget.value as MusicWhen; ondirty(); }}>
             {#each MUSIC_WHENS as item (item.id)}
-              <option value={item.id}>{item.label}</option>
+              <option value={item.id}>{listLabel("musicWhen", item)}</option>
             {/each}
           </select>
-          <span class="hint">The game picks this track while that moment is on screen.</span>
+          <span class="hint">{t("cr.sound.theGamePicksThisTrack")}</span>
           {#if err("when")}<span class="field-error" role="alert">{err("when")}</span>{/if}
         </label>
       {/if}
       <label class="field">
-        <span class="field-label">Volume (0 to 1)</span>
+        <span class="field-label">{t("cr.sound.volume0To1")}</span>
         <input type="number" min="0" max="1" step="0.1" value={sound.volume} oninput={(e) => { sound.volume = Math.min(1, Math.max(0, Number(e.currentTarget.value) || 0)); ondirty(); }} />
         {#if err("volume")}<span class="field-error" role="alert">{err("volume")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Pitch (0.5 to 2)</span>
+        <span class="field-label">{t("cr.sound.pitch05To2")}</span>
         <input type="number" min="0.5" max="2" step="0.1" value={sound.pitch} oninput={(e) => { sound.pitch = Math.min(2, Math.max(0.5, Number(e.currentTarget.value) || 1)); ondirty(); }} />
         {#if err("pitch")}<span class="field-error" role="alert">{err("pitch")}</span>{/if}
       </label>
@@ -189,11 +191,11 @@
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">File</h3>
-    <p class="hint">.ogg or .wav, up to 20 MB. The project is saved before the file, so a new sound is in the mod first.</p>
+    <h3 class="section-title">{t("cr.sound.file")}</h3>
+    <p class="hint">{t("cr.sound.oggOrWavUpTo")}</p>
     <div class="row">
       <label class="field">
-        <span class="field-label">Upload</span>
+        <span class="field-label">{t("cr.art.upload")}</span>
         <input
           type="file"
           accept=".ogg,.wav,audio/ogg,audio/wav,audio/wave"
@@ -206,7 +208,7 @@
         />
       </label>
       <button type="button" class="btn ghost sm" disabled={!clip} onclick={play}>
-        <Icon name="play" size={16} /> Play
+        <Icon name="play" size={16} /> {t("cr.sound.play")}
       </button>
     </div>
     {#if soundError}<p class="field-error" role="alert">{soundError}</p>{/if}

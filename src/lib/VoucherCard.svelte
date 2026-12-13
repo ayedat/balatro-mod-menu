@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeVoucher } from "./creator";
   import type { CreatorMod, Voucher } from "./types";
@@ -18,18 +19,18 @@
 
 <article class="card" class:compact>
   <div class="art-wrap">
-    <span class="cost" aria-label="Cost {voucher.cost}">${voucher.cost}</span>
+    <span class="cost" aria-label={t("cr.consumable.costCost", { cost: voucher.cost })}>${voucher.cost}</span>
     {#if artUrl}
       <img class="art" src={artUrl} alt="" />
     {:else}
       <div class="art placeholder" style:background={bg} style:color={fg} aria-hidden="true">{voucher.placeholder.glyph || "V"}</div>
     {/if}
   </div>
-  <h3 class="name">{voucher.name || "Unnamed voucher"}</h3>
-  <p class="kind">Voucher</p>
+  <h3 class="name">{voucher.name || t("cr.unnamed.voucher")}</h3>
+  <p class="kind">{t("cr.voucher.voucher")}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No effects yet.</p>
+      <p class="empty">{t("cr.joker.noEffectsYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

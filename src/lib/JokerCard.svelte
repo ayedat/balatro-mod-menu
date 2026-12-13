@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { rarityName } from "./creatorLabels";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, jokerPreviewLines, rarityInfo } from "./creator";
   import type { CustomJoker, CustomRarity } from "./types";
@@ -20,7 +22,7 @@
 
 <article class="joker" class:compact style:--rarity={rarity.colour}>
   <div class="art-wrap">
-    <span class="cost" aria-label="Cost {joker.cost}">{joker.cost}</span>
+    <span class="cost" aria-label={t("cr.consumable.costCost", { cost: joker.cost })}>{joker.cost}</span>
     {#if artUrl}
       <img class="art" src={artUrl} alt="" />
     {:else}
@@ -29,11 +31,11 @@
       </div>
     {/if}
   </div>
-  <h3 class="name">{joker.name || "Unnamed joker"}</h3>
-  <p class="rarity">{rarity.label}</p>
+  <h3 class="name">{joker.name || t("cr.unnamed.joker")}</h3>
+  <p class="rarity">{typeof joker.rarity === "number" && joker.rarity >= 1 && joker.rarity <= 4 ? rarityName(joker.rarity, rarity.label) : rarity.label}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No effects yet.</p>
+      <p class="empty">{t("cr.joker.noEffectsYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

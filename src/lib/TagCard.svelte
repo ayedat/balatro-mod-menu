@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeTag } from "./creator";
   import type { CreatorMod, Tag } from "./types";
@@ -24,11 +25,11 @@
       <div class="art placeholder" style:background={bg} style:color={fg} aria-hidden="true">{tag.placeholder.glyph || "T"}</div>
     {/if}
   </div>
-  <h3 class="name">{tag.name || "Unnamed tag"}</h3>
-  <p class="kind">Tag · ante {tag.min_ante}</p>
+  <h3 class="name">{tag.name || t("cr.unnamed.tag")}</h3>
+  <p class="kind">{t("cr.tag.tagAnteMinAnte", { min_ante: tag.min_ante })}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No reward yet.</p>
+      <p class="empty">{t("cr.tag.noRewardYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

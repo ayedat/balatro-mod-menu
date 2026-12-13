@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, enhancementPreviewLines } from "./creator";
   import type { Enhancement } from "./types";
@@ -24,11 +25,11 @@
       <div class="overlay placeholder" style:background={bg} style:color={fg}>{card.placeholder.glyph || "E"}</div>
     {/if}
   </div>
-  <h3 class="name">{card.name || "Unnamed enhancement"}</h3>
-  <p class="kind">Enhancement</p>
+  <h3 class="name">{card.name || t("cr.unnamed.enhancement")}</h3>
+  <p class="kind">{t("cr.action.enhancement")}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No effect yet.</p>
+      <p class="empty">{t("cr.edition.noEffectYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

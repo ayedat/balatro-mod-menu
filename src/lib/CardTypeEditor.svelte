@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n, t } from "./i18n/index.svelte";
   import Icon from "./Icon.svelte";
   import { cardsUsingType, cssHex, readableInk, type FieldError } from "./creator";
   import type { CustomConsumable, CustomConsumableType } from "./types";
@@ -35,9 +36,9 @@
 <div class="editor">
   <header class="sub-header">
     <button type="button" class="btn ghost sm" onclick={onback}>
-      <Icon name="chevron-left" size={16} /> Card types
+      <Icon name="chevron-left" size={16} /> {t("cr.cardType.cardTypes")}
     </button>
-    <h2>{type.name || "Card type"}</h2>
+    <h2>{type.name || t("cr.cardType.cardType")}</h2>
   </header>
 
   <div class="layout">
@@ -48,14 +49,14 @@
         style:color={ink}
         style:box-shadow="inset 0 0 0 2px {cssHex(type.secondary_colour)}"
       >
-        {type.name || "Type"}
+        {type.name || t("cr.kind.type")}
       </span>
     </div>
     <div class="form">
       <section class="section-card">
-        <h3 class="section-title">Card type</h3>
+        <h3 class="section-title">{t("cr.cardType.cardType")}</h3>
         <label class="field">
-          <span class="field-label">Name</span>
+          <span class="field-label">{t("cr.blind.name")}</span>
           <input
             value={type.name}
             aria-invalid={message("name") ? true : undefined}
@@ -64,33 +65,33 @@
               ondirty();
             }}
           />
-          <span class="hint">This name is the badge on cards from the set.</span>
+          <span class="hint">{t("cr.cardType.thisNameIsTheBadge")}</span>
           {#if message("name")}<span class="field-error" role="alert">{message("name")}</span>{/if}
         </label>
         <div class="colours">
           <label class="field">
-            <span class="field-label">Primary colour</span>
+            <span class="field-label">{t("cr.cardType.primaryColour")}</span>
             <span class="hex">
-              <input type="color" aria-label="Primary colour" value={cssHex(type.primary_colour)} oninput={(e) => setHex("primary_colour", e.currentTarget.value)} />
+              <input type="color" aria-label={t("cr.cardType.primaryColour")} value={cssHex(type.primary_colour)} oninput={(e) => setHex("primary_colour", e.currentTarget.value)} />
               <input
                 value={type.primary_colour}
                 maxlength="6"
                 spellcheck="false"
-                aria-label="Primary colour hex"
+                aria-label={t("cr.cardType.primaryColourHex")}
                 oninput={(e) => setHex("primary_colour", e.currentTarget.value)}
               />
             </span>
             {#if message("primary_colour")}<span class="field-error" role="alert">{message("primary_colour")}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Secondary colour</span>
+            <span class="field-label">{t("cr.cardType.secondaryColour")}</span>
             <span class="hex">
-              <input type="color" aria-label="Secondary colour" value={cssHex(type.secondary_colour)} oninput={(e) => setHex("secondary_colour", e.currentTarget.value)} />
+              <input type="color" aria-label={t("cr.cardType.secondaryColour")} value={cssHex(type.secondary_colour)} oninput={(e) => setHex("secondary_colour", e.currentTarget.value)} />
               <input
                 value={type.secondary_colour}
                 maxlength="6"
                 spellcheck="false"
-                aria-label="Secondary colour hex"
+                aria-label={t("cr.cardType.secondaryColourHex")}
                 oninput={(e) => setHex("secondary_colour", e.currentTarget.value)}
               />
             </span>
@@ -98,7 +99,7 @@
           </label>
         </div>
         <label class="field">
-          <span class="field-label">Shop rate</span>
+          <span class="field-label">{t("cr.cardType.shopRate")}</span>
           <span class="slider">
             <input
               type="range"
@@ -115,27 +116,27 @@
             />
             <span>{type.shop_rate}</span>
           </span>
-          <span class="hint">0 keeps it out of the shop. 4 is a typical rate.</span>
+          <span class="hint">{t("cr.cardType.0KeepsItOutOf")}</span>
           {#if message("shop_rate")}<span class="field-error" role="alert">{message("shop_rate")}</span>{/if}
         </label>
-        <p class="hint">Key <code>{type.key}</code></p>
+        <p class="hint">{t("cr.blind.key")} <code>{type.key}</code></p>
       </section>
 
       {#if users.length}
         <p class="field-error" role="alert">
-          Used by {users.join(", ")}. Move those cards to another set before deleting this type.
+          {t("cr.cardType.usedBy", { names: i18n.list(users) })}
         </p>
       {:else if confirming}
-        <div class="confirm" role="alertdialog" aria-label="Confirm removing {type.name}">
-          <span>Remove {type.name || "this card type"}?</span>
+        <div class="confirm" role="alertdialog" aria-label={t("cr.cardType.confirmRemovingName", { name: type.name })}>
+          <span>{type.name ? t("cr.confirm.removeNamedShort", { name: type.name }) : t("cr.cardType.removeThisType")}</span>
           <div class="row">
-            <button type="button" class="btn danger sm" onclick={onremove}>Remove</button>
-            <button type="button" class="btn ghost sm" onclick={() => (confirming = false)}>Cancel</button>
+            <button type="button" class="btn danger sm" onclick={onremove}>{t("cr.blind.remove")}</button>
+            <button type="button" class="btn ghost sm" onclick={() => (confirming = false)}>{t("cr.cardType.cancel")}</button>
           </div>
         </div>
       {:else}
         <button type="button" class="btn danger" onclick={() => (confirming = true)}>
-          <Icon name="trash" size={16} /> Remove card type
+          <Icon name="trash" size={16} /> {t("cr.cardType.removeCardType")}
         </button>
       {/if}
     </div>

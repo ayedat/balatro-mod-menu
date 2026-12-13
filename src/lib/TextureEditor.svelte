@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { api, errText } from "./api";
   import { renderJokerArt, stripDataUrl, type FieldError } from "./creator";
   import EditorFrame from "./EditorFrame.svelte";
@@ -92,7 +93,7 @@
       const img = new Image();
       await new Promise<void>((resolve, reject) => {
         img.onload = () => resolve();
-        img.onerror = () => reject(new Error("Couldn't read that image"));
+        img.onerror = () => reject(new Error(t("cr.toast.couldntReadImage")));
         img.src = url;
       });
       const png1 = renderJokerArt(info.px, info.py, img, img.naturalWidth, img.naturalHeight, { bg: "111111", fg: "ffffff", glyph: "?" });
@@ -104,7 +105,7 @@
       patch.has_art = true;
       ondirty();
     } catch (e) {
-      app.toastError(e, "Couldn't save that sprite");
+      app.toastError(e, t("cr.toast.couldntSaveSprite"));
     } finally {
       busy = false;
       URL.revokeObjectURL(url);
@@ -112,19 +113,19 @@
   }
 </script>
 
-<EditorFrame title={patch.atlas || "Texture"} backLabel="Textures" {onback} {onremove}>
+<EditorFrame title={patch.atlas || t("cr.kind.texture")} backLabel={t("cr.creatorMod.textures")} {onback} {onremove}>
   {#snippet preview()}
     <TextureCard {patch} {artUrl} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Atlas</h3>
-    <p class="hint">Click a cell on your game's atlas, then upload a sprite at that cell's size. It is drawn over the original.</p>
+    <h3 class="section-title">{t("cr.texture.atlas")}</h3>
+    <p class="hint">{t("cr.texture.clickACellOnYour")}</p>
     {#if atlasError}
       <p class="field-error" role="alert">{atlasError}</p>
     {:else}
       <label class="field">
-        <span class="field-label">Atlas</span>
+        <span class="field-label">{t("cr.texture.atlas")}</span>
         <select
           value={patch.atlas}
           onchange={(e) => {
@@ -143,12 +144,12 @@
         </select>
         {#if err("atlas")}<span class="field-error" role="alert">{err("atlas")}</span>{/if}
       </label>
-      <p class="hint">Cell {patch.x}, {patch.y}{info ? ` · upload ${info.px}×${info.py}` : ""}</p>
+      <p class="hint">{t("cr.texture.cellXY", { x: patch.x, y: patch.y })}{info ? ` · ${t("cr.texture.uploadSize", { px: info.px, py: info.py })}` : ""}</p>
       {#if sheetError}
         <p class="field-error" role="alert">{sheetError}</p>
       {:else if sheet && info && info.cols > 0}
         <div class="sheet" style:aspect-ratio={`${info.px * info.cols} / ${info.py * info.rows}`}>
-          <img class="base" src={sheet} alt="{patch.atlas} atlas" />
+          <img class="base" src={sheet} alt={t("cr.texture.atlasAtlas", { atlas: patch.atlas })} />
           {#if patch.has_art && artUrl}
             <img
               class="overlay"
@@ -171,7 +172,7 @@
                   style:top={`${(y / info.rows) * 100}%`}
                   style:width={`${100 / info.cols}%`}
                   style:height={`${100 / info.rows}%`}
-                  aria-label="Cell {x}, {y}"
+                  aria-label={t("cr.texture.cellXY", { x, y })}
                   aria-pressed={patch.x === x && patch.y === y}
                   onclick={() => pickCell(x, y)}
                 ></button>
@@ -180,16 +181,16 @@
           </div>
         </div>
       {:else if !atlasError}
-        <p class="hint">Loading the atlas…</p>
+        <p class="hint">{t("cr.texture.loadingTheAtlas")}</p>
       {/if}
     {/if}
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Replacement</h3>
+    <h3 class="section-title">{t("cr.texture.replacement")}</h3>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={patch.key}
           spellcheck="false"
@@ -205,7 +206,7 @@
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Sprite</span>
+        <span class="field-label">{t("cr.texture.sprite")}</span>
         <input
           type="file"
           accept="image/png,image/jpeg,image/gif,image/webp"
@@ -216,7 +217,7 @@
             void onFile(file);
           }}
         />
-        <span class="hint">{info && info.px > 0 ? `Scaled to ${info.px}×${info.py}, and double that for the sharp copy.` : "The atlas has to load before an upload has a size."}</span>
+        <span class="hint">{info && info.px > 0 ? t("cr.texture.scaledTo", { px: info.px, py: info.py }) : t("cr.texture.atlasMustLoad")}</span>
       </label>
     </div>
   </section>

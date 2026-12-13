@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { onMount, untrack } from "svelte";
   import { api, errText } from "./api";
   import { cssHex, renderJokerArt, stripDataUrl } from "./creator";
@@ -72,7 +73,7 @@
       ondirty();
     } catch (e) {
       artError = errText(e);
-      app.toastError(e, "Couldn't save art");
+      app.toastError(e, t("cr.toast.couldntSaveArt"));
     } finally {
       saving = false;
     }
@@ -121,7 +122,7 @@
       const img = new Image();
       await new Promise<void>((resolve, reject) => {
         img.onload = () => resolve();
-        img.onerror = () => reject(new Error("Couldn't read that image"));
+        img.onerror = () => reject(new Error(t("cr.toast.couldntReadImage")));
         img.src = url;
       });
       mode = "upload";
@@ -132,7 +133,7 @@
       await persist();
     } catch (e) {
       artError = errText(e);
-      app.toastError(e, "Couldn't read that image");
+      app.toastError(e, t("cr.toast.couldntReadImage"));
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -167,10 +168,10 @@
 </script>
 
 <div class="art-editor">
-  <div class="modes" role="radiogroup" aria-label="Art source">
+  <div class="modes" role="radiogroup" aria-label={t("cr.art.artSource")}>
     <label class="mode">
       <input type="radio" name="art-{item.key}" value="upload" checked={mode === "upload"} onchange={() => (mode = "upload")} />
-      Upload
+      {t("cr.art.upload")}
     </label>
     <label class="mode">
       <input
@@ -180,13 +181,13 @@
         checked={mode === "placeholder"}
         onchange={choosePlaceholder}
       />
-      Placeholder
+      {t("cr.art.placeholder")}
     </label>
   </div>
 
   <div class="preview" style:width={px === py ? "96px" : "142px"} style:aspect-ratio="{px} / {py}" style:background={cssHex(bg)} style:color={cssHex(fg)}>
     {#if artUrl}
-      <img src={artUrl} alt="Art preview" />
+      <img src={artUrl} alt={t("cr.art.artPreview")} />
     {:else}
       <span>{glyph.trim() || "?"}</span>
     {/if}
@@ -194,7 +195,7 @@
 
   {#if mode === "upload"}
     <label class="field">
-      <span class="field-label">Image file</span>
+      <span class="field-label">{t("cr.art.imageFile")}</span>
       <input
         type="file"
         accept="image/png,image/jpeg,image/gif,image/webp"
@@ -204,44 +205,44 @@
           void onFile(file);
         }}
       />
-      <span class="hint">png, jpg, gif, or webp. Saved at {px}×{py}, and {px * 2}×{py * 2}. It is cropped to fill. Small pixel art stays sharp.</span>
+      <span class="hint">{t("cr.art.fileHint", { px, py, px2: px * 2, py2: py * 2 })}</span>
     </label>
   {:else}
     <div class="swatches">
       <label class="field">
-        <span class="field-label">Background</span>
+        <span class="field-label">{t("cr.art.background")}</span>
         <span class="hex">
-          <input type="color" aria-label="Background colour" value={cssHex(bg)} oninput={(e) => setHex("bg", e.currentTarget.value)} />
+          <input type="color" aria-label={t("cr.art.backgroundColour")} value={cssHex(bg)} oninput={(e) => setHex("bg", e.currentTarget.value)} />
           <input
             value={bg}
             maxlength="6"
             spellcheck="false"
             autocapitalize="characters"
-            aria-label="Background hex"
+            aria-label={t("cr.art.backgroundHex")}
             oninput={(e) => setHex("bg", e.currentTarget.value)}
           />
         </span>
       </label>
       <label class="field">
-        <span class="field-label">Foreground</span>
+        <span class="field-label">{t("cr.art.foreground")}</span>
         <span class="hex">
-          <input type="color" aria-label="Foreground colour" value={cssHex(fg)} oninput={(e) => setHex("fg", e.currentTarget.value)} />
+          <input type="color" aria-label={t("cr.art.foregroundColour")} value={cssHex(fg)} oninput={(e) => setHex("fg", e.currentTarget.value)} />
           <input
             value={fg}
             maxlength="6"
             spellcheck="false"
             autocapitalize="characters"
-            aria-label="Foreground hex"
+            aria-label={t("cr.art.foregroundHex")}
             oninput={(e) => setHex("fg", e.currentTarget.value)}
           />
         </span>
       </label>
       <label class="field">
-        <span class="field-label">Glyph</span>
+        <span class="field-label">{t("cr.art.glyph")}</span>
         <input
           value={glyph}
           maxlength="8"
-          aria-label="Placeholder glyph"
+          aria-label={t("cr.art.placeholderGlyph")}
           oninput={(e) => {
             glyph = e.currentTarget.value;
             touchPlaceholder();
@@ -252,7 +253,7 @@
   {/if}
 
   {#if saving}
-    <p class="hint" role="status">Saving art...</p>
+    <p class="hint" role="status">{t("cr.art.savingArt")}</p>
   {/if}
   {#if artError}
     <p class="field-error" role="alert">{artError}</p>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeSeal } from "./creator";
   import type { Seal } from "./types";
@@ -23,12 +24,12 @@
     {:else}
       <div class="mark" style:background={bg} style:color={fg} style:box-shadow="0 0 0 3px {badge}">{seal.placeholder.glyph || "S"}</div>
     {/if}
-    <span class="badge" style:background={badge}>Seal</span>
+    <span class="badge" style:background={badge}>{t("cr.action.seal")}</span>
   </div>
-  <h3 class="name">{seal.name || "Unnamed seal"}</h3>
+  <h3 class="name">{seal.name || t("cr.unnamed.seal")}</h3>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No effect yet.</p>
+      <p class="empty">{t("cr.edition.noEffectYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { setLabel } from "./creatorLabels";
   import ActionBuilder from "./ActionBuilder.svelte";
   import ArtEditor from "./ArtEditor.svelte";
   import BalatroText from "./BalatroText.svelte";
@@ -82,9 +84,9 @@
 <div class="editor">
   <header class="sub-header">
     <button type="button" class="btn ghost sm" onclick={onback}>
-      <Icon name="chevron-left" size={16} /> Cards
+      <Icon name="chevron-left" size={16} /> {t("cr.consumable.cards")}
     </button>
-    <h2>{card.name || "Card"}</h2>
+    <h2>{card.name || t("cr.kind.card")}</h2>
   </header>
 
   <div class="layout">
@@ -93,10 +95,10 @@
     </div>
     <div class="form">
       <section class="section-card" aria-labelledby="card-basics-{index}">
-        <h3 id="card-basics-{index}" class="section-title">Basics</h3>
+        <h3 id="card-basics-{index}" class="section-title">{t("cr.blind.basics")}</h3>
         <div class="grid">
           <label class="field">
-            <span class="field-label">Name</span>
+            <span class="field-label">{t("cr.blind.name")}</span>
             <input
               value={card.name}
               aria-invalid={nameError ? true : undefined}
@@ -108,7 +110,7 @@
             {#if nameError}<span class="field-error" role="alert">{nameError}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Key</span>
+            <span class="field-label">{t("cr.blind.key")}</span>
             <input
               value={card.key}
               spellcheck="false"
@@ -122,11 +124,11 @@
                 ondirty();
               }}
             />
-            <span class="hint" id="card-key-hint">Unique across this mod's items.</span>
+            <span class="hint" id="card-key-hint">{t("cr.blind.uniqueAcrossThisModS")}</span>
             {#if keyError}<span class="field-error" role="alert">{keyError}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Set</span>
+            <span class="field-label">{t("cr.consumable.set")}</span>
             <select
               value={card.set}
               aria-invalid={setError ? true : undefined}
@@ -136,7 +138,7 @@
               }}
             >
               {#each VANILLA_SETS as set (set.id)}
-                <option value={set.id}>{set.label}</option>
+                <option value={set.id}>{setLabel(set.id)}</option>
               {/each}
               {#each types as type (type.key)}
                 <option value={type.key}>{type.name}</option>
@@ -145,7 +147,7 @@
             {#if setError}<span class="field-error" role="alert">{setError}</span>{/if}
           </label>
           <label class="field">
-            <span class="field-label">Cost</span>
+            <span class="field-label">{t("cr.consumable.cost")}</span>
             <input
               type="number"
               min="1"
@@ -166,65 +168,65 @@
       </section>
 
       <section class="section-card" aria-labelledby="card-art-{index}">
-        <h3 id="card-art-{index}" class="section-title">Art</h3>
+        <h3 id="card-art-{index}" class="section-title">{t("cr.blind.art")}</h3>
         {#if placeholderError}<p class="field-error" role="alert">{placeholderError}</p>{/if}
         <ArtEditor {modId} item={card} {artUrl} {onart} {ondirty} {onsave} />
       </section>
 
       <section class="section-card" aria-labelledby="card-select-{index}">
-        <h3 id="card-select-{index}" class="section-title">Selection</h3>
+        <h3 id="card-select-{index}" class="section-title">{t("cr.consumable.selection")}</h3>
         <div class="between">
-          <span class="field-label">Select between</span>
+          <span class="field-label">{t("cr.consumable.selectBetween")}</span>
           <input
             class="tiny"
             type="number"
             min="0"
             max="5"
             step="1"
-            aria-label="Minimum cards to select"
+            aria-label={t("cr.consumable.minimumCardsToSelect")}
             value={card.select.min}
             oninput={(e) => {
               clampSelect(Number(e.currentTarget.value), card.select.max);
               touch();
             }}
           />
-          <span class="field-label">and</span>
+          <span class="field-label">{t("cr.consumable.and")}</span>
           <input
             class="tiny"
             type="number"
             min="0"
             max="5"
             step="1"
-            aria-label="Maximum cards to select"
+            aria-label={t("cr.consumable.maximumCardsToSelect")}
             value={card.select.max}
             oninput={(e) => {
               clampSelect(card.select.min, Number(e.currentTarget.value));
               touch();
             }}
           />
-          <span class="field-label">cards</span>
+          <span class="field-label">{t("cr.consumable.cards2")}</span>
         </div>
-        <p class="hint">0 and 0 means the card does not ask you to pick cards. Actions that change cards need a maximum of at least 1.</p>
+        <p class="hint">{t("cr.consumable.0And0MeansThe")}</p>
         {#if selectError}<p class="field-error" role="alert">{selectError}</p>{/if}
-        {#if selectionBlocked}<p class="field-error" role="alert">Some actions need a selection. Raise the maximum above 0, or remove them.</p>{/if}
+        {#if selectionBlocked}<p class="field-error" role="alert">{t("cr.consumable.someActionsNeedASelection")}</p>{/if}
       </section>
 
       <section class="section-card" aria-labelledby="card-actions-{index}">
-        <h3 id="card-actions-{index}" class="section-title">Actions</h3>
+        <h3 id="card-actions-{index}" class="section-title">{t("cr.consumable.actions")}</h3>
         {#if actionsError}<p class="field-error" role="alert">{actionsError}</p>{/if}
         <ActionBuilder actions={card.actions} selectMax={card.select.max} {types} {mod} onchange={setActions} />
       </section>
 
       <section class="section-card" aria-labelledby="card-desc-{index}">
         <div class="section-head">
-          <h3 id="card-desc-{index}" class="section-title">Description</h3>
+          <h3 id="card-desc-{index}" class="section-title">{t("cr.consumable.description")}</h3>
           <label class="auto">
-            <span>Auto</span>
+            <span>{t("cr.consumable.auto")}</span>
             <span class="switch">
               <input
                 type="checkbox"
                 checked={card.description_auto}
-                aria-label="Generate the description from actions"
+                aria-label={t("cr.consumable.generateTheDescriptionFromActions")}
                 onchange={(e) => setAuto(e.currentTarget.checked)}
               />
               <span></span>
@@ -234,7 +236,7 @@
         {#if card.description_auto}
           <div class="auto-box">
             {#if lines.length === 0}
-              <p class="hint">Add an action and the description will show up here.</p>
+              <p class="hint">{t("cr.consumable.addAnActionAndThe")}</p>
             {:else}
               {#each lines as line, i (i)}
                 <BalatroText text={line} block />
@@ -243,7 +245,7 @@
           </div>
         {:else}
           <label class="field">
-            <span class="field-label">Custom text, one line per line</span>
+            <span class="field-label">{t("cr.consumable.customTextOneLinePer")}</span>
             <textarea
               rows="5"
               value={card.description.join("\n")}
@@ -256,7 +258,7 @@
             {#if descriptionError}<span class="field-error" role="alert">{descriptionError}</span>{/if}
           </label>
           <details class="cheat">
-            <summary>Colour tags</summary>
+            <summary>{t("cr.consumable.colourTags")}</summary>
             <ul>
               {#each TAG_HELP as item (item.tag)}
                 <li>
@@ -270,16 +272,16 @@
       </section>
 
       {#if confirming}
-        <div class="confirm" role="alertdialog" aria-label="Confirm removing {card.name}">
-          <span>Remove {card.name || "this card"} from the mod?</span>
+        <div class="confirm" role="alertdialog" aria-label={t("cr.cardType.confirmRemovingName", { name: card.name })}>
+          <span>{card.name ? t("cr.confirm.removeNamed", { name: card.name }) : t("cr.confirm.removeThis")}</span>
           <div class="row">
-            <button type="button" class="btn danger sm" onclick={onremove}>Remove</button>
-            <button type="button" class="btn ghost sm" onclick={() => (confirming = false)}>Cancel</button>
+            <button type="button" class="btn danger sm" onclick={onremove}>{t("cr.blind.remove")}</button>
+            <button type="button" class="btn ghost sm" onclick={() => (confirming = false)}>{t("cr.cardType.cancel")}</button>
           </div>
         </div>
       {:else}
         <button type="button" class="btn danger" onclick={() => (confirming = true)}>
-          <Icon name="trash" size={16} /> Remove card
+          <Icon name="trash" size={16} /> {t("cr.consumable.removeCard")}
         </button>
       {/if}
     </div>

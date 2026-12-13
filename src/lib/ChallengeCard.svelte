@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel } from "./creatorLabels";
   import { CHALLENGE_RULES, itemLabel } from "./creator";
   import type { Challenge, CreatorMod } from "./types";
 
@@ -12,7 +14,7 @@
 
   const ruleText = $derived(
     challenge.rules
-      .map((rule) => CHALLENGE_RULES.find((item) => item.id === rule.id)?.label ?? rule.id)
+      .map((rule) => CHALLENGE_RULES.some((item) => item.id === rule.id) ? listLabel("chRule", { id: rule.id, label: CHALLENGE_RULES.find((item) => item.id === rule.id)!.label }) : rule.id)
       .join(", "),
   );
 
@@ -20,22 +22,22 @@
     const mods = challenge.modifiers;
     const bits: string[] = [];
     if (mods.dollars !== null) bits.push(`$${mods.dollars}`);
-    if (mods.hands !== null) bits.push(`${mods.hands} hands`);
-    if (mods.discards !== null) bits.push(`${mods.discards} discards`);
-    if (mods.hand_size !== null) bits.push(`hand ${mods.hand_size}`);
-    if (mods.joker_slots !== null) bits.push(`${mods.joker_slots} joker slots`);
-    if (mods.consumable_slots !== null) bits.push(`${mods.consumable_slots} consumable slots`);
-    if (mods.reroll_cost !== null) bits.push(`reroll $${mods.reroll_cost}`);
+    if (mods.hands !== null) bits.push(t("cr.challenge.tweak.hands", { n: mods.hands }));
+    if (mods.discards !== null) bits.push(t("cr.challenge.tweak.discards", { n: mods.discards }));
+    if (mods.hand_size !== null) bits.push(t("cr.challenge.tweak.handSize", { n: mods.hand_size }));
+    if (mods.joker_slots !== null) bits.push(t("cr.challenge.tweak.jokerSlots", { n: mods.joker_slots }));
+    if (mods.consumable_slots !== null) bits.push(t("cr.challenge.tweak.consumableSlots", { n: mods.consumable_slots }));
+    if (mods.reroll_cost !== null) bits.push(t("cr.challenge.tweak.reroll", { n: mods.reroll_cost }));
     return bits.join(" · ");
   });
 </script>
 
 <article class="card" class:compact>
-  <h3 class="name">{challenge.name || "Unnamed challenge"}</h3>
-  <p class="line">Deck: {itemLabel(mod, "deck", challenge.deck)}</p>
-  <p class="line">{ruleText || "No special rules."}</p>
+  <h3 class="name">{challenge.name || t("cr.unnamed.challenge")}</h3>
+  <p class="line">{t("cr.challenge.deckName", { deck: itemLabel(mod, "deck", challenge.deck) })}</p>
+  <p class="line">{ruleText || t("cr.challenge.noSpecialRules")}</p>
   {#if tweaks}<p class="line">{tweaks}</p>{/if}
-  {#if challenge.jokers.length}<p class="line">{challenge.jokers.length} starting joker{challenge.jokers.length === 1 ? "" : "s"}</p>{/if}
+  {#if challenge.jokers.length}<p class="line">{t("cr.challenge.startingJokers", { count: challenge.jokers.length })}</p>{/if}
 </article>
 
 <style>

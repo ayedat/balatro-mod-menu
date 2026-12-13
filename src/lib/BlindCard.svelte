@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeBlind } from "./creator";
   import type { Blind } from "./types";
@@ -24,11 +25,11 @@
       <span style:background={bg} style:color={fg}>{blind.placeholder.glyph || "B"}</span>
     {/if}
   </div>
-  <h3 class="name">{blind.name || "Unnamed blind"}</h3>
-  <p class="kind">{blind.boss.showdown ? "Showdown" : "Boss"} · {blind.chips_mult}x · ${blind.dollars}</p>
+  <h3 class="name">{blind.name || t("cr.unnamed.blind")}</h3>
+  <p class="kind">{blind.boss.showdown ? t("cr.blind.showdown") : t("cr.blind.boss")} · {blind.chips_mult}x · ${blind.dollars}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No debuff yet.</p>
+      <p class="empty">{t("cr.blind.noDebuffYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

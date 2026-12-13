@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel } from "./creatorLabels";
   import BalatroText from "./BalatroText.svelte";
-  import { describeEdition } from "./creator";
+  import { EDITION_LOOKS, describeEdition } from "./creator";
   import type { Edition } from "./types";
 
   interface Props {
@@ -11,17 +13,17 @@
   let { edition, compact = false }: Props = $props();
   const lines = $derived(edition.description_auto ? describeEdition(edition) : edition.description);
   const lookLabel = $derived(
-    edition.look === "holo" ? "Holographic" : edition.look === "none" ? "Plain" : edition.look === "foil" ? "Foil" : edition.look === "polychrome" ? "Polychrome" : "Negative",
+    edition.look === "none" ? t("cr.edition.plain") : listLabel("editionLook", EDITION_LOOKS.find((l) => l.id === edition.look) ?? EDITION_LOOKS[3]),
   );
 </script>
 
 <article class="card look-{edition.look}" class:compact>
   <div class="swatch" aria-hidden="true"></div>
-  <h3 class="name">{edition.name || "Unnamed edition"}</h3>
-  <p class="kind">{lookLabel}{edition.in_shop ? " · in shop" : ""}{edition.extra_cost ? ` · +$${edition.extra_cost}` : ""}</p>
+  <h3 class="name">{edition.name || t("cr.unnamed.edition")}</h3>
+  <p class="kind">{lookLabel}{edition.in_shop ? ` · ${t("cr.edition.inShop")}` : ""}{edition.extra_cost ? ` · +$${edition.extra_cost}` : ""}</p>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No effect yet.</p>
+      <p class="empty">{t("cr.edition.noEffectYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

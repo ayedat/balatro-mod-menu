@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { api, errText } from "./api";
   import { cssHex, renderJokerArt, stripDataUrl, type FieldError } from "./creator";
   import EditorFrame from "./EditorFrame.svelte";
@@ -47,7 +48,7 @@
       const img = new Image();
       await new Promise<void>((resolve, reject) => {
         img.onload = () => resolve();
-        img.onerror = () => reject(new Error("Couldn't read that image"));
+        img.onerror = () => reject(new Error(t("cr.toast.couldntReadImage")));
         img.src = url;
       });
       const png1 = renderJokerArt(18, 18, img, img.naturalWidth, img.naturalHeight, { bg: "111111", fg: "ffffff", glyph: suit.glyph || "★" });
@@ -61,7 +62,7 @@
       ondirty();
     } catch (e) {
       iconError = errText(e);
-      app.toastError(e, "Couldn't save the icon");
+      app.toastError(e, t("cr.toast.couldntSaveIcon"));
     } finally {
       busy = false;
       URL.revokeObjectURL(url);
@@ -75,22 +76,22 @@
   }
 </script>
 
-<EditorFrame title={suit.name || "Suit"} backLabel="Suits & ranks" {onback} {onremove}>
+<EditorFrame title={suit.name || t("cr.kind.suit")} backLabel={t("cr.creatorMod.suitsRanks")} {onback} {onremove}>
   {#snippet preview()}
     <SuitCard {suit} iconUrl={suit.has_icon ? artUrl : null} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
-    <p class="hint">The mod draws the card faces from the glyph and these colours. You only upload an icon if you want a different 18×18 mark.</p>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
+    <p class="hint">{t("cr.suit.theModDrawsTheCard")}</p>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={suit.name} aria-invalid={err("name") ? true : undefined} oninput={(e) => { suit.name = e.currentTarget.value; ondirty(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={suit.key}
           spellcheck="false"
@@ -103,34 +104,34 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across this mod's items. Decks store this bare key.</span>
+        <span class="hint">{t("cr.suit.uniqueAcrossThisModS")}</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Glyph</span>
+        <span class="field-label">{t("cr.art.glyph")}</span>
         <input value={suit.glyph} maxlength="8" aria-invalid={err("glyph") ? true : undefined} oninput={(e) => { suit.glyph = e.currentTarget.value; ondirty(); }} />
         {#if err("glyph")}<span class="field-error" role="alert">{err("glyph")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">In the pool</span>
+        <span class="field-label">{t("cr.rank.inThePool")}</span>
         <select value={suit.in_pool} onchange={(e) => { suit.in_pool = e.currentTarget.value as PoolMode; ondirty(); }}>
-          <option value="always">Always</option>
-          <option value="deck_only">Only when a deck or challenge adds it</option>
+          <option value="always">{t("cr.rank.always")}</option>
+          <option value="deck_only">{t("cr.rank.onlyWhenADeckOr")}</option>
         </select>
       </label>
       <label class="field">
-        <span class="field-label">Low contrast</span>
+        <span class="field-label">{t("cr.suit.lowContrast")}</span>
         <span class="hex">
-          <input type="color" aria-label="Low contrast colour" value={cssHex(suit.lc_colour, "C4A035")} oninput={(e) => setHex("lc_colour", e.currentTarget.value)} />
-          <input value={suit.lc_colour} maxlength="6" spellcheck="false" aria-label="Low contrast hex" oninput={(e) => setHex("lc_colour", e.currentTarget.value)} />
+          <input type="color" aria-label={t("cr.suit.lowContrastColour")} value={cssHex(suit.lc_colour, "C4A035")} oninput={(e) => setHex("lc_colour", e.currentTarget.value)} />
+          <input value={suit.lc_colour} maxlength="6" spellcheck="false" aria-label={t("cr.suit.lowContrastHex")} oninput={(e) => setHex("lc_colour", e.currentTarget.value)} />
         </span>
         {#if err("lc_colour")}<span class="field-error" role="alert">{err("lc_colour")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">High contrast</span>
+        <span class="field-label">{t("cr.suit.highContrast")}</span>
         <span class="hex">
-          <input type="color" aria-label="High contrast colour" value={cssHex(suit.hc_colour, "FFE08A")} oninput={(e) => setHex("hc_colour", e.currentTarget.value)} />
-          <input value={suit.hc_colour} maxlength="6" spellcheck="false" aria-label="High contrast hex" oninput={(e) => setHex("hc_colour", e.currentTarget.value)} />
+          <input type="color" aria-label={t("cr.suit.highContrastColour")} value={cssHex(suit.hc_colour, "FFE08A")} oninput={(e) => setHex("hc_colour", e.currentTarget.value)} />
+          <input value={suit.hc_colour} maxlength="6" spellcheck="false" aria-label={t("cr.suit.highContrastHex")} oninput={(e) => setHex("hc_colour", e.currentTarget.value)} />
         </span>
         {#if err("hc_colour")}<span class="field-error" role="alert">{err("hc_colour")}</span>{/if}
       </label>
@@ -138,13 +139,13 @@
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Icon</h3>
-    <p class="hint">Optional 18×18 image. Leave it off and the mod builds the icon from the glyph.</p>
+    <h3 class="section-title">{t("cr.suit.icon")}</h3>
+    <p class="hint">{t("cr.suit.optional1818ImageLeave")}</p>
     {#if suit.has_icon && artUrl}
-      <img class="icon" src={artUrl} alt="Uploaded suit icon" width="36" height="36" />
+      <img class="icon" src={artUrl} alt={t("cr.suit.uploadedSuitIcon")} width="36" height="36" />
     {/if}
     <label class="field">
-      <span class="field-label">Upload</span>
+      <span class="field-label">{t("cr.art.upload")}</span>
       <input
         type="file"
         accept="image/png,image/jpeg,image/gif,image/webp"
@@ -157,7 +158,7 @@
       />
     </label>
     {#if suit.has_icon}
-      <button type="button" class="btn ghost sm" onclick={clearIcon}>Use the generated icon</button>
+      <button type="button" class="btn ghost sm" onclick={clearIcon}>{t("cr.suit.useTheGeneratedIcon")}</button>
     {/if}
     {#if iconError}<p class="field-error" role="alert">{iconError}</p>{/if}
   </section>

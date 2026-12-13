@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import CardFace from "./CardFace.svelte";
   import type { CustomSuit } from "./types";
 
@@ -14,18 +15,18 @@
 <article class="card" class:compact>
   <div class="faces">
     <div class="pair">
-      {#if !compact}<span class="tag">Low contrast</span>{/if}
+      {#if !compact}<span class="tag">{t("cr.suit.lowContrast")}</span>{/if}
       <CardFace corner="A" glyph={suit.glyph || "★"} colour={suit.lc_colour} {compact} />
     </div>
     {#if !compact}
       <div class="pair">
-        <span class="tag">High contrast</span>
+        <span class="tag">{t("cr.suit.highContrast")}</span>
         <CardFace corner="A" glyph={suit.glyph || "★"} colour={suit.hc_colour} />
       </div>
     {/if}
   </div>
-  <h3 class="name">{suit.name || "Unnamed suit"}</h3>
-  <p class="kind">{suit.in_pool === "deck_only" ? "Deck only" : "Always in the pool"}{suit.has_icon ? " · custom icon" : ""}</p>
+  <h3 class="name">{suit.name || t("cr.unnamed.suit")}</h3>
+  <p class="kind">{suit.in_pool === "deck_only" ? t("cr.pool.deckOnly") : t("cr.pool.always")}{suit.has_icon ? ` · ${t("cr.suit.customIcon")}` : ""}</p>
   {#if iconUrl && !compact}
     <img class="icon" src={iconUrl} alt="" width="36" height="36" />
   {/if}
