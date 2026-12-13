@@ -80,7 +80,7 @@
     </h3>
     <p class="by">{t("card.by", { author: mod.author })}</p>
 
-    {#if mod.source === "thunderstore" || mod.source === "github" || primaryCategory || heavy}
+    {#if mod.source === "thunderstore" || mod.source === "github" || primaryCategory || heavy || mod.made_with_app}
       <div class="tags">
         {#if mod.source === "thunderstore"}
           <span class="pill ts">Thunderstore</span>
@@ -88,6 +88,12 @@
           <span class="pill gh">
             <Icon name="github" size={11} />
             <span>GitHub</span>
+          </span>
+        {/if}
+        {#if mod.made_with_app}
+          <span class="pill info" title={t("card.creationTitle")}>
+            <Icon name="sparkles" size={11} />
+            <span>{t("card.creation")}</span>
           </span>
         {/if}
         {#if primaryCategory}

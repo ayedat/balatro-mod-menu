@@ -19,6 +19,7 @@ pub mod modpack;
 pub mod modpage;
 pub mod perf;
 pub mod saves;
+pub mod share;
 pub mod snapshot;
 
 pub use error::{Error, Result};

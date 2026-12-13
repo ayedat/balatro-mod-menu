@@ -64,6 +64,9 @@ pub struct ModEntry {
     /// Unix seconds when the index builder last checked this against github.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<i64>,
+    /// Made in this app's Create tab and shared to github (see `share`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub made_with_app: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

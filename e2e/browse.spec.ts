@@ -49,3 +49,17 @@ test("installing marks the card installed and fills the status filter", async ({
   await expect(modCards(app)).toHaveCount(2);
   await expect(modCards(app).filter({ hasText: "Sample Jokers" })).toHaveCount(0);
 });
+
+test("community creations view shows only mods made in the app", async ({ app }) => {
+  await app.evaluate(() => {
+    sessionStorage.setItem("e2e.creations", "1");
+    localStorage.removeItem("bmm.mock.noCreations");
+  });
+  await app.reload();
+  await app.getByRole("button", { name: /Community creations/ }).click();
+  const cards = modCards(app);
+  await expect(cards.first()).toBeVisible();
+  const n = await cards.count();
+  expect(n).toBeGreaterThan(0);
+  for (let i = 0; i < n; i++) await expect(cards.nth(i)).toContainText("Creation");
+});

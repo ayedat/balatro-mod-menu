@@ -36,6 +36,7 @@
 
 <script lang="ts">
   import { api } from "./api";
+  import { requestOpenCreator } from "./share";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { heavyReason, isHeavy } from "./perf";
@@ -53,6 +54,21 @@
   import { t, tSplit } from "./i18n/index.svelte";
 
   let { mod, onclose, onopen }: { mod: ModEntry; onclose: () => void; onopen: (m: ModEntry) => void } = $props();
+
+  let remixing = $state(false);
+  async function remix() {
+    if (remixing || !mod.repo) return;
+    remixing = true;
+    try {
+      const copy = await api.shareRemix(mod.repo);
+      app.toast(t("detail.remixed", { name: copy.name }), "ok");
+      requestOpenCreator(copy.id);
+    } catch (e) {
+      app.toastError(e, t("detail.remixFailed"));
+    } finally {
+      remixing = false;
+    }
+  }
 
   const titleId = "mod-detail-title";
 
@@ -411,7 +427,7 @@
             <ModButton {mod} wide />
           </div>
 
-          {#if installedEntry || (mod.repo && !links.length)}
+          {#if installedEntry || (mod.repo && (!links.length || mod.made_with_app))}
             <div class="secondary-actions">
               {#if installedEntry}
                 <button
@@ -460,6 +476,19 @@
                     {/if}
                   </button>
                 {/if}
+              {/if}
+
+              {#if mod.made_with_app && mod.repo}
+                <button
+                  type="button"
+                  class="btn ghost sm"
+                  disabled={remixing}
+                  title={t("detail.remixTitle")}
+                  onclick={() => void remix()}
+                >
+                  {#if remixing}<span class="spinner" aria-hidden="true"></span>{:else}<Icon name="sparkles" size={14} />{/if}
+                  <span>{t("detail.remix")}</span>
+                </button>
               {/if}
 
               {#if mod.repo && !links.length}

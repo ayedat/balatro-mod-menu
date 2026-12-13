@@ -14,6 +14,7 @@
   import { ui } from "$lib/ui.svelte";
   import { isModalOpen } from "$lib/modal";
   import { matchShortcut, modKey } from "$lib/shortcuts";
+  import { OPEN_CREATOR_EVENT } from "$lib/share";
 
   type Tab = "browse" | "installed" | "modpacks" | "create" | "settings";
   const TABS: { id: Tab; label: TKey; icon: IconName }[] = [
@@ -120,6 +121,16 @@
     };
     find();
   }
+
+  // a remix from a mod page opens in the Create tab
+  onMount(() => {
+    const go = () => {
+      open = null;
+      selectTab("create");
+    };
+    window.addEventListener(OPEN_CREATOR_EVENT, go);
+    return () => window.removeEventListener(OPEN_CREATOR_EVENT, go);
+  });
 
   function openMod(m: ModEntry) {
     loadModDetail();

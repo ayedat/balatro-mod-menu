@@ -17,7 +17,11 @@ export const test = base.extend<{ app: Page }>({
     await page.route("**/dev-index.json", (r) => r.fulfill({ path: INDEX, contentType: "application/json" }));
     await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (r) => r.abort());
     // Skip the first-run welcome guide; welcome.spec.ts covers it on its own.
-    await page.addInitScript(() => localStorage.setItem("bmm.welcomeDone", "1"));
+    // The fake backend's sample community creations are off too, so mod counts stay exact.
+    await page.addInitScript(() => {
+      localStorage.setItem("bmm.welcomeDone", "1");
+      if (!sessionStorage.getItem("e2e.creations")) localStorage.setItem("bmm.mock.noCreations", "1");
+    });
     await page.goto("/");
     await expect(page.getByRole("tab", { name: "Browse" })).toBeVisible();
     await use(page);

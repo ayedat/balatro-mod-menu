@@ -20,6 +20,8 @@ export interface ModEntry {
   deps?: string[];
   conflicts?: string[];
   checked_at?: number;
+  /** Made in the Create tab and shared to github. */
+  made_with_app?: boolean;
 }
 
 export interface InstallReport {

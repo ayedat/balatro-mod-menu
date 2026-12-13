@@ -36,6 +36,7 @@
   import TagEditor from "./TagEditor.svelte";
   import VoucherCard from "./VoucherCard.svelte";
   import VoucherEditor from "./VoucherEditor.svelte";
+  import ShareDialog from "./ShareDialog.svelte";
   import {
     blankBlind,
     blankBooster,
@@ -780,6 +781,14 @@
     }
   }
 
+  let sharing = $state(false);
+
+  async function openShare() {
+    if (busy) return;
+    if (!(await flush())) return;
+    sharing = true;
+  }
+
   async function viewCode() {
     codeOpen = true;
     codeBusy = true;
@@ -861,6 +870,9 @@
     </button>
     <button type="button" class="btn ghost" disabled={!!busy} onclick={() => void exportZip()}>
       <Icon name="upload" size={16} /> Export zip
+    </button>
+    <button type="button" class="btn blue" disabled={!!busy} onclick={() => void openShare()}>
+      <Icon name="globe" size={16} /> Share
     </button>
     <button type="button" class="btn ghost" disabled={!!busy} onclick={() => void viewCode()}>
       <Icon name="copy" size={16} /> View code
@@ -2035,6 +2047,10 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if sharing}
+  <ShareDialog mod={draft} onclose={() => (sharing = false)} />
 {/if}
 
 {#if codeOpen}

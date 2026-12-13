@@ -35,7 +35,7 @@
 
   type SourceFilter = "all" | "bmi" | "thunderstore" | "github";
   type SortBy = "updated" | "name" | "downloads";
-  type QuickView = "all" | "favorites" | "fresh" | "recent" | "popular";
+  type QuickView = "all" | "favorites" | "fresh" | "recent" | "popular" | "community";
 
   let query = $state("");
   let source = $state<SourceFilter>("all");
@@ -49,6 +49,7 @@
   const WEEK = 7 * 86400;
 
   const mods = $derived(app.browseMods);
+  const communityCount = $derived(mods.reduce((n, m) => n + (m.made_with_app ? 1 : 0), 0));
   const allCategories = $derived(
     [...app.categoryCounts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -100,6 +101,7 @@
       if (view === "fresh" && (m.updated_at ?? 0) <= freshCutoff) continue;
       if (view === "recent" && (m.updated_at ?? 0) <= recentCutoff) continue;
       if (view === "popular" && (m.downloads ?? 0) <= 0) continue;
+      if (view === "community" && !m.made_with_app) continue;
       if (source !== "all" && m.source !== source) continue;
       if (installFilter !== "all") {
         const inst = app.installedById.get(m.id);
@@ -472,6 +474,20 @@
         <Icon name="trending-up" size={14} />
         <span>{t("browse.popular")}</span>
       </button>
+      <button
+        type="button"
+        class="chip"
+        class:on={view === "community"}
+        aria-pressed={view === "community"}
+        title={t("browse.communityTitle")}
+        onclick={() => selectView("community")}
+      >
+        <Icon name="sparkles" size={14} />
+        <span>{t("browse.community")}</span>
+        {#if communityCount}
+          <span class="chip-count">{communityCount}</span>
+        {/if}
+      </button>
     </div>
 
     <BrowseFilterBar
@@ -518,6 +534,15 @@
       icon="star"
       title={t("browse.noFavs")}
       description={t("browse.noFavsBody")}
+      actionLabel={t("browse.browseAll")}
+      actionTone="blue"
+      onaction={clearFilters}
+    />
+  {:else if view === "community" && communityCount === 0}
+    <EmptyState
+      icon="sparkles"
+      title={t("browse.noCommunity")}
+      description={t("browse.noCommunityBody")}
       actionLabel={t("browse.browseAll")}
       actionTone="blue"
       onaction={clearFilters}
