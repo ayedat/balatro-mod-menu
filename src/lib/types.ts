@@ -747,6 +747,26 @@ export interface CreatorInstall {
   folder: string;
 }
 
+/** What a one-click test run starts with. Keys are this mod's bare item keys. */
+export interface TestPlan {
+  jokers: string[];
+  consumables: string[];
+  vouchers: string[];
+  tags: string[];
+  /** The first opens right away, the rest go in the first shop. */
+  boosters: string[];
+  enhancements: string[];
+  seals: string[];
+  editions: string[];
+  deck: ItemRef | null;
+  challenge: string | null;
+  blind: string | null;
+  /** 1 (white) to 8 (gold). */
+  stake: number;
+  dollars: number;
+  menu_only: boolean;
+}
+
 export interface CreatorStatus {
   installed: boolean;
   folder: string | null;

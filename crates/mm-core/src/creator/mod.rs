@@ -210,12 +210,14 @@ mod seal;
 mod sound;
 mod suit;
 mod tag;
+mod testrun;
 mod texture;
 mod voucher;
 
 pub use texture::{AtlasInfo, atlas_image, list_atlases};
 
 pub use lua::lua_quote;
+pub use testrun::{TEST_MOD_FOLDER, TestPlan, remove_test_mod};
 
 // ---------------------------------------------------------------------------
 // Model
@@ -3204,6 +3206,22 @@ impl Store {
         Ok(InstallResult { folder })
     }
 
+    /// Install `id`, then write the one-shot test-run helper mod with `plan`.
+    /// The caller starts the game afterwards.
+    pub fn prepare_test_run(
+        &self,
+        id: &str,
+        plan: &TestPlan,
+        mods_dir: &Path,
+        game_dir: Option<&Path>,
+    ) -> Result<InstallResult> {
+        let m = self.load_normalised(id)?;
+        let lua = testrun::plan_lua(&m, plan, now_unix())?;
+        let result = self.install_at(id, mods_dir, game_dir)?;
+        testrun::write_test_mod(mods_dir, &lua)?;
+        Ok(result)
+    }
+
     pub fn get_art(&self, id: &str, joker_key: &str) -> Result<Option<String>> {
         let m = self.load(id)?;
         if !item_known(&m, joker_key) {
@@ -3849,11 +3867,11 @@ fn unique_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::lua::format_number;
     use super::*;
 
-    fn sample(id: &str) -> CreatorMod {
+    pub(super) fn sample(id: &str) -> CreatorMod {
         CreatorMod {
             id: id.into(),
             name: "My Jokers".into(),

@@ -1583,9 +1583,18 @@ async fn open_url(app: AppHandle, url: String) -> Result<()> {
 /// this run without changing anything on disk. The steam URL is opened directly
 /// and does not pass through [`open_url`] (which allows https only).
 #[tauri::command]
-async fn launch_game(app: AppHandle, vanilla: Option<bool>) -> Result<()> {
+async fn launch_game(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    vanilla: Option<bool>,
+) -> Result<()> {
     let url = launch_game_url(vanilla.unwrap_or(false));
+    let st = state.inner().clone();
     run_blocking_result(move || {
+        // A normal Play never carries a leftover test run along.
+        if let Ok(mods) = st.mods_dir() {
+            let _ = creator::remove_test_mod(&mods);
+        }
         app.opener()
             .open_url(url, None::<&str>)
             .map_err(|e| Error::msg(e.to_string()))
@@ -2212,6 +2221,31 @@ async fn creator_install(state: State<'_, AppState>, id: String) -> Result<creat
     .await
 }
 
+/// Install the creation, write the one-shot test-run helper, start the game.
+#[tauri::command]
+async fn creator_test_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    plan: creator::TestPlan,
+) -> Result<creator::InstallResult> {
+    let st = state.inner().clone();
+    let game_dir = st.paths().game_dir;
+    let result = st
+        .run_mods_blocking(move |mods| {
+            creator::Store::from_config().prepare_test_run(&id, &plan, &mods, game_dir.as_deref())
+        })
+        .await?;
+    let url = launch_game_url(false);
+    run_blocking_result(move || {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| Error::msg(e.to_string()))
+    })
+    .await?;
+    Ok(result)
+}
+
 #[tauri::command]
 async fn creator_uninstall(state: State<'_, AppState>, id: String) -> Result<()> {
     let st = state.inner().clone();
@@ -2399,6 +2433,7 @@ pub fn run() {
             creator_atlas_image,
             creator_build,
             creator_install,
+            creator_test_run,
             creator_uninstall,
             creator_status,
             creator_export,

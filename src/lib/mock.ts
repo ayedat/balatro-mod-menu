@@ -20,6 +20,7 @@ import type {
   SnapshotPreview,
   PerfStatus,
   Status,
+  TestPlan,
 } from "./types";
 
 let installed: InstalledMod[] = [];
@@ -65,6 +66,11 @@ let creatorReady = false;
 const creatorArt = new Map<string, string>();
 const creatorSounds = new Map<string, string>();
 const atlasCache = new Map<string, string>();
+let lastTestPlan: TestPlan | null = null;
+// e2e tests read what the Test in game dialog sent.
+if (typeof window !== "undefined") {
+  (window as unknown as { __bmmLastTestPlan: () => TestPlan | null }).__bmmLastTestPlan = () => lastTestPlan;
+}
 const creatorInstalls = new Map<string, { folder: string; hash: string }>();
 
 function creatorArtKey(id: string, key: string): string {
@@ -794,6 +800,13 @@ export async function mock<T>(cmd: string, args: Record<string, unknown> = {}): 
       const mod = creatorById(String(args.id ?? ""));
       const folder = creatorFolder(mod);
       rememberCreatorInstall(mod, folder);
+      return r({ folder });
+    }
+    case "creator_test_run": {
+      const mod = creatorById(String(args.id ?? ""));
+      const folder = creatorFolder(mod);
+      rememberCreatorInstall(mod, folder);
+      lastTestPlan = args.plan as TestPlan;
       return r({ folder });
     }
     case "creator_uninstall": {
