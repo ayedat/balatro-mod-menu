@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel } from "./creatorLabels";
   import DescriptionField from "./DescriptionField.svelte";
   import EditionCard from "./EditionCard.svelte";
   import EditorFrame from "./EditorFrame.svelte";
@@ -29,22 +31,22 @@
   }
 </script>
 
-<EditorFrame title={edition.name || "Edition"} backLabel="Editions" {onback} {onremove}>
+<EditorFrame title={edition.name || t("cr.kind.edition")} backLabel={t("cr.creatorMod.editions")} {onback} {onremove}>
   {#snippet preview()}
     <EditionCard {edition} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
-    <p class="hint">Editions don't have their own art. The look reuses one of the game's shaders.</p>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
+    <p class="hint">{t("cr.edition.editionsDonTHaveTheir")}</p>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={edition.name} aria-invalid={err("name") ? true : undefined} oninput={(e) => { edition.name = e.currentTarget.value; touch(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={edition.key}
           spellcheck="false"
@@ -57,51 +59,51 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across this mod's items.</span>
+        <span class="hint">{t("cr.blind.uniqueAcrossThisModS")}</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Look</span>
+        <span class="field-label">{t("cr.edition.look")}</span>
         <select value={edition.look} onchange={(e) => { edition.look = e.currentTarget.value as EditionLook; touch(); }}>
           {#each EDITION_LOOKS as look (look.id)}
-            <option value={look.id}>{look.label}</option>
+            <option value={look.id}>{listLabel("editionLook", look)}</option>
           {/each}
         </select>
       </label>
       <label class="field">
-        <span class="field-label">Extra cost (0 to 20)</span>
+        <span class="field-label">{t("cr.edition.extraCost0To20")}</span>
         <input type="number" min="0" max="20" step="1" value={edition.extra_cost} oninput={(e) => { edition.extra_cost = Math.round(Number(e.currentTarget.value) || 0); touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">Weight (0 to 100)</span>
+        <span class="field-label">{t("cr.edition.weight0To100")}</span>
         <input type="number" min="0" max="100" step="0.1" value={edition.weight} oninput={(e) => { edition.weight = Number(e.currentTarget.value) || 0; touch(); }} />
       </label>
       <label class="check">
         <input type="checkbox" checked={edition.in_shop} onchange={(e) => { edition.in_shop = e.currentTarget.checked; touch(); }} />
-        Can appear in the shop
+        {t("cr.edition.canAppearInTheShop")}
       </label>
       <label class="check">
         <input type="checkbox" checked={edition.extra_slot} onchange={(e) => { edition.extra_slot = e.currentTarget.checked; touch(); }} />
-        +1 joker or consumable slot
+        {t("cr.edition.1JokerOrConsumableSlot")}
       </label>
     </div>
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">When the card scores</h3>
+    <h3 class="section-title">{t("cr.edition.whenTheCardScores")}</h3>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Chips</span>
+        <span class="field-label">{t("cr.edition.chips")}</span>
         <input type="number" step="1" value={edition.chips} oninput={(e) => { edition.chips = Math.round(Number(e.currentTarget.value) || 0); touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">Mult</span>
+        <span class="field-label">{t("cr.edition.mult")}</span>
         <input type="number" step="1" value={edition.mult} oninput={(e) => { edition.mult = Math.round(Number(e.currentTarget.value) || 0); touch(); }} />
       </label>
       <label class="field">
-        <span class="field-label">X Mult</span>
+        <span class="field-label">{t("cr.edition.xMult")}</span>
         <input type="number" min="0.1" step="0.1" value={edition.xmult} oninput={(e) => { edition.xmult = Number(e.currentTarget.value) || 1; touch(); }} />
-        <span class="hint">1 means no X Mult.</span>
+        <span class="hint">{t("cr.edition.1MeansNoXMult")}</span>
       </label>
     </div>
   </section>
@@ -111,7 +113,7 @@
     {lines}
     description={edition.description}
     error={err("description")}
-    emptyHint="Set a look or a bonus and the description will show up here."
+    emptyHint={t("cr.edition.setALookOrA")}
     onauto={(on) => {
       edition.description_auto = on;
       if (on) edition.description = describeEdition(edition);

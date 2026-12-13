@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { listLabel, rarityName, setLabel } from "./creatorLabels";
   import ArtEditor from "./ArtEditor.svelte";
   import DescriptionField from "./DescriptionField.svelte";
   import EditorFrame from "./EditorFrame.svelte";
@@ -43,21 +45,21 @@
   }
 </script>
 
-<EditorFrame title={tag.name || "Tag"} backLabel="Tags" {onback} {onremove}>
+<EditorFrame title={tag.name || t("cr.kind.tag")} backLabel={t("cr.challenge.tags")} {onback} {onremove}>
   {#snippet preview()}
     <TagCard {tag} {mod} {artUrl} />
   {/snippet}
 
   <section class="section-card">
-    <h3 class="section-title">Basics</h3>
+    <h3 class="section-title">{t("cr.blind.basics")}</h3>
     <div class="grid">
       <label class="field">
-        <span class="field-label">Name</span>
+        <span class="field-label">{t("cr.blind.name")}</span>
         <input value={tag.name} oninput={(e) => { tag.name = e.currentTarget.value; touch(); }} />
         {#if err("name")}<span class="field-error" role="alert">{err("name")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Key</span>
+        <span class="field-label">{t("cr.blind.key")}</span>
         <input
           value={tag.key}
           spellcheck="false"
@@ -69,11 +71,11 @@
             ondirty();
           }}
         />
-        <span class="hint">Unique across this mod's items.</span>
+        <span class="hint">{t("cr.blind.uniqueAcrossThisModS")}</span>
         {#if err("key")}<span class="field-error" role="alert">{err("key")}</span>{/if}
       </label>
       <label class="field">
-        <span class="field-label">Minimum ante (1 to 8)</span>
+        <span class="field-label">{t("cr.tag.minimumAnte1To8")}</span>
         <input
           type="number"
           min="1"
@@ -92,37 +94,37 @@
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Art</h3>
-    <p class="hint">Square tag icon, {size.px}×{size.py}.</p>
+    <h3 class="section-title">{t("cr.blind.art")}</h3>
+    <p class="hint">{t("cr.tag.squareTagIconPxPy", { px: size.px, py: size.py })}</p>
     <ArtEditor {modId} item={tag} {artUrl} px={size.px} py={size.py} {onart} {ondirty} {onsave} />
   </section>
 
   <section class="section-card">
-    <h3 class="section-title">Reward</h3>
+    <h3 class="section-title">{t("cr.tag.reward")}</h3>
     {#if err("reward")}<p class="field-error" role="alert">{err("reward")}</p>{/if}
     <label class="field">
-      <span class="field-label">When the tag triggers</span>
+      <span class="field-label">{t("cr.tag.whenTheTagTriggers")}</span>
       <select value={tag.reward.kind} onchange={(e) => setReward(e.currentTarget.value as TagReward["kind"])}>
         {#each TAG_REWARD_KINDS as kind (kind.id)}
-          <option value={kind.id}>{kind.label}</option>
+          <option value={kind.id}>{listLabel("tagReward", kind)}</option>
         {/each}
       </select>
     </label>
     {#if tag.reward.kind === "dollars"}
       <label class="field">
-        <span class="field-label">Dollars (1 to 50)</span>
+        <span class="field-label">{t("cr.tag.dollars1To50")}</span>
         <input type="number" min="1" max="50" step="1" value={tag.reward.amount} oninput={(e) => { if (tag.reward.kind === "dollars") { tag.reward.amount = Number(e.currentTarget.value); touch(); } }} />
       </label>
     {:else if tag.reward.kind === "booster"}
-      <ItemRefField label="Pack" kind="booster" {mod} value={tag.reward.pack} onchange={(next) => { if (next && tag.reward.kind === "booster") { tag.reward.pack = next; touch(); } }} />
+      <ItemRefField label={t("cr.tag.pack")} kind="booster" {mod} value={tag.reward.pack} onchange={(next) => { if (next && tag.reward.kind === "booster") { tag.reward.pack = next; touch(); } }} />
     {:else if tag.reward.kind === "free_reroll"}
       <label class="field">
-        <span class="field-label">Free rerolls (1 to 5)</span>
+        <span class="field-label">{t("cr.tag.freeRerolls1To5")}</span>
         <input type="number" min="1" max="5" step="1" value={tag.reward.count} oninput={(e) => { if (tag.reward.kind === "free_reroll") { tag.reward.count = Number(e.currentTarget.value); touch(); } }} />
       </label>
     {:else if tag.reward.kind === "create"}
       <label class="field">
-        <span class="field-label">Set</span>
+        <span class="field-label">{t("cr.consumable.set")}</span>
         <select
           value={tag.reward.set}
           onchange={(e) => {
@@ -133,7 +135,7 @@
           }}
         >
           {#each CREATE_SETS as set (set)}
-            <option value={set}>{set}</option>
+            <option value={set}>{setLabel(set)}</option>
           {/each}
           {#each mod.consumable_types as type (type.key)}
             <option value={type.key}>{type.name}</option>
@@ -141,17 +143,17 @@
         </select>
       </label>
       <ItemRefField
-        label="Specific card (optional)"
+        label={t("cr.tag.specificCardOptional")}
         kind={tag.reward.set === "Joker" ? "joker" : "consumable"}
         {mod}
         value={tag.reward.item}
         allowEmpty
-        emptyLabel="Random from the set"
+        emptyLabel={t("cr.tag.randomFromTheSet")}
         onchange={(next) => { if (tag.reward.kind === "create") { tag.reward.item = next; touch(); } }}
       />
       {#if !tag.reward.item}
         <label class="field">
-          <span class="field-label">Rarity</span>
+          <span class="field-label">{t("cr.joker.rarity")}</span>
           <select
             value={tag.reward.rarity === undefined ? "" : String(tag.reward.rarity)}
             onchange={(e) => {
@@ -163,9 +165,9 @@
               touch();
             }}
           >
-            <option value="">Any</option>
+            <option value="">{t("cr.tag.any")}</option>
             {#each RARITIES as rarity (rarity.id)}
-              <option value={String(rarity.id)}>{rarity.label}</option>
+              <option value={String(rarity.id)}>{rarityName(rarity.id, rarity.label)}</option>
             {/each}
             {#each mod.rarities as rarity (rarity.key)}
               <option value={rarity.key}>{rarity.name}</option>
@@ -181,7 +183,7 @@
     {lines}
     description={tag.description}
     error={err("description")}
-    emptyHint="The reward line shows up here."
+    emptyHint={t("cr.tag.theRewardLineShowsUp")}
     onauto={(on) => {
       tag.description_auto = on;
       if (on) tag.description = describeTag(tag, mod);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import type { TexturePatch } from "./types";
 
   interface Props {
@@ -18,8 +19,8 @@
       <span>{patch.x},{patch.y}</span>
     {/if}
   </div>
-  <h3 class="name">{patch.atlas || "Atlas"}</h3>
-  <p class="kind">Cell {patch.x}, {patch.y}{patch.has_art ? "" : " · no sprite"}</p>
+  <h3 class="name">{patch.atlas || t("cr.texture.atlas")}</h3>
+  <p class="kind">{t("cr.texture.cellXY", { x: patch.x, y: patch.y })}{patch.has_art ? "" : ` · ${t("cr.texture.noSprite")}`}</p>
 </article>
 
 <style>

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
+  import { contentCountText } from "./creatorLabels";
   import { api, errText } from "./api";
   import { backdropClose, modal } from "./modal";
   import { app } from "./state.svelte";
@@ -10,7 +12,6 @@
     createMod,
     cssHex,
     isSteamoddedInstalled,
-    contentCountLabel,
   } from "./creator";
   import type { CreatorMod, CreatorStatus } from "./types";
   import { OPEN_CREATOR_EVENT, takePendingCreator } from "./share";
@@ -22,7 +23,7 @@
   let loadError = $state<string | null>(null);
   let creating = $state(false);
   let showCreate = $state(false);
-  let createName = $state("My Jokers");
+  let createName = $state(t("cr.creator.defaultModName"));
   let createError = $state<string | null>(null);
 
   const openMod = $derived(mods.find((mod) => mod.id === openId) ?? null);
@@ -110,10 +111,10 @@
   {#if steamMissing}
     <div class="banner warn" role="status">
       <Icon name="alert-triangle" size={18} />
-      <span class="banner-text">Steamodded isn't installed. Jokers made here need it to load in Balatro.</span>
+      <span class="banner-text">{t("cr.creator.steamoddedIsnTInstalledJokers")}</span>
       <button type="button" class="btn gold sm" disabled={steamBusy} onclick={() => void installSteamodded()}>
         {#if steamBusy}<span class="spinner" aria-hidden="true"></span>{/if}
-        Install Steamodded
+        {t("cr.creator.installSteamodded")}
       </button>
     </div>
   {/if}
@@ -144,18 +145,18 @@
       }}
     />
   {:else if loading}
-    <p class="status" role="status">Loading your jokers...</p>
+    <p class="status" role="status">{t("cr.creator.loadingYourJokers")}</p>
   {:else if loadError}
-    <EmptyState icon="alert-triangle" title="Couldn't load joker mods" description={loadError} tone="error" />
+    <EmptyState icon="alert-triangle" title={t("cr.creator.couldnTLoadJokerMods")} description={loadError} tone="error" />
   {:else if mods.length === 0}
     <EmptyState
       icon="sparkles"
-      title="Make your own jokers"
-      description="Build jokers without writing Lua. This turns them into a Steamodded mod you can install or share as a zip."
-      actionLabel="New mod"
+      title={t("cr.creator.makeYourOwnJokers")}
+      description={t("cr.creator.buildJokersWithoutWritingLua")}
+      actionLabel={t("cr.creator.newMod")}
       actionTone="red"
       onaction={() => {
-        createName = "My Jokers";
+        createName = t("cr.creator.defaultModName");
         createError = null;
         showCreate = true;
       }}
@@ -163,19 +164,19 @@
   {:else}
     <header class="bar">
       <div>
-        <h2>Your mods</h2>
-        <p>Jokers, cards, decks, blinds, packs, and the rest of a run, saved as a Steamodded mod.</p>
+        <h2>{t("cr.creator.yourMods")}</h2>
+        <p>{t("cr.creator.jokersCardsDecksBlindsPacks")}</p>
       </div>
       <button
         type="button"
         class="btn red"
         onclick={() => {
-          createName = "My Jokers";
+          createName = t("cr.creator.defaultModName");
           createError = null;
           showCreate = true;
         }}
       >
-        <Icon name="plus" size={16} /> New mod
+        <Icon name="plus" size={16} /> {t("cr.creator.newMod")}
       </button>
     </header>
     <ul class="grid">
@@ -187,10 +188,10 @@
               <span class="swatch" style:background={cssHex(mod.badge_colour, "E5484D")} aria-hidden="true"></span>
               <span class="name">{mod.name}</span>
             </span>
-            <span class="meta">{contentCountLabel(mod)} · {mod.version}</span>
+            <span class="meta">{contentCountText(mod)} · {mod.version}</span>
             {#if mod.author}<span class="meta">{mod.author}</span>{/if}
             {#if state?.installed}
-              <span class="pill {state.outdated ? 'warn' : 'ok'}">{state.outdated ? "Needs reinstall" : "Installed"}</span>
+              <span class="pill {state.outdated ? 'warn' : 'ok'}">{state.outdated ? t("cr.status.needsReinstall") : t("common.installed")}</span>
             {/if}
           </button>
         </li>
@@ -208,7 +209,7 @@
       aria-labelledby="create-mod-title"
       use:modal={{ onclose: () => (showCreate = false), canClose: () => !creating }}
     >
-      <h2 id="create-mod-title">New mod</h2>
+      <h2 id="create-mod-title">{t("cr.creator.newMod")}</h2>
       <form
         onsubmit={(e) => {
           e.preventDefault();
@@ -216,16 +217,16 @@
         }}
       >
         <label class="field">
-          <span class="field-label">Name</span>
+          <span class="field-label">{t("cr.blind.name")}</span>
           <input data-autofocus bind:value={createName} required maxlength="64" />
         </label>
         {#if createError}<p class="field-error" role="alert">{createError}</p>{/if}
         <div class="row">
           <button type="submit" class="btn red" disabled={creating}>
             {#if creating}<span class="spinner" aria-hidden="true"></span>{/if}
-            Create
+            {t("cr.creator.create")}
           </button>
-          <button type="button" class="btn ghost" disabled={creating} onclick={() => (showCreate = false)}>Cancel</button>
+          <button type="button" class="btn ghost" disabled={creating} onclick={() => (showCreate = false)}>{t("cr.cardType.cancel")}</button>
         </div>
       </form>
     </div>

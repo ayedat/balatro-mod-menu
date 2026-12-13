@@ -123,3 +123,15 @@ test("test in game from a joker picks just that joker", async ({ app }) => {
   expect(plan?.jokers).toHaveLength(1);
   expect(plan?.consumables).toHaveLength(0);
 });
+
+test("the Create tab follows the app language", async ({ app }) => {
+  await app.evaluate(() => localStorage.setItem("bmm.locale", "de"));
+  await app.reload();
+  await app.getByRole("tab", { name: "Erstellen", exact: true }).click();
+  const panel = app.getByRole("tabpanel", { name: "Erstellen" });
+  await expect(panel.getByRole("heading", { name: "Deine Mods" })).toBeVisible();
+  await panel.getByRole("listitem").getByRole("button", { name: /Sample Jokers/ }).click();
+  await expect(panel.getByRole("tablist", { name: "Mod-Bereiche" })).toBeVisible();
+  await panel.getByRole("tab", { name: /^Joker/ }).click();
+  await expect(panel.getByRole("button", { name: "Neuer Joker" })).toBeVisible();
+});

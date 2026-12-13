@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { itemLabel, pickerRows, type ItemKind } from "./creator";
   import type { CreatorMod, ItemRef } from "./types";
 
@@ -58,14 +59,14 @@
   <span class="field-label" id="{kind}-label">{label}</span>
   <button type="button" class="pick" aria-haspopup="listbox" aria-expanded={open} onclick={() => (open = !open)}>
     <span>{current}</span>
-    {#if value}<span class="key">{value.source === "mod" ? "this mod" : value.key}</span>{/if}
+    {#if value}<span class="key">{value.source === "mod" ? t("cr.itemRef.thisMod") : value.key}</span>{/if}
   </button>
   {#if open}
     <div class="pop">
       <input
         type="search"
-        placeholder="Search name or key"
-        aria-label="Search {label}"
+        placeholder={t("cr.itemRef.searchNameOrKey")}
+        aria-label={t("cr.itemRef.searchLabel", { label })}
         bind:value={query}
       />
       <ul role="listbox" aria-label={label}>
@@ -78,13 +79,13 @@
           <li>
             <button type="button" role="option" aria-selected={value?.source === row.source && value.key === row.key} onclick={() => choose({ source: row.source, key: row.key })}>
               <span>{row.name}</span>
-              <span class="key">{row.source === "mod" ? "this mod" : row.key}</span>
+              <span class="key">{row.source === "mod" ? t("cr.itemRef.thisMod") : row.key}</span>
             </button>
           </li>
         {/each}
       </ul>
-      {#if listed.hidden > 0}<p class="hint">{listed.hidden} more. Keep typing to narrow the list.</p>{/if}
-      {#if listed.rows.length === 0}<p class="hint">Nothing matches.</p>{/if}
+      {#if listed.hidden > 0}<p class="hint">{t("cr.itemRef.hiddenMoreKeepTypingTo", { hidden: listed.hidden })}</p>{/if}
+      {#if listed.rows.length === 0}<p class="hint">{t("cr.itemRef.nothingMatches")}</p>{/if}
     </div>
   {/if}
 </div>

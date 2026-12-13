@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { RANKS, SUITS, rankShort } from "./creator";
   import type { CustomRank, CustomSuit } from "./types";
 
@@ -60,32 +61,32 @@
 </script>
 
 <fieldset class="checks">
-  <legend class="field-label">Suits</legend>
+  <legend class="field-label">{t("cr.suitRank.suits")}</legend>
   <p class="hint">
     {#if suits === null}
-      {modSuits.some((suit) => suit.in_pool === "deck_only") ? "Every suit in the pool. Deck-only suits stay off until you check them." : "All four suits."}
+      {modSuits.some((suit) => suit.in_pool === "deck_only") ? t("cr.suitRank.everySuitInPool") : t("cr.suitRank.allFourSuits")}
     {:else}
-      Only the checked suits.
+      {t("cr.suitRank.onlyTheCheckedSuits")}
     {/if}
   </p>
   <div class="row">
     {#each suitOptions as suit (suit.id)}
-      <label><input type="checkbox" checked={suitOn(suit.id, suit.deckOnly)} onchange={() => toggleSuit(suit.id)} /> {suit.label}{#if suit.deckOnly}<span class="tag">deck only</span>{/if}</label>
+      <label><input type="checkbox" checked={suitOn(suit.id, suit.deckOnly)} onchange={() => toggleSuit(suit.id)} /> {suit.label}{#if suit.deckOnly}<span class="tag">{t("cr.suitRank.deckOnly")}</span>{/if}</label>
     {/each}
   </div>
 </fieldset>
 <fieldset class="checks">
-  <legend class="field-label">Ranks</legend>
+  <legend class="field-label">{t("cr.rule.ranks")}</legend>
   <p class="hint">
     {#if ranks === null}
-      {modRanks.some((rank) => rank.in_pool === "deck_only") ? "Every rank in the pool. Deck-only ranks stay off until you check them." : "Every rank, 2 through Ace."}
+      {modRanks.some((rank) => rank.in_pool === "deck_only") ? t("cr.suitRank.everyRankInPool") : t("cr.suitRank.everyRank")}
     {:else}
-      Only the checked ranks.
+      {t("cr.suitRank.onlyTheCheckedRanks")}
     {/if}
   </p>
   <div class="row">
     {#each rankOptions as rank (String(rank.id))}
-      <label><input type="checkbox" checked={rankOn(rank.id, rank.deckOnly)} onchange={() => toggleRank(rank.id)} /> {rank.label}{#if rank.deckOnly}<span class="tag">deck only</span>{/if}</label>
+      <label><input type="checkbox" checked={rankOn(rank.id, rank.deckOnly)} onchange={() => toggleRank(rank.id)} /> {rank.label}{#if rank.deckOnly}<span class="tag">{t("cr.suitRank.deckOnly")}</span>{/if}</label>
     {/each}
   </div>
 </fieldset>

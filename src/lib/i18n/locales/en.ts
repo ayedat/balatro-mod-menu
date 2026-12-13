@@ -1,6 +1,8 @@
 // English: the source language. Every key used by the app lives here.
 // Other locales may leave keys out; they fall back to these strings.
 // Placeholders look like {name}. Plural keys end in _one / _few / _many / _other.
+import create from "./create/en";
+
 const en = {
   // app shell
   "nav.browse": "Browse",
@@ -894,6 +896,9 @@ const en = {
   "help.keysOpen": "Show shortcuts",
   "help.header": "Help and shortcuts",
   "nav.refreshShortcut": "Refresh mod list ({key}+R)",
+
+  // Create tab: see ./create/en.ts
+  ...create,
 };
 
 export type Messages = typeof en;

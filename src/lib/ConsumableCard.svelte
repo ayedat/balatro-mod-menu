@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import BalatroText from "./BalatroText.svelte";
   import { cssHex, describeConsumable, setAppearance } from "./creator";
   import type { CreatorMod, CustomConsumable, CustomConsumableType } from "./types";
@@ -21,7 +22,7 @@
 
 <article class="card" class:compact>
   <div class="art-wrap">
-    <span class="cost" aria-label="Cost {card.cost}">{card.cost}</span>
+    <span class="cost" aria-label={t("cr.consumable.costCost", { cost: card.cost })}>{card.cost}</span>
     <span class="badge" style:background={cssHex(set.colour)} style:color={set.ink}>{set.name}</span>
     {#if artUrl}
       <img class="art" src={artUrl} alt="" />
@@ -31,10 +32,10 @@
       </div>
     {/if}
   </div>
-  <h3 class="name">{card.name || "Unnamed card"}</h3>
+  <h3 class="name">{card.name || t("cr.unnamed.card")}</h3>
   <div class="desc">
     {#if lines.length === 0}
-      <p class="empty">No actions yet.</p>
+      <p class="empty">{t("cr.consumable.noActionsYet")}</p>
     {:else}
       {#each lines as line, i (i)}
         <BalatroText text={line} block />

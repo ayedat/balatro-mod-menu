@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { itemLabel, type ItemKind } from "./creator";
   import ItemRefField from "./ItemRefField.svelte";
   import type { CreatorMod, ItemRef } from "./types";
@@ -18,24 +19,24 @@
 <div class="list">
   <span class="field-label">{label}</span>
   {#if items.length === 0}
-    <p class="hint">None yet.</p>
+    <p class="hint">{t("cr.itemRef.noneYet")}</p>
   {:else}
     <ul>
       {#each items as item, i (`${item.source}:${item.key}:${i}`)}
         <li>
           <span>{itemLabel(mod, kind, item)}</span>
-          <button type="button" class="btn ghost sm" onclick={() => onchange(items.filter((_, index) => index !== i))}>Remove</button>
+          <button type="button" class="btn ghost sm" onclick={() => onchange(items.filter((_, index) => index !== i))}>{t("cr.blind.remove")}</button>
         </li>
       {/each}
     </ul>
   {/if}
   <ItemRefField
-    label="Add"
+    label={t("cr.itemRef.add")}
     {kind}
     {mod}
     value={null}
     {excludeKey}
-    emptyLabel="Choose one"
+    emptyLabel={t("cr.itemRef.chooseOne")}
     onchange={(next) => {
       if (next) onchange([...items, next]);
     }}
