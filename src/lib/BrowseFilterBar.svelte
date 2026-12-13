@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { InstallFilter } from "./filters";
+  import { t, type TKey } from "./i18n/index.svelte";
 
   let {
     installFilter = $bindable<InstallFilter>("all"),
@@ -20,18 +21,18 @@
   const TOP_LIMIT = 10;
   let expanded = $state(false);
 
-  const installOptions: { value: InstallFilter; label: string }[] = [
-    { value: "all", label: "All" },
-    { value: "installed", label: "Installed" },
-    { value: "not_installed", label: "Not installed" },
-    { value: "needs_update", label: "Needs update" },
+  const installOptions: { value: InstallFilter; label: TKey }[] = [
+    { value: "all", label: "filters.all" },
+    { value: "installed", label: "filters.installed" },
+    { value: "not_installed", label: "filters.notInstalled" },
+    { value: "needs_update", label: "filters.needsUpdate" },
   ];
 
   const visibleCategories = $derived.by(() => {
     if (expanded || allCategories.length <= TOP_LIMIT) return allCategories;
     const top = allCategories.slice(0, TOP_LIMIT);
     const topSet = new Set(top);
-    const extraSelected = selectedTags.filter((t) => !topSet.has(t));
+    const extraSelected = selectedTags.filter((tag) => !topSet.has(tag));
     return [...top, ...extraSelected];
   });
 
@@ -39,7 +40,7 @@
 
   function toggleTag(tag: string) {
     if (selectedTags.includes(tag)) {
-      selectedTags = selectedTags.filter((t) => t !== tag);
+      selectedTags = selectedTags.filter((x) => x !== tag);
     } else {
       selectedTags = [...selectedTags, tag];
     }
@@ -48,7 +49,7 @@
 
 <div class="filter-bar">
   <div class="row">
-    <div class="group" role="group" aria-label="install status">
+    <div class="group" role="group" aria-label={t("filters.installStatus")}>
       {#each installOptions as opt (opt.value)}
         <button
           type="button"
@@ -57,7 +58,7 @@
           aria-pressed={installFilter === opt.value}
           onclick={() => (installFilter = opt.value)}
         >
-          {opt.label}
+          {t(opt.label)}
         </button>
       {/each}
     </div>
@@ -69,21 +70,21 @@
       class="chip"
       class:on={compatibleOnly}
       aria-pressed={compatibleOnly}
-      title="Hide mods that conflict with your currently enabled mods"
+      title={t("filters.compatibleTitle")}
       onclick={() => (compatibleOnly = !compatibleOnly)}
     >
-      Compatible only
+      {t("filters.compatible")}
     </button>
 
     {#if hasActive}
       <button type="button" class="btn ghost sm clear" onclick={onclear}>
-        Clear filters
+        {t("filters.clear")}
       </button>
     {/if}
   </div>
 
   {#if allCategories.length > 0}
-    <div class="chips" role="group" aria-label="categories">
+    <div class="chips" role="group" aria-label={t("filters.categories")}>
       <button
         type="button"
         class="chip"
@@ -91,7 +92,7 @@
         aria-pressed={selectedTags.length === 0}
         onclick={() => (selectedTags = [])}
       >
-        All tags
+        {t("filters.allTags")}
       </button>
       {#each visibleCategories as c (c)}
         {@const active = selectedTags.includes(c)}
@@ -111,11 +112,11 @@
           class="chip more"
           onclick={() => (expanded = !expanded)}
         >
-          {expanded ? "Fewer tags" : `+ ${hiddenCount} more tags`}
+          {expanded ? t("filters.fewerTags") : t("filters.moreTags", { count: hiddenCount })}
         </button>
       {/if}
       {#if selectedTags.length > 1}
-        <span class="tag-note muted">Matching all {selectedTags.length} tags</span>
+        <span class="tag-note muted">{t("filters.matchingAll", { count: selectedTags.length })}</span>
       {/if}
     </div>
   {/if}

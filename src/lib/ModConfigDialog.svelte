@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n/index.svelte";
   import { api } from "./api";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
@@ -72,7 +73,7 @@
 
   function findInvalidNumber(node: Lua, label = ""): string | null {
     if (node.type === "number") {
-      return typeof node.value === "number" && Number.isFinite(node.value) ? null : label || "a number field";
+      return typeof node.value === "number" && Number.isFinite(node.value) ? null : label || t("config.aNumberField");
     }
     if (node.type === "table") {
       for (let i = 0; i < node.value.length; i++) {
@@ -90,15 +91,15 @@
     const snap = $state.snapshot(cfg.config);
     const bad = findInvalidNumber(snap);
     if (bad) {
-      app.toast(`Enter a valid number for ${bad}`, "err");
+      app.toast(t("config.badNumber", { field: bad }), "err");
       return;
     }
     saving = true;
     try {
       await api.modConfigSet(cfg.mod_id, snap);
-      app.toast(`Saved ${title} settings`, {
+      app.toast(t("config.saved", { title }), {
         tone: "ok",
-        detail: "Changes apply next time you start Balatro.",
+        detail: t("config.savedDetail"),
       });
       onclose();
     } catch (e) {
@@ -129,12 +130,12 @@
       <div class="header-text">
         <div class="title-row">
           <h2 id={titleId}>
-            Mod settings<span class="sr-only"> — {title}</span>
+            {t("installed.modSettings")}<span class="sr-only"> ({title})</span>
           </h2>
           {#if isDirty}
             <span class="pill warn dirty-pill" role="status">
               <span class="dirty-dot" aria-hidden="true"></span>
-              Unsaved changes
+              {t("settings.unsaved")}
             </span>
           {/if}
         </div>
@@ -143,8 +144,8 @@
       <button
         type="button"
         class="close-btn"
-        aria-label="Close mod settings"
-        title="Close (Esc)"
+        aria-label={t("config.close")}
+        title={t("detail.closeEsc")}
         disabled={saving}
         onclick={onclose}
       >
@@ -155,7 +156,7 @@
     <div class="dialog-body">
       {#if loading}
         <div class="loading-wrap" aria-busy="true">
-          <span class="sr-only">Loading settings for {title}...</span>
+          <span class="sr-only">{t("config.loading", { title })}</span>
           <Skeleton variant="row" count={4} />
         </div>
       {:else if err}
@@ -163,9 +164,9 @@
           icon="alert-circle"
           tone="error"
           compact
-          title="Couldn't load settings"
+          title={t("settings.loadFailed")}
           description={err}
-          actionLabel="Try again"
+          actionLabel={t("browse.tryAgain")}
           actionTone="ghost"
           onaction={load}
         />
@@ -173,20 +174,20 @@
         <EmptyState
           icon="sliders"
           compact
-          title="No configurable settings"
-          description={cfg?.error ?? "This mod doesn't expose any editable configuration options."}
+          title={t("config.none")}
+          description={cfg?.error ?? t("config.noneBody")}
         />
       {:else}
         <div class="notices">
           {#if cfg.is_default}
             <div class="banner info notice">
               <Icon name="sparkles" size={15} />
-              <span>Showing this mod's default values — you haven't customized them in-game yet.</span>
+              <span>{t("config.defaults")}</span>
             </div>
           {/if}
           <div class="banner warn notice">
             <Icon name="info" size={15} />
-            <span>Close Balatro before saving, or the game may overwrite your changes.</span>
+            <span>{t("config.closeGame")}</span>
           </div>
         </div>
 
@@ -205,12 +206,12 @@
           onclick={resetChanges}
         >
           <Icon name="rotate-ccw" size={14} />
-          <span>Reset</span>
+          <span>{t("config.reset")}</span>
         </button>
       {/if}
       <div class="footer-actions">
         <button type="button" class="btn ghost" disabled={saving} onclick={onclose}>
-          {hasFields ? "Cancel" : "Close"}
+          {hasFields ? t("common.cancel") : t("common.close")}
         </button>
         {#if hasFields}
           <button
@@ -223,10 +224,10 @@
           >
             {#if saving}
               <span class="spinner" aria-hidden="true"></span>
-              <span>Saving...</span>
+              <span>{t("common.saving")}</span>
             {:else}
               <Icon name="save" size={15} />
-              <span>Save changes</span>
+              <span>{t("settings.saveChanges")}</span>
             {/if}
           </button>
         {/if}

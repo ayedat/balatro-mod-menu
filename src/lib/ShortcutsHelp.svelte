@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { h } from "./help-strings";
+  import { t } from "./i18n/index.svelte";
   import { backdropClose, modal } from "./modal";
   import { shortcutGroups } from "./shortcuts";
 
@@ -20,8 +20,8 @@
   >
     <div class="keys-head">
       <span class="head-icon" aria-hidden="true"><Icon name="zap" size={18} /></span>
-      <h2 id="keys-title">{h("keys.title")}</h2>
-      <button type="button" class="btn ghost sm icon-only" aria-label={h("keys.close")} title="Esc" data-autofocus onclick={onclose}>
+      <h2 id="keys-title">{t("keys.title")}</h2>
+      <button type="button" class="btn ghost sm icon-only" aria-label={t("keys.close")} title="Esc" data-autofocus onclick={onclose}>
         <Icon name="x" size={16} />
       </button>
     </div>
@@ -36,7 +36,7 @@
                 <dt>{row.label}</dt>
                 <dd>
                   {#each row.keys as combo, ci (ci)}
-                    {#if ci > 0}<span class="or">{h("keys.or")}</span>{/if}
+                    {#if ci > 0}<span class="or">{t("keys.or")}</span>{/if}
                     <span class="combo">
                       {#each combo as k, ki (ki)}
                         {#if ki > 0}<span class="plus" aria-hidden="true">+</span>{/if}
@@ -50,7 +50,7 @@
           </dl>
         </section>
       {/each}
-      <p class="foot">{h("keys.footer")}</p>
+      <p class="foot">{t("keys.footer")}</p>
     </div>
   </div>
 </div>

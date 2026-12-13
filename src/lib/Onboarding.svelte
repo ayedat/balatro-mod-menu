@@ -4,7 +4,7 @@
   import { tick } from "svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
-  import { h, type HelpKey } from "./help-strings";
+  import { t, type TKey } from "./i18n/index.svelte";
   import { backdropClose, modal } from "./modal";
   import { modKey } from "./shortcuts";
   import { app } from "./state.svelte";
@@ -14,7 +14,7 @@
     tabs,
     onclose,
   }: {
-    tabs: { id: string; label: string; icon: IconName }[];
+    tabs: { id: string; label: TKey; icon: IconName }[];
     onclose: () => void;
   } = $props();
 
@@ -62,8 +62,8 @@
       await app.saveSettings({ ...app.settings, game_dir: path?.trim() || null });
       await Promise.all([app.refreshStatus(), app.refreshInstalled()]);
       dirMsg = app.status?.game_found
-        ? { tone: "ok", text: h("welcome.game.saved") }
-        : { tone: "err", text: h("welcome.game.stillMissing") };
+        ? { tone: "ok", text: t("welcome.game.saved") }
+        : { tone: "err", text: t("welcome.game.stillMissing") };
     } catch (e) {
       app.toastError(e);
     } finally {
@@ -96,7 +96,7 @@
 
   async function installSmods() {
     if (!smodsEntry) {
-      app.toast(h("welcome.loader.notInIndex"), "info");
+      app.toast(t("welcome.loader.notInIndex"), "info");
       return;
     }
     // Quiet: the row turns green, and a toast would cover the guide's buttons.
@@ -171,7 +171,7 @@
   }
 
   // ---- step: tour ----
-  const TOUR: Record<string, HelpKey> = {
+  const TOUR: Record<string, TKey> = {
     browse: "welcome.tour.browse",
     installed: "welcome.tour.installed",
     modpacks: "welcome.tour.modpacks",
@@ -188,7 +188,7 @@
       (current === "starter" && starterDone === null),
   );
 
-  const stepLabel: Record<StepId, HelpKey> = {
+  const stepLabel: Record<StepId, TKey> = {
     hello: "welcome.step.hello",
     game: "welcome.step.game",
     loader: "welcome.step.loader",
@@ -209,7 +209,7 @@
     class="modal-sheet welcome"
     role="dialog"
     aria-modal="true"
-    aria-label={h("welcome.dialog")}
+    aria-label={t("welcome.dialog")}
     tabindex="-1"
     use:modal={{ onclose, canClose }}
   >
@@ -233,51 +233,51 @@
               <span class="dot" aria-hidden="true">
                 {#if i !== step && stepDone(id)}<Icon name="check" size={12} />{:else}{i + 1}{/if}
               </span>
-              <span class="step-name">{h(stepLabel[id])}</span>
+              <span class="step-name">{t(stepLabel[id])}</span>
             </button>
           </li>
         {/each}
       </ol>
       <button type="button" class="skip-all" disabled={installingStarters} onclick={onclose}>
-        {h("welcome.skip")}
+        {t("welcome.skip")}
       </button>
     </div>
 
     <div class="main">
-      <button type="button" class="close btn ghost sm icon-only" aria-label={h("welcome.close")} title="Esc" disabled={installingStarters} onclick={onclose}>
+      <button type="button" class="close btn ghost sm icon-only" aria-label={t("welcome.close")} title="Esc" disabled={installingStarters} onclick={onclose}>
         <Icon name="x" size={16} />
       </button>
 
       <div class="body" bind:this={bodyEl}>
-        <p class="eyebrow">{h("welcome.stepOf", { n: step + 1, total: STEPS.length })}</p>
+        <p class="eyebrow">{t("welcome.stepOf", { n: step + 1, total: STEPS.length })}</p>
 
         {#if current === "hello"}
-          <h2 tabindex="-1">{h("welcome.hello.title")}</h2>
-          <p class="lead">{h("welcome.hello.body")}</p>
+          <h2 tabindex="-1">{t("welcome.hello.title")}</h2>
+          <p class="lead">{t("welcome.hello.body")}</p>
           <ul class="checklist">
-            <li><Icon name="search" size={16} />{h("welcome.hello.point1")}</li>
-            <li><Icon name="zap" size={16} />{h("welcome.hello.point2")}</li>
-            <li><Icon name="package" size={16} />{h("welcome.hello.point3")}</li>
-            <li><Icon name="sparkles" size={16} />{h("welcome.hello.point4")}</li>
+            <li><Icon name="search" size={16} />{t("welcome.hello.point1")}</li>
+            <li><Icon name="zap" size={16} />{t("welcome.hello.point2")}</li>
+            <li><Icon name="package" size={16} />{t("welcome.hello.point3")}</li>
+            <li><Icon name="sparkles" size={16} />{t("welcome.hello.point4")}</li>
           </ul>
-          <p class="note"><Icon name="info" size={14} />{h("welcome.hello.safe")}</p>
+          <p class="note"><Icon name="info" size={14} />{t("welcome.hello.safe")}</p>
         {:else if current === "game"}
-          <h2 tabindex="-1">{h("welcome.game.title")}</h2>
+          <h2 tabindex="-1">{t("welcome.game.title")}</h2>
           {#if status?.game_found}
             <div class="status ok" role="status">
               <Icon name="check-circle" size={20} />
               <div>
-                <strong>{h("welcome.game.found")}</strong>
+                <strong>{t("welcome.game.found")}</strong>
                 <code class="path">{status.paths.game_dir}</code>
               </div>
             </div>
-            <p class="muted-text">{h("welcome.game.foundBody")}</p>
+            <p class="muted-text">{t("welcome.game.foundBody")}</p>
           {:else}
             <div class="status warn" role="status">
               <Icon name="alert-triangle" size={20} />
               <div>
-                <strong>{h("welcome.game.missing")}</strong>
-                <span>{h("welcome.game.missingBody")}</span>
+                <strong>{t("welcome.game.missing")}</strong>
+                <span>{t("welcome.game.missingBody")}</span>
               </div>
             </div>
           {/if}
@@ -289,7 +289,7 @@
             }}
           >
             <label class="field">
-              <span class="field-label">{h("welcome.game.field")}</span>
+              <span class="field-label">{t("welcome.game.field")}</span>
               <input
                 type="text"
                 class="mono"
@@ -299,11 +299,11 @@
                 spellcheck="false"
                 autocomplete="off"
               />
-              <small id="welcome-dir-hint" class="hint">{h(`welcome.game.hint.${platform}` as HelpKey)}</small>
+              <small id="welcome-dir-hint" class="hint">{t(`welcome.game.hint.${platform}` as TKey)}</small>
             </label>
             <div class="row-actions">
               <button type="submit" class="btn blue sm" disabled={savingDir || !gameDir.trim()}>
-                {#if savingDir}<span class="spinner" aria-hidden="true"></span>{h("welcome.game.checking")}{:else}{h("welcome.game.useThis")}{/if}
+                {#if savingDir}<span class="spinner" aria-hidden="true"></span>{t("welcome.game.checking")}{:else}{t("welcome.game.useThis")}{/if}
               </button>
               {#if app.settings?.game_dir}
                 <button
@@ -315,7 +315,7 @@
                     void useFolder(null);
                   }}
                 >
-                  <Icon name="rotate-ccw" size={13} />{h("welcome.game.reset")}
+                  <Icon name="rotate-ccw" size={13} />{t("welcome.game.reset")}
                 </button>
               {/if}
             </div>
@@ -324,26 +324,26 @@
             </div>
           </form>
         {:else if current === "loader"}
-          <h2 tabindex="-1">{h("welcome.loader.title")}</h2>
-          <p class="lead">{h("welcome.loader.body")}</p>
+          <h2 tabindex="-1">{t("welcome.loader.title")}</h2>
+          <p class="lead">{t("welcome.loader.body")}</p>
           <ul class="deps">
             <li class="dep">
               <span class="dep-icon" class:ok={lovelyInstalled} aria-hidden="true">
                 <Icon name={lovelyInstalled ? "check" : "zap"} size={18} />
               </span>
               <div class="dep-text">
-                <strong>{h("welcome.loader.lovely")}</strong>
-                <span>{h("welcome.loader.lovelyWhat")}</span>
+                <strong>{t("welcome.loader.lovely")}</strong>
+                <span>{t("welcome.loader.lovelyWhat")}</span>
               </div>
               {#if lovelyInstalled}
                 <span class="pill ok">
-                  {lovelyVersion ? h("welcome.loader.installedVersion", { version: lovelyVersion }) : h("welcome.loader.installed")}
+                  {lovelyVersion ? t("welcome.loader.installedVersion", { version: lovelyVersion }) : t("welcome.loader.installed")}
                 </span>
               {:else if !status?.game_found}
-                <span class="pill warn">{h("welcome.loader.needGame")}</span>
+                <span class="pill warn">{t("welcome.loader.needGame")}</span>
               {:else}
                 <button type="button" class="btn gold sm" disabled={app.lovelyBusy} aria-busy={app.lovelyBusy} onclick={installLovely}>
-                  {#if app.lovelyBusy}<span class="spinner" aria-hidden="true"></span>{h("welcome.loader.installing")}{:else}<Icon name="download" size={13} />{h("welcome.loader.install")}{/if}
+                  {#if app.lovelyBusy}<span class="spinner" aria-hidden="true"></span>{t("welcome.loader.installing")}{:else}<Icon name="download" size={13} />{t("welcome.loader.install")}{/if}
                 </button>
               {/if}
             </li>
@@ -352,48 +352,48 @@
                 <Icon name={smodsInstalled ? "check" : "package"} size={18} />
               </span>
               <div class="dep-text">
-                <strong>{h("welcome.loader.smods")}</strong>
-                <span>{h("welcome.loader.smodsWhat")}</span>
+                <strong>{t("welcome.loader.smods")}</strong>
+                <span>{t("welcome.loader.smodsWhat")}</span>
               </div>
               {#if smodsInstalled}
-                <span class="pill ok">{h("welcome.loader.installed")}</span>
+                <span class="pill ok">{t("welcome.loader.installed")}</span>
               {:else if !status?.game_found}
-                <span class="pill warn">{h("welcome.loader.needGame")}</span>
+                <span class="pill warn">{t("welcome.loader.needGame")}</span>
               {:else}
                 <button type="button" class="btn gold sm" disabled={smodsBusy} aria-busy={smodsBusy} onclick={installSmods}>
-                  {#if smodsBusy}<span class="spinner" aria-hidden="true"></span>{h("welcome.loader.installing")}{:else}<Icon name="download" size={13} />{h("welcome.loader.install")}{/if}
+                  {#if smodsBusy}<span class="spinner" aria-hidden="true"></span>{t("welcome.loader.installing")}{:else}<Icon name="download" size={13} />{t("welcome.loader.install")}{/if}
                 </button>
               {/if}
             </li>
           </ul>
           {#if lovelyInstalled && launchOption}
             <div class="launch">
-              <p>{h("welcome.loader.launchOption", { platform: status?.paths.proton ? "Proton" : platform === "macos" ? "macOS" : "Linux" })}</p>
+              <p>{t("welcome.loader.launchOption", { platform: status?.paths.proton ? "Proton" : platform === "macos" ? "macOS" : "Linux" })}</p>
               <div class="launch-row">
                 <code>{launchOption}</code>
                 <button type="button" class="btn ghost sm" onclick={copyLaunch}>
-                  <Icon name={copied ? "check" : "copy"} size={13} />{copied ? h("welcome.loader.copied") : h("welcome.loader.copy")}
+                  <Icon name={copied ? "check" : "copy"} size={13} />{copied ? t("welcome.loader.copied") : t("welcome.loader.copy")}
                 </button>
               </div>
-              <small class="hint">{h("welcome.loader.launchHow")}</small>
+              <small class="hint">{t("welcome.loader.launchHow")}</small>
             </div>
           {/if}
           <div aria-live="polite">
             {#if lovelyInstalled && smodsInstalled}
-              <p class="msg ok"><Icon name="check-circle" size={15} />{h("welcome.loader.allSet")}</p>
+              <p class="msg ok"><Icon name="check-circle" size={15} />{t("welcome.loader.allSet")}</p>
             {/if}
           </div>
         {:else if current === "starter"}
-          <h2 tabindex="-1">{h("welcome.starter.title")}</h2>
-          <p class="lead">{h("welcome.starter.body")}</p>
+          <h2 tabindex="-1">{t("welcome.starter.title")}</h2>
+          <p class="lead">{t("welcome.starter.body")}</p>
           {#if !app.index && app.loadingIndex}
-            <p class="muted-text"><span class="spinner" aria-hidden="true"></span> {h("welcome.starter.loading")}</p>
+            <p class="muted-text"><span class="spinner" aria-hidden="true"></span> {t("welcome.starter.loading")}</p>
           {:else if !starterGroups.length}
-            <p class="muted-text">{h("welcome.starter.empty")}</p>
+            <p class="muted-text">{t("welcome.starter.empty")}</p>
           {:else}
             {#each starterGroups as g (g.group)}
               <fieldset class="starter-group" disabled={installingStarters}>
-                <legend>{h(g.group === "qol" ? "welcome.starter.group.qol" : "welcome.starter.group.content")}</legend>
+                <legend>{t(g.group === "qol" ? "welcome.starter.group.qol" : "welcome.starter.group.content")}</legend>
                 <div class="starter-grid">
                   {#each g.mods as m (m.id)}
                     {@const done = isInstalled(m)}
@@ -409,7 +409,7 @@
                         <strong>{m.title}</strong>
                         <span class="summary">{m.summary}</span>
                       </span>
-                      {#if done}<span class="pill ok small">{h("welcome.starter.installed")}</span>{/if}
+                      {#if done}<span class="pill ok small">{t("welcome.starter.installed")}</span>{/if}
                     </label>
                   {/each}
                 </div>
@@ -418,40 +418,40 @@
             <div class="starter-actions">
               <button type="button" class="btn blue" disabled={!pickable.length || installingStarters || !status?.game_found} aria-busy={installingStarters} onclick={installStarters}>
                 {#if installingStarters && starterProgress}
-                  <span class="spinner" aria-hidden="true"></span>{h("welcome.starter.installing", starterProgress)}
+                  <span class="spinner" aria-hidden="true"></span>{t("welcome.starter.installing", starterProgress)}
                 {:else if pickable.length}
-                  <Icon name="download" size={14} />{h("welcome.starter.installSelected", { count: pickable.length })}
+                  <Icon name="download" size={14} />{t("welcome.starter.installSelected", { count: pickable.length })}
                 {:else}
-                  {h("welcome.starter.pickSome")}
+                  {t("welcome.starter.pickSome")}
                 {/if}
               </button>
               <div aria-live="polite" class="starter-status">
-                {#if pickedNeedSmods}<small class="hint">{h("welcome.starter.needsSmods")}</small>{/if}
+                {#if pickedNeedSmods}<small class="hint">{t("welcome.starter.needsSmods")}</small>{/if}
                 {#if starterDone !== null && starterDone > 0}
-                  <p class="msg ok"><Icon name="check-circle" size={15} />{h("welcome.starter.done", { count: starterDone })}</p>
+                  <p class="msg ok"><Icon name="check-circle" size={15} />{t("welcome.starter.done", { count: starterDone })}</p>
                 {/if}
               </div>
             </div>
           {/if}
         {:else}
-          <h2 tabindex="-1">{h("welcome.tour.title")}</h2>
-          <p class="lead">{h("welcome.tour.body")}</p>
+          <h2 tabindex="-1">{t("welcome.tour.title")}</h2>
+          <p class="lead">{t("welcome.tour.body")}</p>
           <ul class="tour">
-            {#each tabs as t, i (t.id)}
+            {#each tabs as tb, i (tb.id)}
               <li>
-                <span class="tour-icon" aria-hidden="true"><Icon name={t.icon} size={18} /></span>
+                <span class="tour-icon" aria-hidden="true"><Icon name={tb.icon} size={18} /></span>
                 <div>
-                  <strong>{t.label} <kbd>{modKey}+{i + 1}</kbd></strong>
-                  <span>{h(TOUR[t.id] ?? "welcome.tour.browse")}</span>
+                  <strong>{t(tb.label)} <kbd>{modKey}+{i + 1}</kbd></strong>
+                  <span>{t(TOUR[tb.id] ?? "welcome.tour.browse")}</span>
                 </div>
               </li>
             {/each}
           </ul>
-          <p class="note play"><Icon name="play" size={14} />{h("welcome.tour.play")}</p>
+          <p class="note play"><Icon name="play" size={14} />{t("welcome.tour.play")}</p>
           <p class="note">
             <Icon name="zap" size={14} />
             <span>
-              {#each h("welcome.tour.keys", { key: "\u0000" }).split("\u0000") as part, i (i)}
+              {#each t("welcome.tour.keys", { key: "\u0000" }).split("\u0000") as part, i (i)}
                 {#if i > 0}<kbd>?</kbd>{/if}{part}
               {/each}
             </span>
@@ -462,18 +462,18 @@
       <div class="foot">
         {#if step > 0}
           <button type="button" class="btn ghost" disabled={busy} onclick={() => go(step - 1)}>
-            <Icon name="chevron-left" size={14} />{h("welcome.back")}
+            <Icon name="chevron-left" size={14} />{t("welcome.back")}
           </button>
         {/if}
         <span class="spacer"></span>
         {#if canSkip}
-          <button type="button" class="btn ghost" disabled={busy} onclick={() => go(step + 1)}>{h("welcome.skipStep")}</button>
+          <button type="button" class="btn ghost" disabled={busy} onclick={() => go(step + 1)}>{t("welcome.skipStep")}</button>
         {/if}
         {#if isLast}
-          <button type="button" class="btn red" onclick={onclose}>{h("welcome.finish")}<Icon name="chevron-right" size={14} /></button>
+          <button type="button" class="btn red" onclick={onclose}>{t("welcome.finish")}<Icon name="chevron-right" size={14} /></button>
         {:else if !canSkip}
           <button type="button" class="btn red" disabled={busy} data-autofocus onclick={() => go(step + 1)}>
-            {h("welcome.next")}<Icon name="chevron-right" size={14} />
+            {t("welcome.next")}<Icon name="chevron-right" size={14} />
           </button>
         {/if}
       </div>

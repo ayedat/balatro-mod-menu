@@ -11,6 +11,7 @@
   import { app, batchFraction } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import type { InstalledMod, ModEntry } from "./types";
+  import { t, type TKey } from "./i18n/index.svelte";
   import WhatsNew from "./WhatsNew.svelte";
 
   let { onopen, onperformance }: { onopen: (m: ModEntry) => void; onperformance?: () => void } = $props();
@@ -31,12 +32,12 @@
   }
 
   type Filter = "all" | "enabled" | "disabled" | "updates" | "manual";
-  const SOURCE_LABEL: Record<string, string> = {
-    bmi: "Mod index",
-    thunderstore: "Thunderstore",
-    builtin: "Built-in",
-    github: "GitHub",
-    url: "Link",
+  const SOURCE_LABEL: Record<string, TKey> = {
+    bmi: "installed.srcIndex",
+    thunderstore: "installed.srcThunderstore",
+    builtin: "installed.srcBuiltin",
+    github: "installed.srcGithub",
+    url: "installed.srcLink",
   };
 
   let confirming = $state<string | null>(null);
@@ -140,11 +141,11 @@
 
   const filtered = $derived(query.trim() !== "" || filter !== "all");
   const chips = $derived<{ id: Filter; label: string; n: number }[]>([
-    { id: "all", label: "All", n: counts.all },
-    { id: "enabled", label: "Enabled", n: counts.enabled },
-    { id: "disabled", label: "Disabled", n: counts.disabled },
-    { id: "updates", label: "Updates", n: counts.updates },
-    { id: "manual", label: "Hand-installed", n: counts.manual },
+    { id: "all", label: t("filters.all"), n: counts.all },
+    { id: "enabled", label: t("installed.enabled"), n: counts.enabled },
+    { id: "disabled", label: t("installed.disabled"), n: counts.disabled },
+    { id: "updates", label: t("installed.updates"), n: counts.updates },
+    { id: "manual", label: t("installed.manual"), n: counts.manual },
   ]);
 
   function clearFilters() {
@@ -261,32 +262,32 @@
 </script>
 
 <header class="summary">
-  <div class="stats" aria-label="Installed mods summary">
+  <div class="stats" aria-label={t("installed.summary")}>
     <div class="stat">
       <span class="num">{counts.all}</span>
-      <span class="lbl">Installed</span>
+      <span class="lbl">{t("common.installed")}</span>
     </div>
     <div class="stat">
       <span class="num ok">{counts.enabled}</span>
-      <span class="lbl">Enabled</span>
+      <span class="lbl">{t("installed.enabled")}</span>
     </div>
     <div class="stat" class:hot={counts.updates > 0}>
       <span class="num gold">{counts.updates}</span>
-      <span class="lbl">Updates</span>
+      <span class="lbl">{t("installed.updates")}</span>
     </div>
   </div>
   <div class="actions">
     {#if app.updates.length}
       <button type="button" class="btn gold" disabled={app.updatingAll || updateBusy} aria-busy={app.updatingAll} onclick={() => app.updateAll()}>
-        {#if app.updatingAll}<span class="spinner" aria-hidden="true"></span>Updating…{:else}<Icon name="download" size={15} />Update all ({app.updates.length}){/if}
+        {#if app.updatingAll}<span class="spinner" aria-hidden="true"></span>{t("common.updating")}{:else}<Icon name="download" size={15} />{t("installed.updateAll", { count: app.updates.length })}{/if}
       </button>
     {/if}
     <button type="button" class="btn ghost" onclick={() => (healthOpen = true)}>
-      <Icon name="check-circle" size={15} />Check health
+      <Icon name="check-circle" size={15} />{t("installed.checkHealth")}
     </button>
     <QuickFoldersMenu />
     <button type="button" class="btn ghost" onclick={() => api.openModsFolder().catch((e) => app.toastError(e))}>
-      <Icon name="folder-open" size={15} />Open mods folder
+      <Icon name="folder-open" size={15} />{t("installed.openMods")}
     </button>
   </div>
 </header>
@@ -306,7 +307,7 @@
       aria-valuemin="0"
       aria-valuemax={app.batch.total}
       aria-valuenow={Math.min(app.batch.current, app.batch.total)}
-      aria-label="Update progress"
+      aria-label={t("installed.updateProgress")}
     >
       <div class="progress-fill gold" style="width: {batchPct}%"></div>
     </div>
@@ -317,13 +318,15 @@
   <div class="banner warn heavy-tip">
     <Icon name="flame" size={16} />
     <span class="heavy-text">
-      {heavyOn.slice(0, 3).join(", ")}{heavyOn.length > 3 ? ` +${heavyOn.length - 3} more` : ""}
-      {heavyOn.length === 1 ? "is a heavy mod" : "are heavy mods"} that can make late runs lag.
+      {t("installed.heavyTip", {
+        count: heavyOn.length,
+        names: heavyOn.slice(0, 3).join(", ") + (heavyOn.length > 3 ? " " + t("installed.plusMore", { count: heavyOn.length - 3 }) : ""),
+      })}
     </span>
     {#if onperformance}
-      <button type="button" class="btn ghost sm" onclick={onperformance}>Speed it up</button>
+      <button type="button" class="btn ghost sm" onclick={onperformance}>{t("installed.speedUp")}</button>
     {/if}
-    <button type="button" class="btn ghost sm icon-only" aria-label="Hide this tip" onclick={dismissHeavyTip}>
+    <button type="button" class="btn ghost sm icon-only" aria-label={t("installed.hideTip")} onclick={dismissHeavyTip}>
       <Icon name="x" size={14} />
     </button>
   </div>
@@ -331,7 +334,7 @@
 
 <form class="addlink" onsubmit={addLink}>
   <label class="addlink-label" for="install-link">
-    <Icon name="link" size={15} />Install from link
+    <Icon name="link" size={15} />{t("installed.fromLink")}
   </label>
   <div class="addlink-row">
     <input
@@ -341,20 +344,20 @@
       inputmode="url"
       autocomplete="off"
       spellcheck="false"
-      placeholder="https://github.com/owner/repo  or  https://…/mod.zip"
+      placeholder={t("installed.linkPlaceholder")}
       aria-describedby="install-link-hint"
       bind:value={link}
       disabled={linkBusy || !hasModsDir}
     />
     <button class="btn blue" disabled={!link.trim() || linkBusy || !hasModsDir} aria-busy={linkBusy}>
-      {#if linkBusy}<span class="spinner" aria-hidden="true"></span>Installing…{:else}<Icon name="plus" size={15} />Add{/if}
+      {#if linkBusy}<span class="spinner" aria-hidden="true"></span>{t("common.installing")}{:else}<Icon name="plus" size={15} />{t("installed.add")}{/if}
     </button>
   </div>
   <p id="install-link-hint" class="hint" class:warn={linkLooksOff}>
     {#if linkLooksOff}
-      Links should start with https:// — paste a GitHub repository or a direct .zip URL.
+      {t("installed.linkWarn")}
     {:else}
-      Paste a GitHub repository or a direct .zip URL. Dependencies are checked after download.
+      {t("installed.linkHint")}
     {/if}
   </p>
 </form>
@@ -363,15 +366,15 @@
   <EmptyState
     tone="warn"
     icon="folder"
-    title="Can't find your Mods folder yet"
-    description="Open Settings and set the game folder (or Mods folder) so installed mods can be listed."
+    title={t("installed.noModsDir")}
+    description={t("installed.noModsDirBody")}
   />
 {:else if rows.length === 0}
   <EmptyState
     icon="package"
-    title="No mods installed yet"
-    description="Head to Browse and install a mod in one click, or paste a GitHub or .zip link above."
-    actionLabel="Install from a link"
+    title={t("installed.none")}
+    description={t("installed.noneBody")}
+    actionLabel={t("installed.installFromALink")}
     actionTone="blue"
     onaction={() => linkInput?.focus()}
   />
@@ -381,19 +384,19 @@
       <Icon name="search" size={15} class="s-ico" />
       <input
         type="text"
-        placeholder="Search installed mods"
-        aria-label="Search installed mods"
+        placeholder={t("installed.search")}
+        aria-label={t("installed.search")}
         autocomplete="off"
         bind:value={query}
         onkeydown={(e) => e.key === "Escape" && (query = "")}
       />
       {#if query}
-        <button class="clear" type="button" aria-label="Clear search" onclick={() => (query = "")}>
+        <button class="clear" type="button" aria-label={t("browse.clearSearch")} onclick={() => (query = "")}>
           <Icon name="x" size={14} />
         </button>
       {/if}
     </div>
-    <div class="chips" role="group" aria-label="Filter installed mods">
+    <div class="chips" role="group" aria-label={t("installed.filter")}>
       {#each chips as c (c.id)}
         <button type="button" class="chip" class:on={filter === c.id} aria-pressed={filter === c.id} onclick={() => (filter = c.id)}>
           {c.label}<span class="n">{c.n}</span>
@@ -402,7 +405,7 @@
     </div>
     {#if visible.length > 0}
       <button type="button" class="btn ghost sm" onclick={toggleSelectVisible}>
-        {allVisibleSelected ? "Deselect" : "Select all"}
+        {allVisibleSelected ? t("installed.deselect") : t("bulk.selectAll")}
       </button>
     {/if}
   </div>
@@ -421,9 +424,9 @@
     <EmptyState
       compact
       icon="filter"
-      title="No installed mods match your filter"
-      description="Try a different search term or show all of your mods."
-      actionLabel="Clear filters"
+      title={t("installed.noMatch")}
+      description={t("installed.noMatchBody")}
+      actionLabel={t("filters.clear")}
       actionTone="ghost"
       onaction={clearFilters}
     />
@@ -444,14 +447,14 @@
             class="sel"
             checked={selectedSet.has(r.i.folder)}
             onchange={() => toggleSelect(r.i.folder)}
-            aria-label="Select {r.title}"
+            aria-label={t("installed.selectMod", { title: r.title })}
           />
-          <label class="switch" title={r.i.enabled ? "Turn off" : "Turn on"}>
+          <label class="switch" title={r.i.enabled ? t("installed.turnOff") : t("installed.turnOn")}>
             <input
               type="checkbox"
               role="switch"
               aria-checked={r.i.enabled}
-              aria-label="Enable {r.title}"
+              aria-label={t("installed.enableMod", { title: r.title })}
               checked={r.i.enabled}
               disabled={rowBusy}
               onchange={(e) => app.setEnabled(r.i.folder, e.currentTarget.checked)}
@@ -470,19 +473,19 @@
               {:else}
                 <span class="plain">{r.title}</span>
               {/if}
-              {#if !r.i.enabled}<span class="pill"><Icon name="minus" size={11} />Disabled</span>{/if}
-              {#if r.update}<span class="pill warn"><Icon name="arrow-up-right" size={11} />Update</span>{/if}
+              {#if !r.i.enabled}<span class="pill"><Icon name="minus" size={11} />{t("installed.disabled")}</span>{/if}
+              {#if r.update}<span class="pill warn"><Icon name="arrow-up-right" size={11} />{t("common.update")}</span>{/if}
             </div>
             <small class="meta">
               {#if r.i.marker}
                 <span class="mono">{ver(r.i.marker.version)}</span>
                 {#if r.update}<span class="to"> → {ver(r.entry!.version)}</span>{/if}
                 <span class="sep">·</span>
-                <span>{SOURCE_LABEL[r.i.marker.source] ?? r.i.marker.source}</span>
+                <span>{SOURCE_LABEL[r.i.marker.source] ? t(SOURCE_LABEL[r.i.marker.source]) : r.i.marker.source}</span>
               {:else}
-                <span>Added by hand</span>
+                <span>{t("installed.byHand")}</span>
               {/if}
-              {#if r.entry?.author}<span class="sep">·</span><span>by {r.entry.author}</span>{/if}
+              {#if r.entry?.author}<span class="sep">·</span><span>{t("card.by", { author: r.entry.author })}</span>{/if}
               {#if r.i.folder !== r.title}<span class="sep">·</span><span class="mono">{r.i.folder}</span>{/if}
             </small>
           </div>
@@ -499,19 +502,19 @@
             {#if r.update}
               <button type="button" class="btn gold sm" disabled={busyUpdate || app.updatingAll} aria-busy={busyUpdate} onclick={() => app.install(r.entry!.id)}>
                 {#if busyUpdate}
-                  <span class="spinner" aria-hidden="true"></span>Updating…
+                  <span class="spinner" aria-hidden="true"></span>{t("common.updating")}
                 {:else if app.updatingAll}
-                  <Icon name="clock" size={13} />Queued
+                  <Icon name="clock" size={13} />{t("installed.queued")}
                 {:else}
-                  <Icon name="download" size={13} />Update to {r.entry!.version}
+                  <Icon name="download" size={13} />{t("lovely.updateTo", { version: r.entry!.version })}
                 {/if}
               </button>
             {/if}
             <button
               type="button"
               class="btn ghost sm icon-only"
-              title="Open mod folder"
-              aria-label="Open {r.title} folder"
+              title={t("installed.openFolder")}
+              aria-label={t("installed.openFolderAria", { title: r.title })}
               disabled={rowBusy}
               onclick={() => openModFolder(r.i.folder)}
             >
@@ -520,27 +523,28 @@
             <button
               type="button"
               class="btn ghost sm icon-only"
-              title="Mod settings"
-              aria-label="Configure {r.title}"
+              title={t("installed.modSettings")}
+              aria-label={t("installed.configure", { title: r.title })}
               disabled={rowBusy}
               onclick={() => (configFor = { folder: r.i.folder, title: r.title })}
             >
               <Icon name="sliders" size={15} />
             </button>
-            <button type="button" class="btn ghost sm" data-confirm-return disabled={rowBusy} aria-label="Remove {r.title}" onclick={() => (confirming = r.i.folder)}>
-              {#if busyRemove}<span class="spinner" aria-hidden="true"></span>Removing…{:else}<Icon name="trash" size={14} />Remove{/if}
+            <button type="button" class="btn ghost sm" data-confirm-return disabled={rowBusy} aria-label={t("installed.removeAria", { title: r.title })} onclick={() => (confirming = r.i.folder)}>
+              {#if busyRemove}<span class="spinner" aria-hidden="true"></span>{t("task.removing")}{:else}<Icon name="trash" size={14} />{t("common.remove")}{/if}
             </button>
           </div>
           </div>
 
           {#if confirming === r.i.folder}
-            <div class="confirm" role="alertdialog" aria-label="Confirm removing {r.title}" tabindex="-1" onkeydown={onConfirmKeydown}>
-              <span class="q"><Icon name="alert-triangle" size={15} />Remove <strong>{r.title}</strong>?</span>
+            {@const q = t("installed.confirmQ").split("{title}")}
+            <div class="confirm" role="alertdialog" aria-label={t("installed.confirmAria", { title: r.title })} tabindex="-1" onkeydown={onConfirmKeydown}>
+              <span class="q"><Icon name="alert-triangle" size={15} />{q[0]}<strong>{r.title}</strong>{q[1] ?? ""}</span>
               <span class="btns">
                 <button type="button" class="btn danger sm" onclick={() => { confirming = null; app.uninstall(r.i.folder); }}>
-                  <Icon name="trash" size={14} />Confirm remove
+                  <Icon name="trash" size={14} />{t("bulk.confirmRemove")}
                 </button>
-                <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirming = null)}>Cancel</button>
+                <button type="button" class="btn ghost sm" use:confirmFocus onclick={() => (confirming = null)}>{t("common.cancel")}</button>
               </span>
             </div>
           {/if}
@@ -548,7 +552,7 @@
       {/each}
     </ul>
     {#if filtered}
-      <p class="muted foot">Showing {visible.length} of {counts.all} mods</p>
+      <p class="muted foot">{t("installed.showing", { shown: visible.length, total: counts.all })}</p>
     {/if}
   {/if}
 {/if}

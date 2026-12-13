@@ -1,5 +1,5 @@
 // App-wide keyboard shortcuts. The page wires these up; the help overlay lists them.
-import { h, type HelpKey } from "./help-strings";
+import { t, type TKey } from "./i18n/index.svelte";
 
 export const isMac =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -69,12 +69,12 @@ export function shortcutGroups(tabs: string[]): ShortcutGroup[] {
   // The last tab is Settings, which also has the usual Ctrl+, shortcut.
   const tabRows: ShortcutRow[] = tabs.map((label, i) => ({
     keys: i === tabs.length - 1 ? [[m, String(i + 1)], [m, ","]] : [[m, String(i + 1)]],
-    label: h("keys.tab", { tab: label }),
+    label: t("keys.tab", { tab: label }),
   }));
-  const row = (label: HelpKey, ...keys: string[][]): ShortcutRow => ({ keys, label: h(label) });
+  const row = (label: TKey, ...keys: string[][]): ShortcutRow => ({ keys, label: t(label) });
   return [
     {
-      title: h("keys.group.nav"),
+      title: t("keys.group.nav"),
       rows: [
         row("keys.search", [m, "K"], ["/"]),
         ...tabRows,
@@ -82,11 +82,11 @@ export function shortcutGroups(tabs: string[]): ShortcutGroup[] {
       ],
     },
     {
-      title: h("keys.group.actions"),
+      title: t("keys.group.actions"),
       rows: [row("keys.refresh", [m, "R"], ["F5"]), row("keys.play", [m, "P"]), row("keys.help", ["?"])],
     },
     {
-      title: h("keys.group.dialogs"),
+      title: t("keys.group.dialogs"),
       rows: [
         row("keys.escape", ["Esc"]),
         row("keys.tabKey", ["Tab"], ["Shift", "Tab"]),

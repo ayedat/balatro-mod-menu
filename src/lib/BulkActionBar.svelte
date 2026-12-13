@@ -2,6 +2,7 @@
   import { api, errText } from "./api";
   import { app } from "./state.svelte";
   import type { Modpack } from "./types";
+  import { t } from "./i18n/index.svelte";
 
   let {
     selectedFolders,
@@ -40,13 +41,10 @@
       const report = await api.bulkSetEnabled([...selectedFolders], enabled);
       if (report.succeeded.length) {
         const n = report.succeeded.length;
-        app.toast(`turned ${enabled ? "on" : "off"} ${n} mod${n === 1 ? "" : "s"}`);
+        app.toast(t(enabled ? "bulk.turnedOn" : "bulk.turnedOff", { count: n }));
       }
       if (report.failed.length) {
-        app.toast(
-          `couldn't update ${report.failed.length} mod${report.failed.length === 1 ? "" : "s"}: ${report.failed[0].error}`,
-          "err",
-        );
+        app.toast(t("bulk.couldntChange", { count: report.failed.length, error: report.failed[0].error }), "err");
       }
     } catch (e) {
       app.toast(errText(e), "err");
@@ -76,13 +74,10 @@
       const report = await api.bulkUninstall([...selectedFolders]);
       if (report.succeeded.length) {
         const n = report.succeeded.length;
-        app.toast(`removed ${n} mod${n === 1 ? "" : "s"}`);
+        app.toast(t("bulk.removed", { count: n }));
       }
       if (report.failed.length) {
-        app.toast(
-          `couldn't remove ${report.failed.length} mod${report.failed.length === 1 ? "" : "s"}: ${report.failed[0].error}`,
-          "err",
-        );
+        app.toast(t("bulk.couldntRemove", { count: report.failed.length, error: report.failed[0].error }), "err");
       }
       onclear();
     } catch (e) {
@@ -101,7 +96,7 @@
     try {
       const res = await api.packFromFolders(name, [...selectedFolders]);
       if (!res.pack.mods.length) {
-        app.toast("none of the selected mods can go in a pack (they were added by hand)", "err");
+        app.toast(t("bulk.noPackable"), "err");
         return;
       }
       await api.packSave(res.pack);
@@ -109,10 +104,8 @@
       copiedCode = false;
       exporting = false;
       packName = "";
-      const skippedNote = res.skipped.length
-        ? ` (skipped ${res.skipped.length} hand-installed)`
-        : "";
-      app.toast(`saved modpack "${res.pack.name}" with ${res.pack.mods.length} mod${res.pack.mods.length === 1 ? "" : "s"}${skippedNote}`);
+      const skippedNote = res.skipped.length ? " " + t("bulk.skippedHand", { count: res.skipped.length }) : "";
+      app.toast(t("bulk.savedPack", { name: res.pack.name, count: res.pack.mods.length }) + skippedNote);
     } catch (e) {
       app.toast(errText(e), "err");
     } finally {
@@ -126,33 +119,33 @@
       const code = await api.packCode($state.snapshot(savedPack));
       await navigator.clipboard.writeText(code);
       copiedCode = true;
-      app.toast(`copied share code for ${savedPack.name}`);
+      app.toast(t("bulk.copiedCode", { name: savedPack.name }));
     } catch (e) {
       app.toast(errText(e), "err");
     }
   }
 </script>
 
-<div class="bulk" role="region" aria-label="Bulk mod actions">
+<div class="bulk" role="region" aria-label={t("bulk.region")}>
   <div class="row">
     <div class="left">
-      <strong class="count">{selectedFolders.length} selected</strong>
+      <strong class="count">{t("bulk.selected", { count: selectedFolders.length })}</strong>
       {#if !allVisibleSelected}
-        <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onselectall}>Select all</button>
+        <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onselectall}>{t("bulk.selectAll")}</button>
       {/if}
-      <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onclear}>Clear</button>
+      <button type="button" class="btn ghost sm" disabled={!!busy} onclick={onclear}>{t("bulk.clear")}</button>
     </div>
 
     <div class="right">
       <button type="button" class="btn ghost sm" disabled={!!busy} onclick={() => setEnabled(true)}>
-        {busy === "enable" ? "Enabling…" : "Enable"}
+        {busy === "enable" ? t("bulk.enabling") : t("bulk.enable")}
       </button>
       <button type="button" class="btn ghost sm" disabled={!!busy} onclick={() => setEnabled(false)}>
-        {busy === "disable" ? "Disabling…" : "Disable"}
+        {busy === "disable" ? t("bulk.disabling") : t("bulk.disable")}
       </button>
       {#if updatableIds.length > 0}
         <button type="button" class="btn gold sm" disabled={!!busy} onclick={updateSelected}>
-          {busy === "update" ? "Updating…" : `Update (${updatableIds.length})`}
+          {busy === "update" ? t("common.updating") : t("bulk.updateN", { count: updatableIds.length })}
         </button>
       {/if}
       <button
@@ -165,14 +158,14 @@
           confirmingRemove = false;
         }}
       >
-        Export pack
+        {t("bulk.exportPack")}
       </button>
       {#if confirmingRemove}
         <button type="button" class="btn danger sm" disabled={!!busy} onclick={removeSelected}>
-          {busy === "remove" ? "Removing…" : "Confirm remove"}
+          {busy === "remove" ? t("task.removing") : t("bulk.confirmRemove")}
         </button>
         <button type="button" class="btn ghost sm" disabled={!!busy} onclick={() => (confirmingRemove = false)}>
-          Cancel
+          {t("common.cancel")}
         </button>
       {:else}
         <button
@@ -184,7 +177,7 @@
             exporting = false;
           }}
         >
-          Remove
+          {t("common.remove")}
         </button>
       {/if}
     </div>
@@ -193,23 +186,23 @@
   {#if exporting}
     <form class="export-row" onsubmit={exportPack}>
       <input
-        placeholder="Modpack name"
+        placeholder={t("bulk.packName")}
         bind:value={packName}
         disabled={busy === "export"}
-        aria-label="modpack name"
+        aria-label={t("bulk.packName")}
       />
       <button type="submit" class="btn blue sm" disabled={!packName.trim() || busy === "export"}>
-        {busy === "export" ? "Saving…" : "Save pack"}
+        {busy === "export" ? t("common.saving") : t("bulk.savePack")}
       </button>
-      <button type="button" class="btn ghost sm" onclick={() => (exporting = false)}>Cancel</button>
+      <button type="button" class="btn ghost sm" onclick={() => (exporting = false)}>{t("common.cancel")}</button>
     </form>
   {:else if savedPack}
     <div class="saved-row">
-      <span class="muted">saved "{savedPack.name}" to your modpacks.</span>
+      <span class="muted">{t("bulk.savedToPacks", { name: savedPack.name })}</span>
       <button type="button" class="btn blue sm" onclick={copyShareCode}>
-        {copiedCode ? "Copied" : "Copy share code"}
+        {copiedCode ? t("common.copied") : t("bulk.copyCode")}
       </button>
-      <button type="button" class="btn ghost sm" onclick={() => (savedPack = null)}>Dismiss</button>
+      <button type="button" class="btn ghost sm" onclick={() => (savedPack = null)}>{t("common.dismiss")}</button>
     </div>
   {/if}
 </div>
