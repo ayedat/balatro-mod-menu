@@ -955,16 +955,25 @@ fn find_crash_excerpt(text: &str) -> Option<String> {
 
 /// Byte offset of the start of the line holding the latest crash marker.
 pub(crate) fn crash_start(text: &str) -> Option<usize> {
-    let pos = text
-        .rfind(CRASH_MARKERS[0])
-        .or_else(|| text.rfind(CRASH_MARKERS[1]))
-        .or_else(|| match (text.rfind(CRASH_MARKERS[2]), text.rfind(CRASH_MARKERS[3])) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        })?;
-    Some(text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0))
+    // Only count a marker at the start of a log line. Steamodded's stack dump
+    // prints locals like `(*temporary) = string: "Oops! The game crashed\`,
+    // and starting there skips the real error line and blames the wrong mod.
+    let mut last = [None::<usize>; 3];
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let raw = line.trim_start();
+        let clean = crate::crash::strip_log_prefix(raw);
+        if clean.starts_with(CRASH_MARKERS[0]) {
+            last[0] = Some(start);
+        } else if clean.starts_with(CRASH_MARKERS[1]) {
+            last[1] = Some(start);
+        } else if raw.starts_with(CRASH_MARKERS[2]) || raw.starts_with(CRASH_MARKERS[3]) {
+            last[2] = Some(start);
+        }
+    }
+    last[0].or(last[1]).or(last[2])
 }
 
 pub(crate) fn extract_suspect_tokens(excerpt: &str) -> Vec<String> {

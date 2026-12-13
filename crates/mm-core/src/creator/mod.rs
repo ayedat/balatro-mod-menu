@@ -1908,6 +1908,10 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     m.id = m.id.trim().to_string();
     m.name = m.name.trim().to_string();
     m.author = m.author.trim().to_string();
+    if m.author.is_empty() {
+        // Older app versions made new mods with no author, which then failed every save.
+        m.author = "Anonymous".to_string();
+    }
     m.description = m.description.trim().to_string();
     m.version = m.version.trim().to_string();
     m.prefix = m.prefix.trim().to_string();
@@ -1925,8 +1929,8 @@ fn normalise(m: &mut CreatorMod) -> Result<()> {
     if m.name.chars().count() > 80 || has_control(&m.name) {
         return Err(field_err("name", "must be 1..80 characters"));
     }
-    if m.author.is_empty() || m.author.chars().count() > 80 || has_control(&m.author) {
-        return Err(field_err("author", "must be 1..80 characters"));
+    if m.author.chars().count() > 80 || has_control(&m.author) {
+        return Err(field_err("author", "must be at most 80 characters"));
     }
     if m.description.chars().count() > 2000 || has_control(&m.description) {
         return Err(field_err("description", "must be at most 2000 characters"));
@@ -3976,6 +3980,14 @@ fn unique_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 pub(super) mod tests {
     use super::lua::format_number;
     use super::*;
+
+    #[test]
+    fn empty_author_falls_back_instead_of_failing() {
+        let mut m = sample("noauthor");
+        m.author = "  ".into();
+        normalise(&mut m).expect("a new mod with no author still saves");
+        assert_eq!(m.author, "Anonymous");
+    }
 
     pub(super) fn sample(id: &str) -> CreatorMod {
         CreatorMod {
