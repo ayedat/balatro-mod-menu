@@ -3309,7 +3309,9 @@ impl Store {
     pub fn shareable_files(&self, id: &str) -> Result<(CreatorMod, Vec<(String, Vec<u8>)>)> {
         let m = self.load_normalised(id)?;
         let project = std::fs::read(self.project_path(id))?;
-        let mut files = render_files(&m, &project, &self.art_dir(id))?;
+        // Shared copies go to other people, so ship like Export: texture
+        // packs as patches, never the game's own atlases.
+        let mut files = render_files(&m, &project, &self.art_dir(id), Ship::Export)?;
         files.retain(|(p, _)| p != MARKER_FILE);
         Ok((m, files))
     }
