@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ayedat.github.io/balatro-mod-menu/"><img src="https://img.shields.io/badge/website-ayedat.github.io-4b9cf5" alt="Website"></a>
   <a href="https://github.com/ayedat/balatro-mod-menu/releases/latest"><img src="https://img.shields.io/github/v/release/ayedat/balatro-mod-menu?label=download&color=fe5f55" alt="Latest release"></a>
   <a href="https://github.com/ayedat/balatro-mod-menu/releases"><img src="https://img.shields.io/github/downloads/ayedat/balatro-mod-menu/total?color=009dff" alt="Downloads"></a>
   <a href="https://github.com/ayedat/balatro-mod-menu/actions/workflows/ci.yml"><img src="https://github.com/ayedat/balatro-mod-menu/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
