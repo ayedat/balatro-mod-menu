@@ -103,17 +103,28 @@ fn unique_tmp_path(mods_dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
     ))
 }
 
-/// `create_dir_all` for paths under `.mm-tmp`. Another install finishing at
-/// the same moment can remove an empty `.mm-tmp` between the parent and child
-/// `mkdir`, which shows up as NotFound; trying again recreates the parent.
-fn create_tmp_dir(path: &Path) -> std::io::Result<()> {
-    for _ in 0..8 {
-        match std::fs::create_dir_all(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            other => return other,
+/// Create a directory under `.mm-tmp`, retrying while a concurrent install's
+/// `cleanup_empty_tmp_root` removes the (still empty) `.mm-tmp` parent. Without
+/// the retry, `create_dir_all` can see `.mm-tmp` exist, then vanish before its
+/// `is_dir` check, and fail with `AlreadyExists`.
+fn create_tmp_dir(dir: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for _ in 0..20 {
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                last = Some(e);
+                std::thread::yield_now();
+            }
+            Err(e) => return Err(e),
         }
     }
-    std::fs::create_dir_all(path)
+    Err(last.unwrap_or_else(|| std::io::Error::other("could not create temp folder")))
 }
 
 /// `File::create` for a file directly under `.mm-tmp`, with the same retry.
@@ -499,7 +510,6 @@ fn install_zip_from_reader<R: Read + Seek>(
 ) -> Result<PathBuf> {
     let target = validate_mod_folder(mods_dir, folder)?;
     std::fs::create_dir_all(mods_dir)?;
-    std::fs::create_dir_all(mods_dir.join(".mm-tmp"))?;
     let tmp = unique_tmp_path(mods_dir, "extract-", "");
     let backup = unique_tmp_path(mods_dir, "bak-", "");
     create_tmp_dir(&tmp)?;

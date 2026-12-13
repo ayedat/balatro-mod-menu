@@ -445,3 +445,249 @@ assert they were called with the right args), can_use with/without
 selection, ConsumableType + Rarity definitions emitted, v1 project.json
 without new fields still loads, unique key check across jokers +
 consumables.
+
+---
+
+# v3: everything else (decks, vouchers, challenges, tags, boss blinds, boosters, enhancements, seals, editions, suits, ranks, sounds, music, texture packs)
+
+Built in 3 rounds, each round = one core agent (`crates/`, `src-tauri/`) +
+one ui agent (`src/`), same contract rules as v1/v2. Old projects keep
+loading (`#[serde(default)]` everywhere, ui fills defaults). Verify every
+Steamodded API name/field against current github.com/Steamodded/smods
+source (`src/game_object.lua`) and note what you checked at the top of the
+module, like v2 did. Never ship or copy Balatro's own art, sounds or lua.
+
+Shared rules for all new item kinds:
+- Every item with art has a `key` unique across ALL art-bearing items in
+  the mod (jokers, consumables, decks, vouchers, boosters, enhancements,
+  seals, tags, blinds, ...), because art is stored per key.
+- Each kind has `name`, `description: string[]`, `description_auto`,
+  `placeholder`, `has_art` like jokers, unless said otherwise.
+- Art size depends on the kind (table below). `creator_set_art` keeps its
+  signature; core checks the png size against the item's kind and errors
+  with the expected size. ui draws placeholders/uploads at that size.
+  `creator_get_art` unchanged.
+- New mod-level arrays on `CreatorMod`, all default `[]`: `decks`,
+  `vouchers`, `challenges`, `tags`, `blinds`, `boosters`, `enhancements`,
+  `seals`, `editions`, `suits`, `ranks`, `sounds`, `textures`.
+- References to "a joker / consumable / voucher / deck / blind / tag" are
+  `ItemRef = { source: "vanilla" | "mod"; key: string }`. Vanilla keys are
+  the game's own center keys (e.g. `j_joker`, `v_overstock_norm`,
+  `b_red`, `bl_hook`, `tag_economy`, `c_fool`, `p_arcana_normal_1`); the ui
+  offers a searchable picker with a hard-coded list of vanilla keys + names
+  (names only, typed by hand, no game text dumps). Mod refs become
+  `<prefix>_<key>` with the right class prefix (`j_`, `c_`, `v_`, `b_`,
+  `bl_`, `tag_`, `p_`, `m_`, `e_`).
+
+| kind | SMODS object | art (1x, 2x doubles) |
+|---|---|---|
+| joker, consumable, voucher, booster, enhancement, seal | Joker, Consumable, Voucher, Booster, Enhancement, Seal | 71x95 |
+| deck | Back | 71x95 |
+| tag | Tag | 34x34 |
+| boss blind | Blind | 34x34 single frame; core repeats it into the 21-frame animation strip (`atlas_table = "ANIMATION_ATLAS"`, `frames = 21`) |
+| suit | Suit | generated: core builds the 13-rank card atlas (lc + hc) and the 18x18 ui icon from the suit's glyph/colour, user can upload the 18x18 icon |
+| rank | Rank | generated faces per suit, same way |
+| edition | Edition | none (shader) |
+
+## round 1: run setup (decks, vouchers, challenges, tags)
+
+First, core splits `creator.rs` into a `creator/` module dir (`mod.rs`
+model + store + install, `lua.rs` shared emit helpers/escaper, one file per
+item kind: `joker.rs`, `consumable.rs`, `rarity.rs`, ...) with NO
+behaviour change (all existing tests still pass) before adding anything.
+ui likewise may split `creator.ts` per kind.
+
+```ts
+type Deck = {
+  key; name; description; description_auto; placeholder; has_art;
+  start: {
+    dollars: number;        // extra starting $, -10..100
+    hands: number; discards: number; hand_size: number;   // deltas, -3..5
+    joker_slots: number; consumable_slots: number;         // deltas, -2..5
+    suits: Suit[] | null;   // keep only these suits (null = all)
+    ranks: number[] | null; // keep only these ranks 2..14 (null = all)
+    enhancement: Enhancement | null; // every starting card gets it
+    jokers: ItemRef[]; consumables: ItemRef[]; vouchers: ItemRef[];
+  };
+};
+
+type Voucher = {
+  key; name; cost: number /*1..50, default 10*/; requires: ItemRef | null;
+  description; description_auto; placeholder; has_art;
+  effects: VoucherEffect[]; // at least one
+};
+type VoucherEffect =
+  | { kind: "hand_size" | "hands" | "discards" | "joker_slots" | "consumable_slots" | "shop_slots"; amount: number } // -2..5
+  | { kind: "dollars"; amount: number }        // one-off
+  | { kind: "interest_cap"; amount: number }   // +$ max interest, 0..50
+  | { kind: "reroll_discount"; amount: number } // 1..5
+  | { kind: "shop_discount"; percent: number }; // 1..90
+
+type Challenge = {
+  key; name; // no art
+  deck: ItemRef;                 // vanilla or mod deck
+  rules: ChallengeRule[];        // only rules the game/SMODS supports natively, e.g. no_reward, no_interest,
+                                 // no_extra_hand_money, no_shop_jokers, all_eternal, inflation, chips_dollar_cap
+                                 // (core verifies the list), plus modifiers below
+  modifiers: { dollars: number | null; hands: number | null; discards: number | null; hand_size: number | null;
+               joker_slots: number | null; consumable_slots: number | null; reroll_cost: number | null };
+  jokers: { item: ItemRef; eternal: boolean; edition: "foil"|"holo"|"polychrome"|"negative"|null }[];
+  consumables: ItemRef[]; vouchers: ItemRef[];
+  banned: { jokers: ItemRef[]; consumables: ItemRef[]; vouchers: ItemRef[]; tags: ItemRef[]; blinds: ItemRef[] };
+  suits: Suit[] | null; ranks: number[] | null;
+};
+type ChallengeRule = { id: string };
+
+type Tag = {
+  key; name; description; description_auto; placeholder; has_art;
+  min_ante: number;   // 1..8
+  reward: { kind: "dollars"; amount: number }      // 1..50
+        | { kind: "booster"; pack: ItemRef }       // opens it free right away
+        | { kind: "create"; item: ItemRef | null; set: "Joker"|"Tarot"|"Planet"|"Spectral"|string; rarity?: 1|2|3|4|string }
+        | { kind: "free_reroll"; count: number };  // 1..5
+};
+```
+
+ui: new mod-screen tabs Decks, Vouchers, Challenges, Tags with editors in
+the same style (preview left, form right). Decks preview shows a card back
+with the starting tweaks listed. Templates: deck "Gilded Start" ($10 more,
+gold cards), "Spade Purist" (spades only, +1 hand); voucher "Big Pockets"
+(+1 hand size), "Coupon Book" (25% off); tag "Pay Day" ($15), "Free Pack"
+(a free arcana pack); challenge "Glass Ceiling" (all jokers eternal, no
+interest).
+
+## round 2: in-run content (boss blinds, booster packs, enhancements, seals, editions)
+
+```ts
+type Blind = {
+  key; name; description; description_auto; placeholder; has_art;
+  boss: { min_ante: number; max_ante: number | null; showdown: boolean };
+  chips_mult: number;   // multiplier on base chips, 1..10, default 2
+  dollars: number;      // reward 0..20, default 5
+  colour: string;       // hex
+  debuffs: BlindDebuff[];
+};
+type BlindDebuff =
+  | { kind: "suit"; suit: Suit }
+  | { kind: "face" }
+  | { kind: "ranks"; ranks: number[] }
+  | { kind: "hand_types"; hands: PokerHand[]; mode: "banned" | "only" }  // hand doesn't score
+  | { kind: "max_cards"; n: number }          // hands with more cards don't score
+  | { kind: "min_cards"; n: number }
+  | { kind: "hand_size"; delta: number }      // -1..-3 while the blind is active
+  | { kind: "lose_dollars_per_card"; amount: number }
+  | { kind: "halve_base" };                   // halves base chips and mult
+
+type Booster = {
+  key; name; description; description_auto; placeholder; has_art;
+  cost: number; weight: number /*0..5, default 1*/; size: number /*2..6*/; choose: number /*1..size*/;
+  contents: { set: "Joker"|"Tarot"|"Planet"|"Spectral"|"Playing"|string; only_mod: boolean };
+  // only_mod: only this mod's items of that set
+  draw_hand: boolean;   // show hand while open (tarot-like)
+  colour: string;       // pack background tint
+};
+
+type Enhancement = {
+  key; name; description; description_auto; placeholder; has_art; // art draws over the card
+  replace_base: boolean; no_rank: boolean; no_suit: boolean; always_scores: boolean;
+  scored: Effect[];      // chips, mult, xmult, dollars when this card scores
+  held: Effect[];        // mult, xmult while held in hand; dollars at end of round
+  destroy_chance: number | null; // 1 in N after scoring (glass-like)
+  weight: number;        // how often it shows on shop/pack cards, 0..10, default 5
+};
+
+type Seal = {
+  key; name; description; description_auto; placeholder; has_art; badge_colour: string;
+  scored: Effect[];                 // incl. repetitions
+  end_of_round_held: Effect[];      // dollars
+  on_discard: { create: "Tarot"|"Planet"|"Spectral"|null };
+  weight: number;
+};
+
+type Edition = {
+  key; name; description; description_auto; // no art
+  look: "foil" | "holo" | "polychrome" | "negative" | "none"; // reuse the game's own shader by key, or none
+  chips: number; mult: number; xmult: number; // given when the card scores / joker triggers
+  extra_slot: boolean;   // negative-like +1 joker/consumable slot
+  weight: number; in_shop: boolean; extra_cost: number;
+};
+```
+
+Effect kinds reuse the v1/v2 `Effect` type; core rejects kinds that make no
+sense for the slot. ui: tabs Blinds, Boosters, Enhancements, Seals,
+Editions; the Consumable "enhance" / "add_seal" / "add_edition" actions and
+Deck "enhancement" now also offer this mod's own ones (as `ItemRef`).
+Templates: blind "The Drought" (no discards… if not supported natively,
+pick "hearts debuffed" instead), "The Narrow" (max 3 cards); booster "Joker
+Crate" (pick 1 of 3 of this mod's jokers); enhancement "Ember" (+15 mult,
+1 in 6 destroyed); seal "Echo Seal" (retrigger once); edition "Gilt"
+(holo look, +$2 extra cost, X1.2 mult).
+
+## round 3: cards and assets (suits, ranks, sounds, music, texture packs)
+
+```ts
+type CustomSuit = {
+  key; name; glyph: string;          // emoji/char drawn on generated faces
+  lc_colour: string; hc_colour: string;
+  has_icon: boolean;                 // uploaded 18x18 ui icon (else generated)
+  in_pool: "always" | "deck_only";   // deck_only: only appears when a deck/challenge adds it
+};
+type CustomRank = {
+  key; name; shorthand: string;      // "11" / "Kn"
+  nominal: number;                   // chips, 0..50
+  face: boolean;
+  after: number | string;            // rank it comes after (2..14 or custom key), for straights
+  straight_edge: boolean;
+  in_pool: "always" | "deck_only";
+};
+type SoundAsset = {
+  key; name;
+  kind: "replace" | "music";
+  replaces: string | null;           // vanilla sound key, from a hard-coded list (e.g. "chips1", "multhit1", "card1", "coin1", "button")
+  when: "always" | "shop" | "boss" | "booster" | "main_menu" | null; // music only
+  volume: number; pitch: number;     // 0..1, 0.5..2
+  has_file: boolean;
+};
+type TexturePatch = {
+  key;                               // unique
+  atlas: string;                     // vanilla atlas key, e.g. "Joker", "Tarot", "cards_1", "cards_2", "centers", "Enhancers", "Booster", "Voucher", "tags", "blind_chips", "ui_1"
+  x: number; y: number;              // sprite cell in that atlas
+  has_art: boolean;                  // replacement sprite at that atlas's cell size
+};
+```
+
+- Sounds: new commands `creator_set_sound(id, key, data: string /*b64 .ogg or .wav*/, ext: "ogg" | "wav")`
+  and `creator_get_sound(id, key) -> string | null` (data url), max 20 MB. Files go to
+  `assets/sounds/<key>.<ext>`. Replacement uses `SMODS.Sound { replace = ... }`,
+  music uses `select_music_track` returning a priority when its `when` holds.
+- Texture packs: core reads the user's OWN installed game archive
+  (`Balatro.exe` / `Balatro.love` is a zip; `resources/textures/1x|2x/*.png`)
+  at runtime to know each atlas's size and cell size and to show the
+  original sprites in the picker. New commands
+  `creator_list_atlases() -> { key, path, px, py, cols, rows }[]` and
+  `creator_atlas_image(key) -> string /*data url 1x*/`. At install, core
+  composites the user's patches onto a copy of that atlas from their own
+  game files and writes it into the mod with an `SMODS.Atlas` override of
+  the vanilla key (`prefix_config = { key = false }`, check smods). The
+  vanilla pixels are never stored in the project or in exports: export
+  ships only the patch sprites + a small lua that composites at load time
+  if that's feasible, otherwise export of texture patches is disabled with
+  a clear message. Core decides and documents which.
+- Suits/ranks: core generates the face atlases at install (simple card face:
+  rank text in the corners + glyph/pips in the middle, colours from the
+  suit), so users never draw 13+ cards. Deck `suits`/`ranks` and challenge
+  ones may include mod suits/ranks.
+
+ui: tabs Suits & ranks, Sounds, Textures. Sound editor has upload + play
+button + replace-picker / when-picker. Texture editor: pick atlas, click a
+cell on the (user's own) atlas image, upload replacement, see it in place.
+Templates: suit "Stars ⭐" (gold), rank "Knight" (between J and Q? if
+straights can't handle it, after 10, nominal 10, face).
+
+## tests per round (core)
+
+Extend the fake-game harness style: emitted lua loads, every new object's
+hooks run against stubs, refs prefix correctly, validation names fields,
+old projects load, art size checks per kind. Texture compositing gets a
+unit test with a tiny fake atlas png. Don't run `cargo fmt` on files you
+didn't touch.

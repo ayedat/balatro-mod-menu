@@ -13,13 +13,15 @@
     modId: string;
     item: ArtTarget;
     artUrl: string | null;
+    px?: number;
+    py?: number;
     onart: (url: string) => void;
     ondirty: () => void;
-    /** Saves the project first, so the backend knows this item's key before its art arrives. */
-    onflush?: () => Promise<unknown>;
+    /** Writes the project first. Art is stored by key on the saved mod, so a new or renamed item has to be in that file before the upload. */
+    onsave: () => Promise<boolean>;
   }
 
-  let { modId, item, artUrl, onart, ondirty, onflush }: Props = $props();
+  let { modId, item, artUrl, px = 71, py = 95, onart, ondirty, onsave }: Props = $props();
 
   let mode = $state<"upload" | "placeholder">(untrack(() => (item.has_art ? "upload" : "placeholder")));
   let bg = $state(untrack(() => item.placeholder.bg));
@@ -43,7 +45,7 @@
 
   function preview() {
     try {
-      onart(drawn(142, 190));
+      onart(drawn(px * 2, py * 2));
       artError = null;
     } catch (e) {
       artError = errText(e);
@@ -58,13 +60,12 @@
     if (mode === "upload" && !source) return;
     saving = true;
     try {
-      const png1 = drawn(71, 95);
-      const png2 = drawn(142, 190);
+      const png1 = drawn(px, py);
+      const png2 = drawn(px * 2, py * 2);
       onart(png2);
       item.placeholder = colors();
-      // A brand new joker or card only exists in the editor until autosave runs,
-      // and the backend refuses art for a key it hasn't seen yet.
-      if (onflush) await onflush().catch(() => false);
+      const saved = await onsave();
+      if (!saved) return;
       await api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
       item.has_art = true;
       artError = null;
@@ -149,11 +150,15 @@
       timer = undefined;
       if (mode === "upload" && !source) return;
       try {
-        const png1 = drawn(71, 95);
-        const png2 = drawn(142, 190);
+        const png1 = drawn(px, py);
+        const png2 = drawn(px * 2, py * 2);
         item.placeholder = colors();
-        item.has_art = true;
-        void api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
+        void (async () => {
+          const saved = await onsave();
+          if (!saved) return;
+          item.has_art = true;
+          await api.creatorSetArt(modId, item.key, stripDataUrl(png1), stripDataUrl(png2));
+        })();
       } catch {
         // The debounced save didn't land; the next edit will try again.
       }
@@ -179,7 +184,7 @@
     </label>
   </div>
 
-  <div class="preview" style:background={cssHex(bg)} style:color={cssHex(fg)}>
+  <div class="preview" style:width={px === py ? "96px" : "142px"} style:aspect-ratio="{px} / {py}" style:background={cssHex(bg)} style:color={cssHex(fg)}>
     {#if artUrl}
       <img src={artUrl} alt="Art preview" />
     {:else}
@@ -199,7 +204,7 @@
           void onFile(file);
         }}
       />
-      <span class="hint">png, jpg, gif, or webp. It is cropped to fill the card. Small pixel art stays sharp.</span>
+      <span class="hint">png, jpg, gif, or webp. Saved at {px}×{py}, and {px * 2}×{py * 2}. It is cropped to fill. Small pixel art stays sharp.</span>
     </label>
   {:else}
     <div class="swatches">
@@ -274,8 +279,6 @@
   }
 
   .preview {
-    width: 142px;
-    aspect-ratio: 71 / 95;
     border-radius: 10px;
     border: 1px solid var(--line-hi);
     display: grid;
