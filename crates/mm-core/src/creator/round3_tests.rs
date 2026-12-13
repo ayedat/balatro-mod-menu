@@ -27,6 +27,7 @@ fn must_err(m: &CreatorMod, needle: &str) {
 
 fn suit(key: &str) -> CustomSuit {
     CustomSuit {
+        code: Default::default(),
         key: key.into(),
         name: "Stars".into(),
         glyph: "*".into(),
@@ -178,6 +179,7 @@ fn round3_lua_prefixes_refs_and_art_sizes() {
         has_art: false,
     }];
     m.decks = vec![Deck {
+        code: Default::default(),
         key: "starry".into(),
         name: "Starry Deck".into(),
         description: vec![],
@@ -194,6 +196,7 @@ fn round3_lua_prefixes_refs_and_art_sizes() {
         },
     }];
     m.challenges = vec![Challenge {
+        code: Default::default(),
         key: "trial".into(),
         name: "Trial".into(),
         deck: ItemRef {

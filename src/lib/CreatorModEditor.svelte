@@ -29,6 +29,8 @@
   import EnhancementEditor from "./EnhancementEditor.svelte";
   import JokerCard from "./JokerCard.svelte";
   import JokerEditor from "./JokerEditor.svelte";
+  import ItemCodePanel from "./ItemCodePanel.svelte";
+  import CodeEditor from "./CodeEditor.svelte";
   import RarityEditor from "./RarityEditor.svelte";
   import SealCard from "./SealCard.svelte";
   import SealEditor from "./SealEditor.svelte";
@@ -100,7 +102,7 @@
     withCreatorDefaults,
     type FieldError,
   } from "./creator";
-  import type { CreatorBuild, CreatorMod, CreatorStatus } from "./types";
+  import type { CodeList, CreatorBuild, CreatorMod, CreatorStatus, ItemCode, LuaProblem } from "./types";
 
   interface Props {
     mod: CreatorMod;
@@ -187,6 +189,73 @@
   const editingRank = $derived(rankIndex !== null ? draft.ranks[rankIndex] : null);
   const editingSound = $derived(soundIndex !== null ? draft.sounds[soundIndex] : null);
   const editingTexture = $derived(textureIndex !== null ? draft.textures[textureIndex] : null);
+
+  // the item on screen, when its kind can carry hand-written Lua
+  type CodeTarget = { list: CodeList; index: number; kind: string; item: { key: string; name?: string; code?: ItemCode } };
+  const codeTarget = $derived.by((): CodeTarget | null => {
+    const pick = (list: CodeList, index: number | null, kind: string): CodeTarget | null => {
+      if (index === null) return null;
+      const item = (draft[list] as { key: string; name?: string; code?: ItemCode }[])[index];
+      return item ? { list, index, kind, item } : null;
+    };
+    return (
+      pick("jokers", jokerIndex, "joker") ??
+      pick("consumables", cardIndex, "card") ??
+      pick("consumable_types", typeIndex, "card type") ??
+      pick("rarities", rarityIndex, "rarity") ??
+      pick("decks", deckIndex, "deck") ??
+      pick("vouchers", voucherIndex, "voucher") ??
+      pick("challenges", challengeIndex, "challenge") ??
+      pick("tags", tagIndex, "tag") ??
+      pick("blinds", blindIndex, "blind") ??
+      pick("boosters", boosterIndex, "pack") ??
+      pick("enhancements", enhancementIndex, "enhancement") ??
+      pick("seals", sealIndex, "seal") ??
+      pick("editions", editionIndex, "edition") ??
+      pick("suits", suitIndex, "suit")
+    );
+  });
+
+  const CODE_LIST_KIND: Record<CodeList, Parameters<typeof focusItem>[0]> = {
+    jokers: "joker",
+    consumables: "card",
+    consumable_types: "type",
+    rarities: "rarity",
+    decks: "deck",
+    vouchers: "voucher",
+    challenges: "challenge",
+    tags: "tag",
+    blinds: "blind",
+    boosters: "booster",
+    enhancements: "enhancement",
+    seals: "seal",
+    editions: "edition",
+    suits: "suit",
+  };
+
+  // install/export/share refuse broken hand-written Lua; take the person to it
+  function showCodeError(e: unknown): boolean {
+    const fe = parseSaveError(errText(e));
+    if (fe.field === "custom_lua") {
+      fieldError = fe;
+      focusItem("joker", null);
+      modCodeOpen = true;
+      app.toast("Fix the Lua in your mod code first", { tone: "err", detail: fe.message });
+      return true;
+    }
+    const m = fe.field.match(/^([a-z_]+)\[(\d+)\]\.code\./);
+    if (m && m[1] in CODE_LIST_KIND) {
+      fieldError = fe;
+      focusItem(CODE_LIST_KIND[m[1] as CodeList], Number(m[2]));
+      app.toast("Fix the Lua first", { tone: "err", detail: fe.message });
+      setTimeout(() => document.getElementById("item-code")?.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
+      return true;
+    }
+    return false;
+  }
+
+  let modCodeOpen = $state(false);
+  let modCodeProblems = $state<LuaProblem[]>([]);
   const installed = $derived(!!status?.installed);
   const outdated = $derived(!!status?.installed && !!status?.outdated);
 
@@ -746,7 +815,7 @@
       onstatus(next);
       app.toast(`Installed ${draft.name}`, { tone: "ok", detail: result.folder });
     } catch (e) {
-      app.toastError(e, "Couldn't install");
+      if (!showCodeError(e)) app.toastError(e, "Couldn't install");
     } finally {
       busy = null;
     }
@@ -776,7 +845,7 @@
       const result = await api.creatorExport(draft.id);
       app.toast(`Exported ${draft.name}`, { tone: "ok", detail: result.path });
     } catch (e) {
-      app.toastError(e, "Couldn't export");
+      if (!showCodeError(e)) app.toastError(e, "Couldn't export");
     } finally {
       busy = null;
     }
@@ -928,6 +997,14 @@
       </button>
     {/if}
   </div>
+
+  {#if codeTarget?.item.code?.lua != null}
+    <p class="banner warn hand-banner" data-testid="hand-written-banner">
+      <Icon name="code" size={16} />
+      <span>This {codeTarget.kind} uses hand-written code, so changing its blocks won't do anything in the game.</span>
+      <a href="#item-code">Go to code</a>
+    </p>
+  {/if}
 
   {#if editing && jokerIndex !== null}
     <JokerEditor
@@ -1255,6 +1332,45 @@
           {#if messageFor("description")}<span class="field-error" id="mod-desc-error" role="alert">{messageFor("description")}</span>{/if}
         </label>
       </div>
+    </section>
+
+    <section class="section-card mod-code" aria-labelledby="mod-code-title" data-testid="mod-code">
+      <details bind:open={modCodeOpen}>
+        <summary>
+          <h3 id="mod-code-title" class="section-title">
+            <Icon name="code" size={16} /> Mod code
+            {#if draft.custom_lua}<span class="pill info">in use</span>{/if}
+          </h3>
+        </summary>
+        <p class="hint">
+          Lua that runs before every item in this mod: helper functions, hooks, anything the blocks can't do. Each item also has
+          its own Code section.
+        </p>
+        {#if messageFor("custom_lua")}
+          <p class="field-error" role="alert">{messageFor("custom_lua")}</p>
+        {/if}
+        <CodeEditor
+          value={draft.custom_lua ?? ""}
+          label="Mod code"
+          slot="chunk"
+          lines={18}
+          testid="mod-code-editor"
+          placeholder={"local function double(n)\n  return n * 2\nend"}
+          onchange={(v) => {
+            if (v) draft.custom_lua = v;
+            else delete draft.custom_lua;
+            markDirty();
+          }}
+          onproblems={(p) => (modCodeProblems = p)}
+        />
+        {#if modCodeProblems.length}
+          <ul class="lua-problems" aria-live="polite">
+            {#each modCodeProblems as p, i (i)}
+              <li><Icon name="alert-circle" size={13} /> line {p.line}: {p.message}</li>
+            {/each}
+          </ul>
+        {/if}
+      </details>
     </section>
 
     <div class="segments" role="tablist" aria-label="Mod sections">
@@ -1747,6 +1863,20 @@
       </section>
     {/if}
   {/if}
+
+  {#if codeTarget}
+    {#key `${codeTarget.list}-${codeTarget.index}`}
+      <ItemCodePanel
+        list={codeTarget.list}
+        index={codeTarget.index}
+        item={codeTarget.item}
+        kind={codeTarget.kind}
+        payload={currentPayload}
+        {fieldError}
+        ondirty={markDirty}
+      />
+    {/key}
+  {/if}
 </div>
 
 {#if picking}
@@ -2126,7 +2256,7 @@
               <Icon name="copy" size={14} /> Copy
             </button>
           </div>
-          <pre>{code.main_lua}</pre>
+          <CodeEditor value={code.main_lua} label="main.lua" readonly lines={30} testid="main-lua" />
         </section>
         <section>
           <div class="section-head">
@@ -2186,6 +2316,57 @@
     font-size: 0.82rem;
     font-weight: 700;
     min-height: 1.2em;
+  }
+
+  .hand-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+
+  .hand-banner a {
+    margin-left: auto;
+    color: var(--gold-text);
+    font-weight: 700;
+  }
+
+  .mod-code summary {
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .mod-code summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .mod-code summary .section-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+  }
+
+  .mod-code details[open] > summary {
+    margin-bottom: var(--space-3);
+  }
+
+  .mod-code details > :global(* + *) {
+    margin-top: var(--space-2);
+  }
+
+  .lua-problems {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    color: var(--red-text);
+    font-size: 0.82rem;
+  }
+
+  .lua-problems li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .section-card {

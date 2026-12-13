@@ -57,6 +57,7 @@ New to it? Follow the [make your first joker guide](docs/first-joker.md), which 
 - **Live preview** of each card, with Balatro's coloured text, plus starter templates to begin from.
 - **Test in game.** One button installs the mod and starts Balatro straight into a new run with your joker in hand, your voucher redeemed, your deck or challenge picked, or your boss up first. Saving is paused during a test run, so your real saves stay as they were. See [docs/test-run.md](docs/test-run.md).
 - **Install or export.** Install the mod straight into your Mods folder, export it as a `.zip` anyone can install, or view the generated code.
+- **Code view.** Every item has a Code section that shows the Lua its blocks make. When the blocks can't do something, add your own fields or code that runs after the item is made (both stay put when you change the blocks), or switch the item to fully hand-written Lua. Lua is syntax-checked as you type, and the mod won't install while it has errors. See [docs/code-view.md](docs/code-view.md).
 - **Share it.** One click publishes your mod to a public GitHub repo with a ready-to-install release. It shows up for everyone under **Browse › Community creations**, where others can install it or **Remix** it into their own Create tab. You can also build a Thunderstore package or upload it straight to Thunderstore. See [docs/sharing.md](docs/sharing.md).
 
 ### Setup and updates

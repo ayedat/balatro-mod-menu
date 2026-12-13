@@ -393,12 +393,16 @@ export interface CreatorMod {
   ranks: CustomRank[];
   sounds: SoundAsset[];
   textures: TexturePatch[];
+  /** Hand-written Lua that runs before every item. Missing when empty. */
+  custom_lua?: string;
   created_at: number;
   updated_at: number;
 }
 
 export interface CustomRarity {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   badge_colour: string;
   weight: number;
@@ -406,6 +410,8 @@ export interface CustomRarity {
 
 export interface CustomConsumableType {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   primary_colour: string;
   secondary_colour: string;
@@ -423,6 +429,8 @@ export interface StoredCounters {
 
 export interface CustomJoker {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   rarity: 1 | 2 | 3 | 4 | string;
   cost: number;
@@ -452,6 +460,8 @@ export type Action =
 
 export interface CustomConsumable {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   set: "Tarot" | "Planet" | "Spectral" | string;
   cost: number;
@@ -489,6 +499,8 @@ export interface DeckStart {
 
 export interface Deck {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -508,6 +520,8 @@ export type VoucherEffect =
 
 export interface Voucher {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   cost: number;
   requires: ItemRef | null;
@@ -542,6 +556,8 @@ export interface ChallengeJoker {
 
 export interface Challenge {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   deck: ItemRef;
   rules: ChallengeRule[];
@@ -564,6 +580,8 @@ export type PoolMode = "always" | "deck_only";
 
 export interface CustomSuit {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   glyph: string;
   lc_colour: string;
@@ -624,6 +642,8 @@ export type TagReward =
 
 export interface Tag {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -652,6 +672,8 @@ export type BlindDebuff =
 
 export interface Blind {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -671,6 +693,8 @@ export interface BoosterContents {
 
 export interface Booster {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -687,6 +711,8 @@ export interface Booster {
 
 export interface Enhancement {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -704,6 +730,8 @@ export interface Enhancement {
 
 export interface Seal {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -720,6 +748,8 @@ export type EditionLook = "foil" | "holo" | "polychrome" | "negative" | "none";
 
 export interface Edition {
   key: string;
+  /** Hand-written Lua. Missing when there is none. */
+  code?: ItemCode;
   name: string;
   description: string[];
   description_auto: boolean;
@@ -781,6 +811,48 @@ export type Effect =
   | { kind: "grow"; stat: Stat; amount: number }
   | { kind: "reset"; stat: Stat }
   | { kind: "give_stored"; stat: Stat };
+
+/** Hand-written Lua on one creator item. See crates/mm-core/src/creator/code.rs. */
+export interface ItemCode {
+  /** Extra fields inside the item's SMODS table. Same-named generated fields are replaced. */
+  fields: string;
+  /** Lua run right after the item is made; `obj` is the item. */
+  after: string;
+  /** The whole item, hand-written. Set means the blocks are ignored. */
+  lua: string | null;
+}
+
+export type CodeSlot = "chunk" | "fields" | "after";
+
+/** Creator lists whose items can carry hand-written code. */
+export type CodeList =
+  | "rarities"
+  | "consumable_types"
+  | "jokers"
+  | "consumables"
+  | "decks"
+  | "vouchers"
+  | "challenges"
+  | "tags"
+  | "blinds"
+  | "boosters"
+  | "enhancements"
+  | "seals"
+  | "editions"
+  | "suits";
+
+export interface LuaProblem {
+  line: number;
+  col: number;
+  message: string;
+}
+
+export interface ItemLua {
+  /** What the blocks make, without hand-written code. */
+  generated: string;
+  /** What ships for this item. */
+  current: string;
+}
 
 export interface CreatorBuild {
   main_lua: string;

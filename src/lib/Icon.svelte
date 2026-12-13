@@ -48,6 +48,7 @@
     | "image"
     | "file-text"
     | "scale"
+    | "code"
     | "git-fork"
     | "loader"
     | "spade"
@@ -253,6 +254,9 @@
     <path d="M16 13H8" />
     <path d="M16 17H8" />
     <path d="M10 9H8" />
+  {:else if name === "code"}
+    <path d="m16 18 6-6-6-6" />
+    <path d="m8 6-6 6 6 6" />
   {:else if name === "scale"}
     <path d="m16 16 3-8 3 8c-.9.7-1.9 1-3 1s-2.1-.3-3-1Z" />
     <path d="m2 16 3-8 3 8c-.9.7-1.9 1-3 1s-2.1-.3-3-1Z" />
