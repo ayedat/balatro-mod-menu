@@ -2007,6 +2007,23 @@ async fn mod_changelog(state: State<'_, AppState>, id: String) -> Result<ModChan
     changelog::fetch_changelog(&st.inner.client, &entry, installed_version.as_deref()).await
 }
 
+/// Turned-on mods that would clash with this mod if it were installed now.
+#[tauri::command]
+async fn conflicts_before_install(state: State<'_, AppState>, id: String) -> Result<Vec<String>> {
+    let Some(entry) = state.cached_index_entry().and_then(|idx| idx.get(&id).cloned()) else {
+        return Ok(Vec::new());
+    };
+    let st = state.inner().clone();
+    run_blocking_result(move || match st.mods_dir() {
+        Ok(d) => Ok(install::conflicts_before_install(
+            &install::list_installed(&d).unwrap_or_default(),
+            &entry,
+        )),
+        Err(_) => Ok(Vec::new()),
+    })
+    .await
+}
+
 #[tauri::command]
 async fn last_crash(state: State<'_, AppState>) -> Result<Option<Crash>> {
     let st = state.inner().clone();
@@ -2381,6 +2398,7 @@ pub fn run() {
             mod_changelog,
             mod_page,
             last_crash,
+            conflicts_before_install,
             take_pending_deep_links,
             run_diagnostics,
             clean_duplicate_lovely,

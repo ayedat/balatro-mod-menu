@@ -122,6 +122,19 @@
     find();
   }
 
+  // coming back to the app after playing: look for a fresh crash
+  onMount(() => {
+    let last = 0;
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - last < 3000) return;
+      last = now;
+      void app.checkCrash();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  });
+
   // a remix from a mod page opens in the Create tab
   onMount(() => {
     const go = () => {
@@ -193,6 +206,10 @@
   });
   $effect(() => {
     if (app.crash) loadCrashBanner();
+  });
+  // the crash helper can ask for the health check, which lives in the Installed tab
+  $effect(() => {
+    if (ui.healthRequested && tab !== "installed") selectTab("installed");
   });
   $effect(() => {
     if (updater.update) loadUpdateBanner();

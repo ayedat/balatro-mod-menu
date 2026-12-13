@@ -254,16 +254,43 @@
     return out;
   });
 
+  // installed mods whose own manifests say they clash with this one (and
+  // versioned rules the index alone can't check), from the backend
+  let backendClashes = $state<string[]>([]);
+  $effect(() => {
+    const id = mod.id;
+    void app.installed;
+    let cancelled = false;
+    api
+      .conflictsBeforeInstall(id)
+      .then((list) => {
+        if (!cancelled) backendClashes = list;
+      })
+      .catch(() => {
+        if (!cancelled) backendClashes = [];
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
   const clashes = $derived.by(() => {
-    const conflicts = mod.conflicts;
-    if (!conflicts?.length) return [];
-    const names = app.enabledNormNames;
     const out: string[] = [];
-    for (const conflict of conflicts) {
+    const seen = new Set<string>();
+    const add = (name: string) => {
+      const k = norm(name);
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push(name);
+      }
+    };
+    const names = app.enabledNormNames;
+    for (const conflict of mod.conflicts ?? []) {
       for (const alt of depAlternatives(conflict)) {
-        if (names.has(norm(alt))) out.push(alt);
+        if (names.has(norm(alt))) add(alt);
       }
     }
+    for (const name of backendClashes) add(name);
     return out;
   });
 

@@ -901,6 +901,9 @@ pub struct Crash {
     pub excerpt: String,
     /// Mod folders that show up in the stack trace, most likely first.
     pub suspects: Vec<String>,
+    /// What went wrong, who to blame and what to do about it.
+    #[serde(flatten)]
+    pub info: crate::crash::CrashInfo,
 }
 
 const CRASH_MARKERS: &[&str] = &[
@@ -910,7 +913,7 @@ const CRASH_MARKERS: &[&str] = &[
     "ERROR -",
 ];
 
-fn norm_name(s: &str) -> String {
+pub(crate) fn norm_name(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c.is_ascii_alphanumeric() {
@@ -924,7 +927,7 @@ fn norm_name(s: &str) -> String {
     out
 }
 
-fn folder_is_framework(folder: &str) -> bool {
+pub(crate) fn folder_is_framework(folder: &str) -> bool {
     let b = folder.as_bytes();
     let starts = |prefix: &[u8]| {
         b.len() >= prefix.len()
@@ -939,16 +942,7 @@ fn folder_is_framework(folder: &str) -> bool {
 /// Extract up to 60 lines starting at the latest highest-priority crash marker.
 /// Scans with `str::rfind` so a clean log never gets split into a line vector.
 fn find_crash_excerpt(text: &str) -> Option<String> {
-    let pos = text
-        .rfind(CRASH_MARKERS[0])
-        .or_else(|| text.rfind(CRASH_MARKERS[1]))
-        .or_else(|| match (text.rfind(CRASH_MARKERS[2]), text.rfind(CRASH_MARKERS[3])) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        })?;
-    let line_start = text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_start = crash_start(text)?;
     let mut excerpt = String::new();
     for (idx, line) in text[line_start..].lines().take(60).enumerate() {
         if idx > 0 {
@@ -959,9 +953,32 @@ fn find_crash_excerpt(text: &str) -> Option<String> {
     Some(excerpt)
 }
 
-fn extract_suspect_tokens(excerpt: &str) -> Vec<String> {
+/// Byte offset of the start of the line holding the latest crash marker.
+pub(crate) fn crash_start(text: &str) -> Option<usize> {
+    let pos = text
+        .rfind(CRASH_MARKERS[0])
+        .or_else(|| text.rfind(CRASH_MARKERS[1]))
+        .or_else(|| match (text.rfind(CRASH_MARKERS[2]), text.rfind(CRASH_MARKERS[3])) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        })?;
+    Some(text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0))
+}
+
+pub(crate) fn extract_suspect_tokens(excerpt: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for line in excerpt.lines() {
+        // Steamodded's stack dump: "... at file 'items/joker.lua:12' (from mod with id Cryptid)"
+        for part in line.split("(from mod with id ").skip(1) {
+            if let Some(id) = part.split([')', ' ']).next() {
+                let n = norm_name(id);
+                if !n.is_empty() && !matches!(n.as_str(), "lovely" | "steamodded" | "smods") {
+                    tokens.push(n);
+                }
+            }
+        }
         // [SMODS Cryptid "items/joker.lua"]:12:
         for part in line.split("[SMODS ").skip(1) {
             if let Some(id) = part.split([' ', '"', ']']).next() {
@@ -986,7 +1003,7 @@ fn extract_suspect_tokens(excerpt: &str) -> Vec<String> {
     tokens
 }
 
-fn resolve_suspects(tokens: &[String], installed: &[InstalledMod]) -> Vec<String> {
+pub(crate) fn resolve_suspects(tokens: &[String], installed: &[InstalledMod]) -> Vec<String> {
     if tokens.is_empty() || installed.is_empty() {
         return Vec::new();
     }
@@ -1075,13 +1092,9 @@ pub fn last_crash(mods_dir: &Path) -> Result<Option<Crash>> {
     let Some(excerpt) = find_crash_excerpt(&text) else {
         return Ok(None);
     };
-    let tokens = extract_suspect_tokens(&excerpt);
-    let suspects = if tokens.is_empty() {
-        Vec::new()
-    } else {
-        let installed = install::list_installed(mods_dir).unwrap_or_default();
-        resolve_suspects(&tokens, &installed)
-    };
+    let installed = install::list_installed(mods_dir).unwrap_or_default();
+    let info = crate::crash::explain(&text, &installed);
+    let suspects = info.culprits.iter().map(|c| c.folder.clone()).collect();
     let time = modified
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
@@ -1091,6 +1104,7 @@ pub fn last_crash(mods_dir: &Path) -> Result<Option<Crash>> {
         time,
         excerpt,
         suspects,
+        info,
     }))
 }
 
